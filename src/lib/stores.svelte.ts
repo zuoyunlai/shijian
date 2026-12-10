@@ -1,0 +1,119 @@
+// Shared panel state (Svelte 5 runes). The store is a single reactive object so
+// components can share the note list, settings and navigation state without
+// prop drilling.
+
+import * as ipc from "./ipc";
+import type { AppSettings, NotePatch, NoteRecord, SaveResult } from "./ipc";
+
+export type PanelView = "list" | "timeline";
+export type PanelScreen = "notes" | "settings";
+
+export const store = $state({
+  notes: [] as NoteRecord[],
+  settings: null as AppSettings | null,
+  query: "",
+  view: "list" as PanelView,
+  /** `relPath` of the note being edited; `null` shows the list. */
+  editingPath: null as string | null,
+  screen: "notes" as PanelScreen,
+  loading: false,
+  error: null as string | null,
+});
+
+function describeError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+function sortByUpdated(notes: NoteRecord[]): NoteRecord[] {
+  return notes.sort(
+    (a, b) => Date.parse(b.note.updated) - Date.parse(a.note.updated),
+  );
+}
+
+export function editingNote(): NoteRecord | null {
+  return store.notes.find((n) => n.relPath === store.editingPath) ?? null;
+}
+
+export async function loadNotes(): Promise<void> {
+  store.loading = true;
+  store.error = null;
+  try {
+    store.notes = sortByUpdated(await ipc.listNotes());
+  } catch (error) {
+    store.error = describeError(error);
+  } finally {
+    store.loading = false;
+  }
+}
+
+export async function createNote(body?: string): Promise<NoteRecord | null> {
+  store.error = null;
+  try {
+    const record = await ipc.createNote(body);
+    store.notes.unshift(record);
+    store.screen = "notes";
+    store.editingPath = record.relPath;
+    return record;
+  } catch (error) {
+    store.error = describeError(error);
+    return null;
+  }
+}
+
+export async function saveNote(
+  relPath: string,
+  patch: NotePatch,
+): Promise<SaveResult | null> {
+  store.error = null;
+  try {
+    const result = await ipc.saveNote(relPath, patch);
+    const index = store.notes.findIndex((n) => n.relPath === relPath);
+    if (index !== -1) {
+      store.notes[index] = result.record;
+      sortByUpdated(store.notes);
+    }
+    return result;
+  } catch (error) {
+    store.error = describeError(error);
+    return null;
+  }
+}
+
+export async function deleteNote(relPath: string): Promise<boolean> {
+  store.error = null;
+  try {
+    await ipc.deleteNote(relPath);
+    store.notes = store.notes.filter((n) => n.relPath !== relPath);
+    if (store.editingPath === relPath) store.editingPath = null;
+    return true;
+  } catch (error) {
+    store.error = describeError(error);
+    return false;
+  }
+}
+
+export async function openSettings(): Promise<void> {
+  store.error = null;
+  store.editingPath = null;
+  store.screen = "settings";
+  try {
+    store.settings = await ipc.getSettings();
+  } catch (error) {
+    store.error = describeError(error);
+  }
+}
+
+export function closeSettings(): void {
+  store.screen = "notes";
+}
+
+export function openNote(relPath: string): void {
+  store.error = null;
+  store.screen = "notes";
+  store.editingPath = relPath;
+}
+
+export function backToList(): void {
+  store.editingPath = null;
+}

@@ -1,37 +1,70 @@
-<main class="container">
-  <h1>便签侧板</h1>
+<script lang="ts">
+  import { onMount } from "svelte";
+  import Header from "$lib/components/Header.svelte";
+  import NoteList from "$lib/components/NoteList.svelte";
+  import NoteEditor from "$lib/components/NoteEditor.svelte";
+  import SettingsView from "$lib/components/SettingsView.svelte";
+  import { editingNote, loadNotes, store } from "$lib/stores.svelte";
+
+  const editing = $derived(editingNote());
+
+  onMount(() => {
+    void loadNotes();
+  });
+</script>
+
+<main class="panel">
+  {#if store.screen === "settings"}
+    <SettingsView />
+  {:else}
+    <Header />
+    {#if editing}
+      {#key editing.relPath}
+        <NoteEditor record={editing} />
+      {/key}
+    {:else}
+      <NoteList />
+    {/if}
+  {/if}
+
+  {#if store.error}
+    <p class="error" role="alert">{store.error}</p>
+  {/if}
 </main>
 
 <style>
-  :root {
-    font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
-    font-size: 16px;
-    line-height: 24px;
-    font-weight: 400;
-
-    color: #0f0f0f;
-    background-color: #f6f6f6;
-
-    font-synthesis: none;
-    text-rendering: optimizeLegibility;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    -webkit-text-size-adjust: 100%;
+  :global(html, body) {
+    margin: 0;
+    min-height: 100%;
+    background: #f7f4fc;
   }
 
-  .container {
-    margin: 0;
-    padding-top: 10vh;
+  :global(body) {
+    color: #2f2a3a;
+    font-family:
+      -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei",
+      "PingFang SC", "Hiragino Sans GB", sans-serif;
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .panel {
     display: flex;
     flex-direction: column;
-    justify-content: center;
-    text-align: center;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 480px;
+    min-height: 100vh;
+    margin: 0 auto;
+    padding: 12px 14px 20px;
   }
 
-  @media (prefers-color-scheme: dark) {
-    :root {
-      color: #f6f6f6;
-      background-color: #2f2f2f;
-    }
+  .error {
+    margin: 8px 0 0;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: #fbeaea;
+    color: #b23b3b;
+    font-size: 12px;
   }
 </style>
