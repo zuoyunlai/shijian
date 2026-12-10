@@ -1,0 +1,133 @@
+// Typed IPC layer: mirrors the Rust DTOs (camelCase) and wraps the commands
+// registered in `src-tauri/src/lib.rs`. Commands not listed here are not
+// registered yet (they arrive in later tasks).
+
+import { invoke } from "@tauri-apps/api/core";
+
+export type Edge = "right" | "left";
+
+/** Front-matter fields of a note. The body travels separately on `NoteRecord`. */
+export interface Note {
+  id: string;
+  created: string;
+  updated: string;
+  sourceUrl?: string | null;
+  sourceTitle?: string | null;
+  sourceApp?: string | null;
+  color?: string | null;
+  pinned: boolean;
+  secret: boolean;
+}
+
+export interface NoteRecord {
+  relPath: string;
+  note: Note;
+  /** Copy of `note.body`; the Rust `Note` serde skips the body. */
+  body: string;
+  /** `"secret" | "link" | "note"` (kept as string for forward compatibility). */
+  category: string;
+}
+
+/** Editable fields. Omitted/`null` fields leave the stored value unchanged. */
+export interface NotePatch {
+  body?: string;
+  sourceTitle?: string | null;
+  sourceUrl?: string | null;
+  color?: string | null;
+}
+
+export interface DuplicateInfo {
+  relPath: string;
+  updated: string;
+  sourceTitle: string | null;
+}
+
+export interface SaveResult {
+  record: NoteRecord;
+  /** Another note already holding this content; `null` when unique or acked. */
+  duplicate: DuplicateInfo | null;
+}
+
+export interface TrashEntry {
+  trashName: string;
+  /** RFC3339 local timestamp of when the note was trashed. */
+  deletedAt: string;
+  note: Note | null;
+}
+
+export interface IndexedNote {
+  relPath: string;
+  note: Note;
+  category: string;
+  contentHash: string;
+}
+
+/** `kind` is `"conflict"` (same front-matter id) or `"content"` (same hash). */
+export interface DuplicateGroup {
+  kind: string;
+  key: string;
+  notes: IndexedNote[];
+}
+
+export interface AppSettings {
+  dataDir: string | null;
+  edge: Edge;
+  collapseOnBlur: boolean;
+  hotkey: string;
+  captureSource: boolean;
+  favicon: boolean;
+  autostart: boolean;
+  alwaysOnTop: boolean;
+}
+
+export function listNotes(): Promise<NoteRecord[]> {
+  return invoke<NoteRecord[]>("list_notes");
+}
+
+export function createNote(body?: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("create_note", { body });
+}
+
+export function getNote(relPath: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("get_note", { relPath });
+}
+
+export function saveNote(relPath: string, patch: NotePatch): Promise<SaveResult> {
+  return invoke<SaveResult>("save_note", { relPath, patch });
+}
+
+export function ackDuplicate(relPath: string): Promise<void> {
+  return invoke<void>("ack_duplicate", { relPath });
+}
+
+export function deleteNote(relPath: string): Promise<void> {
+  return invoke<void>("delete_note", { relPath });
+}
+
+export function listTrash(): Promise<TrashEntry[]> {
+  return invoke<TrashEntry[]>("list_trash");
+}
+
+export function restoreNote(trashName: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("restore_note", { trashName });
+}
+
+export function purgeTrashEntry(trashName: string): Promise<void> {
+  return invoke<void>("purge_trash_entry", { trashName });
+}
+
+export function searchNotes(query: string): Promise<NoteRecord[]> {
+  return invoke<NoteRecord[]>("search_notes", { query });
+}
+
+export function duplicateGroups(): Promise<DuplicateGroup[]> {
+  return invoke<DuplicateGroup[]>("duplicate_groups");
+}
+
+export function getSettings(): Promise<AppSettings> {
+  return invoke<AppSettings>("get_settings");
+}
+
+export function saveSettings(settings: AppSettings): Promise<void> {
+  return invoke<void>("save_settings", { settings });
+}

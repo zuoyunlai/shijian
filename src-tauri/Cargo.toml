@@ -27,6 +27,9 @@ serde_yaml_ng = "0.10.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 sha2 = "0.10"
 regex = "1"
+ulid = "1"
+chrono = "0.4"
+anyhow = "1"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

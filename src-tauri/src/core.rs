@@ -1,0 +1,401 @@
+// Core service: all business logic above the Tauri command layer, testable
+// without Tauri. Commands in `commands.rs` are thin wrappers around this.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Local};
+use serde::{Deserialize, Serialize};
+
+use crate::classify::classify;
+use crate::dedup::{content_hash, normalize_body};
+use crate::index::{DuplicateGroup, Index, IndexedNote};
+use crate::note::Note;
+use crate::store::{NoteStore, TrashEntry};
+
+const LIST_LIMIT: usize = 10_000;
+
+/// A note as the IPC/UI layer sees it. `Note`'s serde skips the body because the
+/// file format keeps it after the front matter, so the body is carried explicitly.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteRecord {
+    pub rel_path: String,
+    pub note: Note,
+    pub body: String,
+    pub category: String,
+}
+
+/// Editable fields of a note. `None` leaves the stored value unchanged; `Some`
+/// replaces it (`Some("")` clears a source field).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NotePatch {
+    pub body: String,
+    pub source_title: Option<String>,
+    pub source_url: Option<String>,
+    pub color: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveResult {
+    pub record: NoteRecord,
+    pub duplicate: Option<DuplicateInfo>,
+}
+
+/// The already-stored note a save collided with.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateInfo {
+    pub rel_path: String,
+    pub updated: String,
+    pub source_title: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashEntryDto {
+    pub trash_name: String,
+    pub deleted_at: String,
+    pub note: Option<Note>,
+}
+
+/// File store plus SQLite index, kept consistent by this service.
+pub struct Core {
+    pub store: NoteStore,
+    pub index: Index,
+    pub acked: HashSet<String>,
+}
+
+impl Core {
+    /// Opens the store rooted at `root` and the index at `index_path`. An empty
+    /// index is rebuilt from the files on disk so pre-existing notes show up.
+    pub fn open(root: &Path, index_path: &Path) -> Result<Core> {
+        if let Some(parent) = index_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create index directory {}", parent.display()))?;
+        }
+        let store = NoteStore::new(root.to_path_buf());
+        let index = Index::open(index_path)
+            .with_context(|| format!("open index at {}", index_path.display()))?;
+
+        let mut core = Core {
+            store,
+            index,
+            acked: HashSet::new(),
+        };
+        if core.index.list(1).is_empty() {
+            core.rebuild_index();
+        }
+        Ok(core)
+    }
+
+    pub fn list(&self) -> Vec<NoteRecord> {
+        self.index
+            .list(LIST_LIMIT)
+            .into_iter()
+            .map(NoteRecord::from)
+            .collect()
+    }
+
+    /// Creates a note and persists it immediately (ULID id, local RFC3339 times).
+    pub fn create(&mut self, body: Option<String>) -> Result<NoteRecord> {
+        let id = ulid::Ulid::new().to_string();
+        let now = now_rfc3339();
+        let note = Note {
+            id: id.clone(),
+            created: now.clone(),
+            updated: now,
+            body: body.unwrap_or_default(),
+            ..Default::default()
+        };
+        let rel_path = self.store.new_note_path(&id);
+        self.store
+            .save(&rel_path, &note)
+            .with_context(|| format!("write new note {rel_path}"))?;
+        self.upsert(&rel_path, &note);
+        Ok(NoteRecord::new(rel_path, note))
+    }
+
+    pub fn get(&self, rel: &str) -> Result<NoteRecord> {
+        let note = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        Ok(NoteRecord::new(rel.to_owned(), note))
+    }
+
+    /// Writes the file and updates the index. An all-whitespace body is not
+    /// persisted: the current on-disk record is returned untouched.
+    pub fn save(&mut self, rel: &str, patch: NotePatch) -> Result<SaveResult> {
+        if patch.body.trim().is_empty() {
+            return Ok(SaveResult {
+                record: self.get(rel)?,
+                duplicate: None,
+            });
+        }
+
+        let mut note = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        note.body = patch.body;
+        if let Some(title) = patch.source_title {
+            note.source_title = Some(title);
+        }
+        if let Some(url) = patch.source_url {
+            note.source_url = Some(url);
+        }
+        if let Some(color) = patch.color {
+            note.color = Some(color);
+        }
+        note.updated = now_rfc3339();
+
+        self.store
+            .save(rel, &note)
+            .with_context(|| format!("write note {rel}"))?;
+        self.upsert(rel, &note);
+
+        let duplicate = if self.acked.contains(rel) {
+            None
+        } else {
+            let hash = content_hash(&note.body);
+            self.index
+                .find_by_hash(&hash, rel)
+                .map(|other| DuplicateInfo {
+                    rel_path: other.rel_path,
+                    updated: other.note.updated,
+                    source_title: other.note.source_title,
+                })
+        };
+
+        Ok(SaveResult {
+            record: NoteRecord::new(rel.to_owned(), note),
+            duplicate,
+        })
+    }
+
+    /// Marks a duplicate as deliberately kept: further saves stay silent.
+    pub fn ack(&mut self, rel: &str) {
+        self.acked.insert(rel.to_owned());
+    }
+
+    /// Moves the note to the trash and drops it from the index and ack set.
+    pub fn delete(&mut self, rel: &str) -> Result<()> {
+        self.store
+            .delete_to_trash(rel)
+            .with_context(|| format!("trash note {rel}"))?;
+        self.index.remove(rel);
+        self.acked.remove(rel);
+        Ok(())
+    }
+
+    pub fn list_trash(&self) -> Vec<TrashEntryDto> {
+        self.store
+            .list_trash()
+            .into_iter()
+            .map(TrashEntryDto::from)
+            .collect()
+    }
+
+    /// Moves a trashed note back into `notes/`, re-indexing it at its new path.
+    pub fn restore(&mut self, trash_name: &str) -> Result<NoteRecord> {
+        let rel_path = self
+            .store
+            .restore(trash_name)
+            .with_context(|| format!("restore trashed note {trash_name}"))?;
+        let note = self
+            .store
+            .load(&rel_path)
+            .with_context(|| format!("load restored note {rel_path}"))?;
+        self.upsert(&rel_path, &note);
+        Ok(NoteRecord::new(rel_path, note))
+    }
+
+    pub fn purge_entry(&self, trash_name: &str) -> Result<()> {
+        self.store
+            .purge_entry(trash_name)
+            .with_context(|| format!("purge trash entry {trash_name}"))?;
+        Ok(())
+    }
+
+    pub fn search(&self, q: &str) -> Vec<NoteRecord> {
+        self.index
+            .search(q, LIST_LIMIT)
+            .into_iter()
+            .map(NoteRecord::from)
+            .collect()
+    }
+
+    /// Conflict groups (same front-matter id) followed by content groups
+    /// (same normalized hash).
+    pub fn duplicates(&self) -> Vec<DuplicateGroup> {
+        let mut groups = self.index.find_conflicts_by_id();
+        groups.extend(self.index.find_content_duplicates());
+        groups
+    }
+
+    /// Re-derives category, normalized body and content hash for every file.
+    pub fn rebuild_index(&mut self) {
+        self.index.rebuild(
+            &self.store,
+            &|body: &str| classify(body).as_str(),
+            &|body: &str| normalize_body(body),
+            &|body: &str| content_hash(body),
+        );
+    }
+
+    fn upsert(&mut self, rel: &str, note: &Note) {
+        let category = classify(&note.body).as_str();
+        let norm_body = normalize_body(&note.body);
+        let hash = content_hash(&note.body);
+        self.index.upsert(rel, note, category, &norm_body, &hash);
+    }
+}
+
+impl From<IndexedNote> for NoteRecord {
+    fn from(indexed: IndexedNote) -> Self {
+        NoteRecord {
+            body: indexed.note.body.clone(),
+            rel_path: indexed.rel_path,
+            note: indexed.note,
+            category: indexed.category,
+        }
+    }
+}
+
+impl From<TrashEntry> for TrashEntryDto {
+    fn from(entry: TrashEntry) -> Self {
+        TrashEntryDto {
+            trash_name: entry.trash_name,
+            deleted_at: DateTime::<Local>::from(entry.deleted_at).to_rfc3339(),
+            note: entry.note,
+        }
+    }
+}
+
+impl NoteRecord {
+    fn new(rel_path: String, note: Note) -> Self {
+        Self {
+            body: note.body.clone(),
+            category: classify(&note.body).as_str().to_owned(),
+            rel_path,
+            note,
+        }
+    }
+}
+
+fn now_rfc3339() -> String {
+    Local::now().to_rfc3339()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn core(dir: &std::path::Path) -> Core {
+        Core::open(dir, &dir.join("index.sqlite")).unwrap()
+    }
+
+    #[test]
+    fn create_save_list_delete_flow() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(None).unwrap();
+        let saved = c
+            .save(
+                &rec.rel_path,
+                NotePatch {
+                    body: "ghp_abcdefghijklmnopqrstuvwx1234567890".into(),
+                    source_title: Some("GitHub".into()),
+                    source_url: None,
+                    color: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(saved.record.category, "secret");
+        assert_eq!(c.list().len(), 1);
+        c.delete(&rec.rel_path).unwrap();
+        assert!(c.list().is_empty());
+    }
+
+    #[test]
+    fn duplicate_prompt_once_then_ack_silences() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let a = c.create(None).unwrap();
+        c.save(
+            &a.rel_path,
+            NotePatch {
+                body: "same".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let b = c.create(None).unwrap();
+        let first = c
+            .save(
+                &b.rel_path,
+                NotePatch {
+                    body: "same".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(first.duplicate.is_some());
+        c.ack(&b.rel_path);
+        let second = c
+            .save(
+                &b.rel_path,
+                NotePatch {
+                    body: "same".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(second.duplicate.is_none());
+    }
+
+    #[test]
+    fn empty_body_is_not_persisted() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(None).unwrap();
+        let r = c.save(&rec.rel_path, NotePatch::default()).unwrap();
+        assert_eq!(r.record.body, "");
+        assert_eq!(
+            std::fs::read_dir(d.path().join("notes")).unwrap().count(),
+            1
+        ); // create 已落盘
+    }
+
+    #[test]
+    fn restore_reindexes_and_search_finds_notes() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(None).unwrap();
+        c.save(
+            &rec.rel_path,
+            NotePatch {
+                body: "sticky note body".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(c.search("sticky").len(), 1);
+
+        c.delete(&rec.rel_path).unwrap();
+        assert!(c.search("sticky").is_empty());
+        let trash = c.list_trash();
+        assert_eq!(trash.len(), 1);
+        assert!(trash[0].note.is_some());
+
+        let restored = c.restore(&trash[0].trash_name).unwrap();
+        assert_eq!(restored.body, "sticky note body");
+        assert_eq!(c.search("sticky").len(), 1);
+    }
+}
