@@ -289,7 +289,7 @@ fn delete_keeps_attachments_while_duplicate_id_exists() {
 Run: `cargo test --manifest-path src-tauri/Cargo.toml store`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现 `store.rs`**（时间用 `HHmmss` 格式后缀避免碰撞；`purge_older_than` 用文件 mtime；`copy_store_to` 递归复制 `notes/`、`attachments/`，已存在的目标文件跳过并计入返回值）
+- [ ] **Step 3: 实现 `store.rs`**（时间用 `HHmmss` 格式后缀避免碰撞；`purge_older_than` 用文件 mtime，且 `delete_to_trash` 必须把回收文件 mtime 刷新为删除时刻；`copy_store_to` 递归复制 `notes/`、`attachments/`，已存在的目标文件跳过、不计入返回值——返回实际复制的文件数）
 
 - [ ] **Step 4: 补测试并通过**：再加 `restore_roundtrip`（删除→恢复→可加载）与 `purge_older_than_keeps_recent`（dev-dep `filetime` 把 mtime 改到 40 天前，验证仅旧项被清）。
 
