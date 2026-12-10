@@ -13,6 +13,7 @@
 ## Global Constraints
 
 - 平台：Windows 11 x64；Rust stable ≥ 1.100；Node ≥ 22；Tauri 2.x。
+- 前端为 **SvelteKit SPA 模式**（create-tauri-app 4.7.5 模板：`ssr=false`、adapter-static、输出 `build/`）：页面在 `src/routes/+page.svelte`，共享代码在 `src/lib/`（经 `$lib` 引用），类型检查用 `npm run check`。
 - 界面中文；所有落盘文本 UTF-8。
 - 正本：`<root>/notes/<ULID>.md`，YAML front-matter + Markdown 正文；时间戳 RFC3339（先 `chrono::Local`）。
 - 写入必须原子：先写同目录临时文件（后缀 `.tmp`）再 rename 覆盖；不得留下 `.tmp` 残留。
@@ -609,7 +610,7 @@ git add -A && git commit -m "feat(core): core service, tauri commands, and typed
 
 **Files:**
 - Create: `src/lib/format.ts`、`src/lib/format.test.ts`、`src/lib/stores.svelte.ts`、`src/lib/components/Header.svelte`、`NoteList.svelte`、`NoteCard.svelte`、`NoteEditor.svelte`、`SettingsView.svelte`
-- Modify: `src/App.svelte`、`src/main.ts`、`package.json`（vitest）
+- Modify: `src/routes/+page.svelte`、`vitest.config.ts`（新建，`test.environment = "node"`，不加载 SvelteKit 插件）、`package.json`（vitest）
 - Test: `src/lib/format.test.ts`（Vitest）
 
 **Interfaces:**
@@ -895,7 +896,7 @@ git add -A && git commit -m "feat(editor): image paste into note attachments"
 
 **Files:**
 - Create: `src/lib/components/DuplicateBanner.svelte`、`CleanupView.svelte`、`src/lib/dup.ts`、`src/lib/dup.test.ts`
-- Modify: `stores.svelte.ts`、`App.svelte`、`NoteCard.svelte`、`SettingsView.svelte`
+- Modify: `stores.svelte.ts`、`src/routes/+page.svelte`、`NoteCard.svelte`、`SettingsView.svelte`
 - Test: `src/lib/dup.test.ts`
 
 **Interfaces:**
@@ -944,7 +945,7 @@ git add -A && git commit -m "feat(dedup-ui): duplicate banner, badge, and cleanu
 
 **Files:**
 - Create: `src/lib/components/SearchBar.svelte`、`Timeline.svelte`、`ColorPalette.svelte`、`CardMenu.svelte`、`src/lib/timeline.ts`、`src/lib/timeline.test.ts`
-- Modify: `App.svelte`、`NoteCard.svelte`、`stores.svelte.ts`
+- Modify: `src/routes/+page.svelte`、`NoteCard.svelte`、`stores.svelte.ts`
 - Test: `src/lib/timeline.test.ts`
 
 **Interfaces:**
