@@ -1,3 +1,4 @@
+mod dedup;
 mod index;
 mod note;
 mod settings;
