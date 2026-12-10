@@ -1,0 +1,623 @@
+use std::ffi::OsStr;
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::note::{Note, NoteParseError, parse, serialize};
+
+const NOTES_DIR: &str = "notes";
+const ATTACHMENTS_DIR: &str = "attachments";
+const TRASH_DIR: &str = ".trash";
+
+/// A note read from disk together with its store-relative path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadedNote {
+    pub rel_path: String,
+    pub note: Note,
+}
+
+/// A `notes/*.md` file that could not be read or parsed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkippedFile {
+    pub rel_path: String,
+    pub reason: String,
+}
+
+/// One entry of `.trash`: the file name to pass back to `restore`/`purge_entry`,
+/// the parsed note (if it is still valid) and when it was trashed.
+#[derive(Clone, Debug)]
+pub struct TrashEntry {
+    pub trash_name: String,
+    pub note: Option<Note>,
+    pub deleted_at: SystemTime,
+}
+
+#[derive(Debug)]
+pub enum StoreError {
+    Io(io::Error),
+    Parse(NoteParseError),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StoreError::Io(err) => write!(f, "store io error: {err}"),
+            StoreError::Parse(err) => write!(f, "store parse error: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            StoreError::Io(err) => Some(err),
+            StoreError::Parse(err) => Some(err),
+        }
+    }
+}
+
+impl From<io::Error> for StoreError {
+    fn from(err: io::Error) -> Self {
+        StoreError::Io(err)
+    }
+}
+
+impl From<NoteParseError> for StoreError {
+    fn from(err: NoteParseError) -> Self {
+        StoreError::Parse(err)
+    }
+}
+
+/// File-backed note store rooted at a data directory:
+/// `notes/` for note files, `attachments/{id}/` for per-note attachments, `.trash/` for deleted notes.
+#[derive(Clone, Debug)]
+pub struct NoteStore {
+    root: PathBuf,
+}
+
+impl NoteStore {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    fn notes_dir(&self) -> PathBuf {
+        self.root.join(NOTES_DIR)
+    }
+
+    fn attachments_dir(&self) -> PathBuf {
+        self.root.join(ATTACHMENTS_DIR)
+    }
+
+    fn trash_dir(&self) -> PathBuf {
+        self.root.join(TRASH_DIR)
+    }
+
+    /// Relative path a freshly created note is stored at.
+    pub fn new_note_path(&self, id: &str) -> String {
+        format!("{NOTES_DIR}/{id}.md")
+    }
+
+    /// Reads every `notes/*.md`. Unreadable or unparsable files are reported as
+    /// `SkippedFile` instead of failing the whole scan.
+    pub fn load_all(&self) -> (Vec<LoadedNote>, Vec<SkippedFile>) {
+        let mut loaded = Vec::new();
+        let mut skipped = Vec::new();
+
+        let Ok(entries) = std::fs::read_dir(self.notes_dir()) else {
+            return (loaded, skipped);
+        };
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() || path.extension() != Some(OsStr::new("md")) {
+                continue;
+            }
+            let Some(file_name) = path.file_name() else {
+                continue;
+            };
+            let rel_path = format!("{NOTES_DIR}/{}", file_name.to_string_lossy());
+
+            match std::fs::read(&path) {
+                Err(err) => skipped.push(SkippedFile {
+                    rel_path,
+                    reason: err.to_string(),
+                }),
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Err(_) => skipped.push(SkippedFile {
+                        rel_path,
+                        reason: "invalid UTF-8".into(),
+                    }),
+                    Ok(raw) => match parse(&raw) {
+                        Ok(note) => loaded.push(LoadedNote { rel_path, note }),
+                        Err(err) => skipped.push(SkippedFile {
+                            rel_path,
+                            reason: err.to_string(),
+                        }),
+                    },
+                },
+            }
+        }
+
+        loaded.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        skipped.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        (loaded, skipped)
+    }
+
+    pub fn load(&self, rel: &str) -> Result<Note, StoreError> {
+        let raw = std::fs::read_to_string(self.root.join(rel))?;
+        Ok(parse(&raw)?)
+    }
+
+    /// Atomically writes a note: the serialized text goes to `{rel}.{id}.tmp` in the
+    /// target directory, then the temp file is renamed over the target.
+    pub fn save(&self, rel: &str, note: &Note) -> Result<(), StoreError> {
+        let target = self.root.join(rel);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let tmp = self.root.join(format!("{rel}.{}.tmp", note.id));
+        std::fs::write(&tmp, serialize(note))?;
+        if let Err(err) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+        Ok(())
+    }
+
+    /// Moves `rel` into `.trash/{filename}` (adding `-{HHmmss}` on collision).
+    /// The note's `attachments/{id}/` follows it only when no other `notes/*.md`
+    /// carries the same front-matter id, so conflict copies keep their attachments.
+    pub fn delete_to_trash(&self, rel: &str) -> Result<(), StoreError> {
+        let source = self.root.join(rel);
+        let metadata = std::fs::metadata(&source)?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("not a note file: {rel}"),
+            )
+            .into());
+        }
+
+        let note = std::fs::read_to_string(&source)
+            .ok()
+            .and_then(|raw| parse(&raw).ok());
+
+        let trash_dir = self.trash_dir();
+        std::fs::create_dir_all(&trash_dir)?;
+
+        let file_name = source.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("invalid path: {rel}"))
+        })?;
+        let destination = unique_target(&trash_dir, file_name);
+        std::fs::rename(&source, &destination)?;
+
+        if let Some(note) = &note
+            && !note.id.is_empty()
+            && !self.has_note_with_id(&note.id, &source)
+        {
+            let attachments = self.attachments_dir().join(&note.id);
+            if attachments.is_dir() {
+                let desired = format!("{}-{}", note.id, hhmmss());
+                let destination = unique_target(&trash_dir, OsStr::new(&desired));
+                std::fs::rename(&attachments, destination)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Files currently in `.trash`, newest first. Attachment directories kept
+    /// beside them are storage internals and are not listed as notes.
+    pub fn list_trash(&self) -> Vec<TrashEntry> {
+        let mut entries = Vec::new();
+        let Ok(read) = std::fs::read_dir(self.trash_dir()) else {
+            return entries;
+        };
+
+        for entry in read.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(trash_name) = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+            else {
+                continue;
+            };
+            let note = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| parse(&raw).ok());
+            let deleted_at = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .unwrap_or(UNIX_EPOCH);
+            entries.push(TrashEntry {
+                trash_name,
+                note,
+                deleted_at,
+            });
+        }
+
+        entries.sort_by(|a, b| {
+            b.deleted_at
+                .cmp(&a.deleted_at)
+                .then_with(|| a.trash_name.cmp(&b.trash_name))
+        });
+        entries
+    }
+
+    /// Moves a trashed note back to `notes/` (collision: `notes/{stem}-{HHmmss}.md`)
+    /// and moves its attachments back when the target `attachments/{id}/` is absent.
+    /// Returns the note's new store-relative path.
+    pub fn restore(&self, trash_name: &str) -> Result<String, StoreError> {
+        let trashed = self.trash_dir().join(trash_name);
+        let metadata = std::fs::metadata(&trashed)?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("not a trashed note file: {trash_name}"),
+            )
+            .into());
+        }
+
+        let note = std::fs::read_to_string(&trashed)
+            .ok()
+            .and_then(|raw| parse(&raw).ok());
+
+        let notes_dir = self.notes_dir();
+        std::fs::create_dir_all(&notes_dir)?;
+
+        let file_name = trashed.file_name().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid trash name: {trash_name}"),
+            )
+        })?;
+        let destination = unique_target(&notes_dir, file_name);
+        std::fs::rename(&trashed, &destination)?;
+
+        if let Some(note) = &note
+            && !note.id.is_empty()
+        {
+            let target = self.attachments_dir().join(&note.id);
+            if !target.exists()
+                && let Some(trashed_attachments) = self.find_trashed_attachments(&note.id)
+            {
+                std::fs::create_dir_all(self.attachments_dir())?;
+                std::fs::rename(&trashed_attachments, &target)?;
+            }
+        }
+
+        let restored_name = destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| trash_name.to_owned());
+        Ok(format!("{NOTES_DIR}/{restored_name}"))
+    }
+
+    /// Permanently removes one trash entry (file or directory) and any attachment
+    /// directory trashed alongside it.
+    pub fn purge_entry(&self, trash_name: &str) -> Result<(), StoreError> {
+        let path = self.trash_dir().join(trash_name);
+        let metadata = std::fs::metadata(&path)?;
+
+        let note = if metadata.is_file() {
+            std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| parse(&raw).ok())
+        } else {
+            None
+        };
+
+        if metadata.is_dir() {
+            std::fs::remove_dir_all(&path)?;
+        } else {
+            std::fs::remove_file(&path)?;
+        }
+
+        if let Some(note) = note
+            && !note.id.is_empty()
+        {
+            for attachments in self.trashed_attachment_dirs(&note.id) {
+                let _ = std::fs::remove_dir_all(attachments);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Removes trash entries whose file mtime is older than `days` days.
+    pub fn purge_older_than(&self, days: u64) {
+        let cutoff = SystemTime::now()
+            .checked_sub(Duration::from_secs(days.saturating_mul(86_400)))
+            .unwrap_or(UNIX_EPOCH);
+
+        let Ok(read) = std::fs::read_dir(self.trash_dir()) else {
+            return;
+        };
+
+        for entry in read.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            let Ok(modified) = metadata.modified() else {
+                continue;
+            };
+            if modified >= cutoff {
+                continue;
+            }
+            let _ = if metadata.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+        }
+    }
+
+    pub fn count_notes(&self) -> usize {
+        std::fs::read_dir(self.notes_dir())
+            .map(|read| {
+                read.flatten()
+                    .filter(|entry| {
+                        let path = entry.path();
+                        path.is_file() && path.extension() == Some(OsStr::new("md"))
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Copies `notes/` and `attachments/` under `target` for data-directory
+    /// migration. Existing target files are never overwritten and are skipped.
+    /// Returns the number of files copied.
+    pub fn copy_store_to(&self, target: &Path) -> Result<usize, StoreError> {
+        let mut copied = 0;
+        copy_tree(&self.notes_dir(), &target.join(NOTES_DIR), &mut copied)?;
+        copy_tree(
+            &self.attachments_dir(),
+            &target.join(ATTACHMENTS_DIR),
+            &mut copied,
+        )?;
+        Ok(copied)
+    }
+
+    fn has_note_with_id(&self, id: &str, excluded: &Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(self.notes_dir()) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            if path == excluded || path.extension() != Some(OsStr::new("md")) {
+                return false;
+            }
+            std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| parse(&raw).ok())
+                .is_some_and(|note| note.id == id)
+        })
+    }
+
+    fn trashed_attachment_dirs(&self, id: &str) -> Vec<PathBuf> {
+        let prefix = format!("{id}-");
+        let Ok(read) = std::fs::read_dir(self.trash_dir()) else {
+            return Vec::new();
+        };
+        read.flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_dir()
+                    && path
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+            })
+            .collect()
+    }
+
+    fn find_trashed_attachments(&self, id: &str) -> Option<PathBuf> {
+        // Timestamped names sort by HHmmss within a day; take the newest candidate.
+        self.trashed_attachment_dirs(id).into_iter().max()
+    }
+}
+
+/// Returns `dir/desired`, or a `-{HHmmss}` suffixed variant if that name is taken.
+fn unique_target(dir: &Path, desired: &OsStr) -> PathBuf {
+    let candidate = dir.join(desired);
+    if !candidate.exists() {
+        return candidate;
+    }
+
+    let desired = Path::new(desired);
+    let stem = desired
+        .file_stem()
+        .unwrap_or(desired.as_os_str())
+        .to_string_lossy()
+        .into_owned();
+    let extension = desired
+        .extension()
+        .map(|extension| extension.to_string_lossy().into_owned());
+
+    for attempt in 0u64.. {
+        let suffix = if attempt == 0 {
+            hhmmss()
+        } else {
+            format!("{}-{attempt}", hhmmss())
+        };
+        let name = match &extension {
+            Some(extension) => format!("{stem}-{suffix}.{extension}"),
+            None => format!("{stem}-{suffix}"),
+        };
+        let candidate = dir.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+
+    unreachable!("unique_target exhausts at most one candidate per millisecond");
+}
+
+/// Local wall-clock-free `HHmmss` (UTC) used for collision-avoiding suffixes.
+fn hhmmss() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+        % 86_400;
+    format!(
+        "{:02}{:02}{:02}",
+        seconds / 3_600,
+        (seconds % 3_600) / 60,
+        seconds % 60
+    )
+}
+
+fn copy_tree(source: &Path, target: &Path, copied: &mut usize) -> io::Result<()> {
+    let read = match std::fs::read_dir(source) {
+        Ok(read) => read,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+
+    for entry in read {
+        let entry = entry?;
+        let from = entry.path();
+        let to = target.join(entry.file_name());
+        let file_type = entry.file_type()?;
+
+        if file_type.is_dir() {
+            std::fs::create_dir_all(&to)?;
+            copy_tree(&from, &to, copied)?;
+        } else if file_type.is_file() && !to.exists() {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(&from, &to)?;
+            *copied += 1;
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::note::Note;
+
+    #[test]
+    fn save_load_roundtrip_and_no_tmp_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(dir.path().to_path_buf());
+        let rel = s.new_note_path("01J1");
+        let n = Note {
+            id: "01J1".into(),
+            created: "t".into(),
+            updated: "t".into(),
+            source_url: None,
+            source_title: None,
+            source_app: None,
+            color: None,
+            pinned: false,
+            secret: false,
+            body: "hi".into(),
+        };
+        s.save(&rel, &n).unwrap();
+        assert_eq!(s.load(&rel).unwrap(), n);
+        assert!(
+            !dir.path()
+                .join(&rel)
+                .with_extension("md")
+                .parent()
+                .unwrap()
+                .read_dir()
+                .unwrap()
+                .any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".tmp"))
+        );
+    }
+
+    #[test]
+    fn invalid_files_are_skipped_not_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(dir.path().to_path_buf());
+        std::fs::create_dir_all(dir.path().join("notes")).unwrap();
+        std::fs::write(dir.path().join("notes/broken.md"), b"\xff\xfe\x00").unwrap();
+        let (loaded, skipped) = s.load_all();
+        assert!(loaded.is_empty());
+        assert_eq!(skipped.len(), 1);
+    }
+
+    #[test]
+    fn delete_keeps_attachments_while_duplicate_id_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(dir.path().to_path_buf());
+        let n = Note {
+            id: "01J1".into(),
+            created: "t".into(),
+            updated: "t".into(),
+            ..Default::default()
+        };
+        s.save("notes/01J1.md", &n).unwrap();
+        s.save("notes/01J1 (1).md", &n).unwrap(); // 模拟冲突副本
+        std::fs::create_dir_all(dir.path().join("attachments/01J1")).unwrap();
+        std::fs::write(dir.path().join("attachments/01J1/a.png"), b"x").unwrap();
+        s.delete_to_trash("notes/01J1 (1).md").unwrap();
+        assert!(dir.path().join("attachments/01J1").exists()); // 仍有同 id 文件，附件不动
+        s.delete_to_trash("notes/01J1.md").unwrap();
+        assert!(!dir.path().join("attachments/01J1").exists()); // 最后一个才移走
+    }
+
+    #[test]
+    fn restore_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(dir.path().to_path_buf());
+        let n = Note {
+            id: "01J1".into(),
+            created: "t".into(),
+            updated: "t".into(),
+            body: "hello".into(),
+            ..Default::default()
+        };
+        s.save("notes/01J1.md", &n).unwrap();
+        s.delete_to_trash("notes/01J1.md").unwrap();
+        let trash_name = s.list_trash().first().unwrap().trash_name.clone();
+        let rel = s.restore(&trash_name).unwrap();
+        assert_eq!(rel, "notes/01J1.md");
+        assert_eq!(s.load(&rel).unwrap(), n);
+    }
+
+    #[test]
+    #[allow(deprecated)] // filetime >= 0.2.30 points at std::fs::set_times; the brief fixed this dev-dep.
+    fn purge_older_than_keeps_recent() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(dir.path().to_path_buf());
+        let old = Note {
+            id: "OLD".into(),
+            created: "t".into(),
+            updated: "t".into(),
+            ..Default::default()
+        };
+        s.save("notes/OLD.md", &old).unwrap();
+        s.delete_to_trash("notes/OLD.md").unwrap();
+        let old_path = dir.path().join(".trash/OLD.md");
+        let old_time =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 24 * 3600);
+        filetime::set_file_mtime(&old_path, filetime::FileTime::from_system_time(old_time))
+            .unwrap();
+
+        let recent = Note {
+            id: "NEW".into(),
+            created: "t".into(),
+            updated: "t".into(),
+            ..Default::default()
+        };
+        s.save("notes/NEW.md", &recent).unwrap();
+        s.delete_to_trash("notes/NEW.md").unwrap();
+
+        s.purge_older_than(30);
+        assert!(!dir.path().join(".trash/OLD.md").exists());
+        assert!(dir.path().join(".trash/NEW.md").exists());
+    }
+}
