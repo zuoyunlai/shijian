@@ -4,7 +4,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-export type Edge = "right" | "left";
+/** Serialized as `"Right"` / `"Left"`: the Rust enum has no serde rename. */
+export type Edge = "Right" | "Left";
 
 /** Front-matter fields of a note. The body travels separately on `NoteRecord`. */
 export interface Note {
