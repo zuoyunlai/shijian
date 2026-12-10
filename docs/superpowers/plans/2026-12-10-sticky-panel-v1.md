@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- 平台：Windows 11 x64；Rust stable ≥ 1.100；Node ≥ 22；Tauri 2.x。
+- 平台：Windows 11 x64；Rust stable ≥ 1.100；Node ≥ 22.12（Vite 8 实际要求）；Tauri 2.x。
 - 前端为 **SvelteKit SPA 模式**（create-tauri-app 4.7.5 模板：`ssr=false`、adapter-static、输出 `build/`）：页面在 `src/routes/+page.svelte`，共享代码在 `src/lib/`（经 `$lib` 引用），类型检查用 `npm run check`。
 - 界面中文；所有落盘文本 UTF-8。
 - 正本：`<root>/notes/<ULID>.md`，YAML front-matter + Markdown 正文；时间戳 RFC3339（先 `chrono::Local`）。
