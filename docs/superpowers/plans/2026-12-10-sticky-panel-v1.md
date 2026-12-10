@@ -521,7 +521,7 @@ git add -A && git commit -m "feat(classify): local category rules and default co
 - Produces（Core，全部逻辑可测）：
   - `pub struct Core { pub store: NoteStore, pub index: Index, pub acked: std::collections::HashSet<String> }`
   - `Core::open(root: &Path, index_path: &Path) -> anyhow::Result<Core>`：打开索引，若库为空则 `rebuild`
-  - `pub struct NoteRecord { pub rel_path: String, pub note: Note, pub category: String }`（camelCase）
+  - `pub struct NoteRecord { pub rel_path: String, pub note: Note, pub body: String, pub category: String }`（camelCase；`body` 是 `note.body` 的副本——`Note` 的 serde 为 front-matter 需要 `skip` 正文，IPC 必须显式带出）
   - `pub struct NotePatch { pub body: String, pub source_title: Option<String>, pub source_url: Option<String>, pub color: Option<String> }`
   - `pub struct SaveResult { pub record: NoteRecord, pub duplicate: Option<DuplicateInfo> }`
   - `pub struct DuplicateInfo { pub rel_path: String, pub updated: String, pub source_title: Option<String> }`
@@ -577,7 +577,7 @@ fn empty_body_is_not_persisted() {
     let mut c = core(d.path());
     let rec = c.create(None).unwrap();
     let r = c.save(&rec.rel_path, NotePatch::default()).unwrap();
-    assert_eq!(r.record.note.body, "");
+    assert_eq!(r.record.body, "");
     assert_eq!(std::fs::read_dir(d.path().join("notes")).unwrap().count(), 1); // create 已落盘
 }
 ```
@@ -956,7 +956,7 @@ git add -A && git commit -m "feat(dedup-ui): duplicate banner, badge, and cleanu
   - 视图切换：卡片流 / 时间线（竖向轴线 + 圆点）
   - 筛选 Chip：全部 / 密钥 / 链接 / 随笔（按 `category` 过滤）
   - 卡片 ⋯ 菜单：七色色板（带当前色勾选，点击 `save_note` patch.color）、复制便签（新便签同正文与来源）、删除
-  - 复制正文按钮：`writeText(record.note.body)` + toast"已复制"
+  - 复制正文按钮：`writeText(record.body)` + toast"已复制"
 
 - [ ] **Step 1: 写失败测试**
 
