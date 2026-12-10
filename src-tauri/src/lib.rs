@@ -1,3 +1,4 @@
+mod index;
 mod note;
 mod settings;
 mod store;
