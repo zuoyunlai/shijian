@@ -76,7 +76,9 @@ pub fn parse(raw: &str) -> Result<Note, NoteParseError> {
     if body_lines.first() == Some(&"") {
         body_lines = &body_lines[1..];
     }
-    let body = body_lines.join("\n").trim_end().to_owned();
+    let joined = body_lines.join("\n");
+    // Drop only the file's terminal newline; preserve any other trailing whitespace.
+    let body = joined.strip_suffix('\n').unwrap_or(&joined).to_owned();
 
     let mut note: Note = serde_yaml_ng::from_str(&yaml).map_err(|_| NoteParseError)?;
     note.body = body;
@@ -116,5 +118,13 @@ mod tests {
         let raw = "---\nid: 01J\ncreated: t\nupdated: t\ncolor: neon\n---\n\nx";
         assert_eq!(parse(raw).unwrap().color, None);
         assert!(parse("no front matter").is_err());
+    }
+
+    #[test]
+    fn body_with_trailing_spaces_roundtrips_losslessly() {
+        let n = Note { body: "line  ".into(), ..Default::default() };
+        let back = parse(&serialize(&n)).unwrap();
+        assert_eq!(back.body, "line  ");
+        assert_eq!(back, n);
     }
 }
