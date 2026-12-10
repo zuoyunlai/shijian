@@ -1,3 +1,4 @@
+mod classify;
 mod dedup;
 mod index;
 mod note;
