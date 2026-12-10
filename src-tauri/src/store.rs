@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
@@ -25,7 +26,8 @@ pub struct SkippedFile {
 }
 
 /// One entry of `.trash`: the file name to pass back to `restore`/`purge_entry`,
-/// the parsed note (if it is still valid) and when it was trashed.
+/// the parsed note (if it is still valid) and the deletion time (the trashed
+/// file's mtime, stamped by `delete_to_trash`).
 #[derive(Clone, Debug)]
 pub struct TrashEntry {
     pub trash_name: String,
@@ -192,6 +194,9 @@ impl NoteStore {
         })?;
         let destination = unique_target(&trash_dir, file_name);
         std::fs::rename(&source, &destination)?;
+        // `rename` preserves the note's last-write mtime; stamp the deletion time
+        // so the purge window measures time spent in the trash, not note age.
+        stamp_now(&destination)?;
 
         if let Some(note) = &note
             && !note.id.is_empty()
@@ -330,6 +335,10 @@ impl NoteStore {
     }
 
     /// Removes trash entries whose file mtime is older than `days` days.
+    /// `delete_to_trash` resets the mtime to the deletion time, so this measures
+    /// time spent in the trash. A trashed attachment directory is kept while a
+    /// trash note of the same id is still inside the window, even though moving a
+    /// directory leaves its old mtime in place.
     pub fn purge_older_than(&self, days: u64) {
         let cutoff = SystemTime::now()
             .checked_sub(Duration::from_secs(days.saturating_mul(86_400)))
@@ -338,8 +347,24 @@ impl NoteStore {
         let Ok(read) = std::fs::read_dir(self.trash_dir()) else {
             return;
         };
+        let entries: Vec<_> = read.flatten().collect();
 
-        for entry in read.flatten() {
+        // Ids of trashed notes that are still inside the recovery window.
+        let kept_ids: HashSet<String> = entries
+            .iter()
+            .filter_map(|entry| {
+                let metadata = entry.metadata().ok()?;
+                if !metadata.is_file() || metadata.modified().ok()? < cutoff {
+                    return None;
+                }
+                let note = std::fs::read_to_string(entry.path())
+                    .ok()
+                    .and_then(|raw| parse(&raw).ok())?;
+                (!note.id.is_empty()).then_some(note.id)
+            })
+            .collect();
+
+        for entry in entries {
             let path = entry.path();
             let Ok(metadata) = entry.metadata() else {
                 continue;
@@ -347,7 +372,21 @@ impl NoteStore {
             let Ok(modified) = metadata.modified() else {
                 continue;
             };
-            if modified >= cutoff {
+
+            let purge = if metadata.is_dir() {
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let belongs_to_kept_note = kept_ids
+                    .iter()
+                    .any(|id| name.starts_with(&format!("{id}-")));
+                !belongs_to_kept_note && modified < cutoff
+            } else {
+                modified < cutoff
+            };
+
+            if !purge {
                 continue;
             }
             let _ = if metadata.is_dir() {
@@ -421,6 +460,15 @@ impl NoteStore {
         // Timestamped names sort by HHmmss within a day; take the newest candidate.
         self.trashed_attachment_dirs(id).into_iter().max()
     }
+}
+
+/// Sets a just-trashed path's mtime to now, the "deleted at" timestamp that
+/// `list_trash` reports and `purge_older_than` measures against.
+fn stamp_now(path: &Path) -> io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_modified(SystemTime::now())
 }
 
 /// Returns `dir/desired`, or a `-{HHmmss}` suffixed variant if that name is taken.
@@ -619,5 +667,47 @@ mod tests {
         s.purge_older_than(30);
         assert!(!dir.path().join(".trash/OLD.md").exists());
         assert!(dir.path().join(".trash/NEW.md").exists());
+    }
+
+    #[test]
+    #[allow(deprecated)] // filetime >= 0.2.30 points at std::fs::set_times; the brief fixed this dev-dep.
+    fn trashing_old_note_starts_fresh_recovery_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(dir.path().to_path_buf());
+        let n = Note {
+            id: "OLD".into(),
+            created: "t".into(),
+            updated: "t".into(),
+            ..Default::default()
+        };
+        s.save("notes/OLD.md", &n).unwrap();
+        std::fs::create_dir_all(dir.path().join("attachments/OLD")).unwrap();
+        std::fs::write(dir.path().join("attachments/OLD/a.png"), b"x").unwrap();
+
+        // Last edited 40 days ago; deleting it today must still start a fresh window.
+        let old_time =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 24 * 3600);
+        for path in ["notes/OLD.md", "attachments/OLD"] {
+            filetime::set_file_mtime(
+                dir.path().join(path),
+                filetime::FileTime::from_system_time(old_time),
+            )
+            .unwrap();
+        }
+
+        s.delete_to_trash("notes/OLD.md").unwrap();
+        s.purge_older_than(30);
+
+        assert!(dir.path().join(".trash/OLD.md").exists()); // 今天删除，30 天清理必须保留
+        let trash = s.list_trash();
+        let entry = trash.first().unwrap();
+        assert!(
+            entry.deleted_at > std::time::SystemTime::now() - std::time::Duration::from_secs(60)
+        );
+
+        // 附件目录 mtime 仍是旧的，但必须与便签一起保留并能恢复。
+        let rel = s.restore("OLD.md").unwrap();
+        assert_eq!(rel, "notes/OLD.md");
+        assert!(dir.path().join("attachments/OLD/a.png").exists());
     }
 }
