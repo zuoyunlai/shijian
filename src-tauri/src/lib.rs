@@ -193,7 +193,7 @@ fn create_tray(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("便签侧板")
+        .tooltip("拾笺")
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_TOGGLE => show_and_emit(app, "toggle-panel-requested"),
             MENU_NEW => show_and_emit(app, "new-note-requested"),

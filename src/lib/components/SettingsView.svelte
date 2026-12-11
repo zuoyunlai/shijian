@@ -276,7 +276,7 @@
       />
       <span>开机启动</span>
     </label>
-    <span class="hint">登录系统后自动运行便签侧板</span>
+    <span class="hint">登录系统后自动运行拾笺</span>
   </section>
 
   <section class="field">

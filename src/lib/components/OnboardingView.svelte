@@ -79,7 +79,7 @@
 <div class="onboarding">
   <header>
     <span class="logo" aria-hidden="true">便签</span>
-    <h1>欢迎使用便签侧板</h1>
+    <h1>欢迎使用拾笺</h1>
     <p class="lead">
       便签以 Markdown 文件保存在你选择的文件夹里，方便备份，也可以放进网盘同步。
     </p>

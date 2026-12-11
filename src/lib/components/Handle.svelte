@@ -5,8 +5,8 @@
 <button
   type="button"
   class="handle"
-  title="展开便签侧板"
-  aria-label="展开便签侧板"
+  title="展开拾笺"
+  aria-label="展开拾笺"
   onclick={() => void expandPanel()}
 >
   <span class="dots" aria-hidden="true">
