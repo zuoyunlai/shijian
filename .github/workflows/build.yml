@@ -87,3 +87,43 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.path }}
           if-no-files-found: error
+
+  release:
+    name: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: bundle
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 拾笺 ${{ github.ref_name }}
+          generate_release_notes: false
+          body: |
+            拾笺首个公开版本。
+
+            ## 功能
+            - 贴屏幕边缘的便签侧板：托盘常驻、全局热键（Ctrl+Alt+N）快速新建
+            - 便签以 Markdown 文件存放，可放入 OneDrive / 坚果云同步；本地索引支持中文搜索
+            - 记住源（Windows）：自动记录网页地址、页面标题与来源应用
+            - 时间线、分类筛选、卡片颜色、重复检测与清理、回收站
+            - 五套主题色（墨白 / 琥珀 / 苔绿 / 靛蓝 / 青莲）× 浅色 / 深色 / 跟随系统
+
+            ## 安装包
+            - **Windows**：NSIS 安装包（`*_x64-setup.exe`）
+            - **macOS**：dmg（未签名，首次打开需右键 → 打开）
+            - **Linux**：deb / AppImage（建议 X11 会话；Wayland 下贴边与全局热键受限）
+
+            ## 说明
+            macOS / Linux 暂不含「记住源」，便签其余功能完整。
+          files: |
+            artifacts/windows-installer/*.exe
+            artifacts/linux-packages/*.deb
+            artifacts/linux-packages/*.AppImage
+            artifacts/macos-dmg/*.dmg
+
