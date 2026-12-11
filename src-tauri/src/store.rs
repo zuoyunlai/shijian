@@ -471,6 +471,9 @@ impl NoteStore {
             &target.join(ATTACHMENTS_DIR),
             &mut copied,
         )?;
+        // The vault configuration travels with its notes: without it, copied
+        // ciphertext could never be decrypted in the new directory.
+        copy_vault_configs(&self.root, target, &mut copied)?;
         Ok(copied)
     }
 
@@ -595,6 +598,37 @@ fn copy_tree(source: &Path, target: &Path, copied: &mut usize) -> io::Result<()>
             std::fs::copy(&from, &to)?;
             *copied += 1;
         }
+    }
+
+    Ok(())
+}
+
+/// Copies `vault*.json` files at a store root into `target`, never
+/// overwriting an existing copy.
+fn copy_vault_configs(source: &Path, target: &Path, copied: &mut usize) -> io::Result<()> {
+    let read = match std::fs::read_dir(source) {
+        Ok(read) => read,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+
+    for entry in read {
+        let entry = entry?;
+        let path = entry.path();
+        let is_vault_json = entry.file_type()?.is_file()
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("vault") && name.ends_with(".json"));
+        if !is_vault_json {
+            continue;
+        }
+        let destination = target.join(entry.file_name());
+        if destination.exists() {
+            continue;
+        }
+        std::fs::copy(&path, &destination)?;
+        *copied += 1;
     }
 
     Ok(())
@@ -730,6 +764,23 @@ mod tests {
         assert_eq!(copied, 2);
         assert!(dst.path().join("notes/01J1.md").exists());
         assert!(dst.path().join("attachments/01J1/a.png").exists());
+    }
+
+    #[test]
+    fn migrate_copies_vault_config_with_the_notes() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(src.path().to_path_buf());
+        std::fs::write(src.path().join("vault.json"), b"{\"version\":1}").unwrap();
+        // Unrelated JSON at the root must not be copied.
+        std::fs::write(src.path().join("notes.json"), b"{}").unwrap();
+
+        s.copy_store_to(dst.path()).unwrap();
+        assert_eq!(
+            std::fs::read(dst.path().join("vault.json")).unwrap(),
+            b"{\"version\":1}"
+        );
+        assert!(!dst.path().join("notes.json").exists());
     }
 
     #[test]

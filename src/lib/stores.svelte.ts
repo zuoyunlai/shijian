@@ -338,6 +338,10 @@ export async function switchDataDir(
     store.editingPath = null;
     store.duplicatePaths.clear();
     store.duplicateBanner = null;
+    store.unlockPrompt = null;
+    // The new directory has its own vault (possibly configured), and the
+    // backend starts it locked.
+    await refreshVaultStatus();
     await refreshNotes();
     return result;
   } catch (error) {
