@@ -20,6 +20,16 @@ export interface Note {
   color?: string | null;
   pinned: boolean;
   secret: boolean;
+  /** `true` when the body is encrypted with the vault key. */
+  encrypted?: boolean;
+  /** AEAD parameters for an encrypted body; absent on plain notes. */
+  crypto?: NoteCrypto | null;
+}
+
+/** Serialized as `{ alg, nonce }` with nonce in base64. */
+export interface NoteCrypto {
+  alg: string;
+  nonce: string;
 }
 
 export interface NoteRecord {
@@ -29,6 +39,16 @@ export interface NoteRecord {
   body: string;
   /** `"secret" | "link" | "note"` (kept as string for forward compatibility). */
   category: string;
+  /** `true` when the note file stores its body encrypted. */
+  encrypted: boolean;
+  /** `true` when the note is encrypted and the vault is locked; `body` is "". */
+  locked: boolean;
+}
+
+/** Whether a master password is configured and whether the vault is unlocked. */
+export interface VaultStatus {
+  configured: boolean;
+  unlocked: boolean;
 }
 
 /** Editable fields. Omitted/`null` fields leave the stored value unchanged. */
@@ -169,6 +189,41 @@ export function searchNotes(query: string): Promise<NoteRecord[]> {
 
 export function duplicateGroups(): Promise<DuplicateGroup[]> {
   return invoke<DuplicateGroup[]>("duplicate_groups");
+}
+
+export function vaultStatus(): Promise<VaultStatus> {
+  return invoke<VaultStatus>("vault_status");
+}
+
+/** Creates `vault.json` with the master password and unlocks immediately. */
+export function vaultSetPassword(password: string): Promise<void> {
+  return invoke<void>("vault_set_password", { password });
+}
+
+export function vaultUnlock(password: string): Promise<void> {
+  return invoke<void>("vault_unlock", { password });
+}
+
+export function vaultLock(): Promise<void> {
+  return invoke<void>("vault_lock");
+}
+
+/** Re-wraps the vault key under a new password; notes are not re-encrypted. */
+export function vaultChangePassword(
+  oldPassword: string,
+  newPassword: string,
+): Promise<void> {
+  return invoke<void>("vault_change_password", { oldPassword, newPassword });
+}
+
+/** Encrypts one note (requires an unlocked vault); returns the new record. */
+export function encryptNote(relPath: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("encrypt_note", { relPath });
+}
+
+/** Decrypts one note back to plain Markdown; returns the new record. */
+export function decryptNote(relPath: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("decrypt_note", { relPath });
 }
 
 export function getSettings(): Promise<AppSettings> {

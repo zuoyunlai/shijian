@@ -11,9 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::classify::classify;
 use crate::dedup::{content_hash, normalize_body};
-use crate::index::{DuplicateGroup, Index, IndexedNote};
-use crate::note::Note;
+use crate::index::{DuplicateGroup, Index};
+use crate::note::{Note, NoteCrypto};
 use crate::store::{NoteStore, TrashEntry};
+use crate::vault::Vault;
 
 const LIST_LIMIT: usize = 10_000;
 
@@ -38,6 +39,10 @@ pub fn scan(root: &Path) -> ScanResult {
 
 /// A note as the IPC/UI layer sees it. `Note`'s serde skips the body because the
 /// file format keeps it after the front matter, so the body is carried explicitly.
+///
+/// For an encrypted note the body is the *plaintext* when the vault is unlocked
+/// and an empty string when it is locked (`locked == true`). Encrypted bodies
+/// never cross this boundary in ciphertext form.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteRecord {
@@ -45,6 +50,16 @@ pub struct NoteRecord {
     pub note: Note,
     pub body: String,
     pub category: String,
+    pub encrypted: bool,
+    pub locked: bool,
+}
+
+/// Vault state as the settings screen sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultStatus {
+    pub configured: bool,
+    pub unlocked: bool,
 }
 
 /// Editable fields of a note. `None` leaves the stored value unchanged; `Some`
@@ -95,6 +110,9 @@ pub struct TrashEntryDto {
 pub struct Core {
     pub store: NoteStore,
     pub index: Index,
+    /// Insurance-box runtime state for the current data root. Always starts
+    /// locked; the VMK is never persisted.
+    pub vault: Vault,
     pub acked: HashSet<String>,
     /// Absolute paths this process wrote recently, used to ignore the watcher
     /// events our own saves generate.
@@ -118,6 +136,7 @@ impl Core {
         let mut core = Core {
             store,
             index,
+            vault: Vault::new(root.to_path_buf()),
             acked: HashSet::new(),
             self_writes: HashMap::new(),
         };
@@ -145,6 +164,9 @@ impl Core {
 
         self.store = store;
         self.index = index;
+        // R9: a Vault is bound to one data root. Switching directories replaces
+        // it with a locked instance for the new root, dropping the old VMK.
+        self.vault = Vault::new(root.to_path_buf());
         self.acked.clear();
         // Paths under the previous root must not suppress events under the new one.
         self.self_writes.clear();
@@ -153,10 +175,13 @@ impl Core {
     }
 
     pub fn list(&self) -> Vec<NoteRecord> {
+        // The index orders notes and survives deletions, but it does not carry
+        // `encrypted`/`crypto` (Task 7 adds the column). Load each note from
+        // disk so the vault lock rules apply to the list payload.
         self.index
             .list(LIST_LIMIT)
             .into_iter()
-            .map(NoteRecord::from)
+            .filter_map(|indexed| self.record_from_disk(&indexed.rel_path).ok())
             .collect()
     }
 
@@ -228,21 +253,21 @@ impl Core {
     }
 
     pub fn get(&self, rel: &str) -> Result<NoteRecord> {
-        let note = self
-            .store
-            .load(rel)
-            .with_context(|| format!("load note {rel}"))?;
-        Ok(NoteRecord::new(rel.to_owned(), note))
+        self.record_from_disk(rel)
     }
 
     /// Writes the file and updates the index. An all-whitespace body is not
     /// written, but source/color edits still apply to the stored note (its
-    /// existing body is preserved).
+    /// existing body is preserved). Encrypted notes can only be saved while the
+    /// vault is unlocked; the new plaintext body is re-encrypted before writing.
     pub fn save(&mut self, rel: &str, patch: NotePatch) -> Result<SaveResult> {
         let mut note = self
             .store
             .load(rel)
             .with_context(|| format!("load note {rel}"))?;
+        if note.encrypted && !self.vault.is_unlocked() {
+            anyhow::bail!("保险箱已锁定");
+        }
 
         let body_empty = patch.body.trim().is_empty();
         let has_metadata = patch.source_title.is_some()
@@ -252,13 +277,19 @@ impl Core {
         if body_empty && !has_metadata {
             // Nothing to persist: keep the stored body and timestamps.
             return Ok(SaveResult {
-                record: NoteRecord::new(rel.to_owned(), note),
+                record: self.record(rel.to_owned(), note)?,
                 duplicate: None,
             });
         }
 
+        // The plaintext of the new body, when encrypted notes need a re-wrap.
+        let mut plaintext: Option<String> = None;
         if !body_empty {
-            note.body = patch.body;
+            if note.encrypted {
+                plaintext = Some(patch.body.clone());
+            } else {
+                note.body = patch.body.clone();
+            }
         }
         if let Some(title) = patch.source_title {
             note.source_title = Some(title);
@@ -274,6 +305,18 @@ impl Core {
         }
         note.updated = now_rfc3339();
 
+        if let Some(text) = &plaintext {
+            let (nonce, ciphertext) = self
+                .vault
+                .encrypt_text(note.id.as_bytes(), text)
+                .map_err(|err| anyhow::anyhow!("加密便签失败：{err}"))?;
+            note.crypto = Some(NoteCrypto {
+                alg: "aes-256-gcm".into(),
+                nonce,
+            });
+            note.body = ciphertext;
+        }
+
         self.store
             .save(rel, &note)
             .with_context(|| format!("write note {rel}"))?;
@@ -284,7 +327,7 @@ impl Core {
         let duplicate = if body_empty || self.acked.contains(rel) {
             None
         } else {
-            let hash = content_hash(&note.body);
+            let hash = content_hash(plaintext.as_deref().unwrap_or(&note.body));
             self.index
                 .find_by_hash(&hash, rel)
                 .map(|other| DuplicateInfo {
@@ -295,7 +338,7 @@ impl Core {
         };
 
         Ok(SaveResult {
-            record: NoteRecord::new(rel.to_owned(), note),
+            record: self.record(rel.to_owned(), note)?,
             duplicate,
         })
     }
@@ -380,7 +423,7 @@ impl Core {
         let written = self.store.abs_path(&rel_path);
         self.record_write(written);
         self.upsert(&rel_path, &note);
-        Ok(NoteRecord::new(rel_path, note))
+        self.record(rel_path, note)
     }
 
     pub fn purge_entry(&self, trash_name: &str) -> Result<()> {
@@ -391,11 +434,86 @@ impl Core {
     }
 
     pub fn search(&self, q: &str) -> Vec<NoteRecord> {
+        // Matching comes from the index (encrypted bodies are masked there, so
+        // locked notes never match); the payload follows the same lock rules
+        // as `list`.
         self.index
             .search(q, LIST_LIMIT)
             .into_iter()
-            .map(NoteRecord::from)
+            .filter_map(|indexed| self.record_from_disk(&indexed.rel_path).ok())
             .collect()
+    }
+
+    /// Encrypts one note's body with the vault key. The file keeps its `.md`
+    /// form with `encrypted: true`, `secret: true` and a fresh `crypto.nonce`.
+    pub fn encrypt_note(&mut self, rel: &str) -> Result<NoteRecord> {
+        let mut note = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        if note.encrypted {
+            return self.record(rel.to_owned(), note);
+        }
+        let (nonce, ciphertext) = self
+            .vault
+            .encrypt_text(note.id.as_bytes(), &note.body)
+            .map_err(|err| anyhow::anyhow!("加密便签失败：{err}"))?;
+        note.encrypted = true;
+        note.secret = true;
+        note.crypto = Some(NoteCrypto {
+            alg: "aes-256-gcm".into(),
+            nonce,
+        });
+        note.body = ciphertext;
+        note.updated = now_rfc3339();
+
+        self.store
+            .save(rel, &note)
+            .with_context(|| format!("write note {rel}"))?;
+        let written = self.store.abs_path(rel);
+        self.record_write(written);
+        self.upsert(rel, &note);
+        self.record(rel.to_owned(), note)
+    }
+
+    /// Decrypts one note back to plain Markdown, dropping `encrypted`/`crypto`.
+    /// The `secret` marker stays (it is a user-visible flag, not key material).
+    pub fn decrypt_note(&mut self, rel: &str) -> Result<NoteRecord> {
+        let mut note = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        if !note.encrypted {
+            return self.record(rel.to_owned(), note);
+        }
+        let nonce = note
+            .crypto
+            .as_ref()
+            .map(|crypto| crypto.nonce.clone())
+            .ok_or_else(|| anyhow::anyhow!("加密便签缺少 crypto 参数"))?;
+        note.body = self
+            .vault
+            .decrypt_text(note.id.as_bytes(), &nonce, &note.body)
+            .map_err(|err| anyhow::anyhow!("解密便签失败：{err}"))?
+            .to_string();
+        note.encrypted = false;
+        note.crypto = None;
+        note.updated = now_rfc3339();
+
+        self.store
+            .save(rel, &note)
+            .with_context(|| format!("write note {rel}"))?;
+        let written = self.store.abs_path(rel);
+        self.record_write(written);
+        self.upsert(rel, &note);
+        self.record(rel.to_owned(), note)
+    }
+
+    pub fn vault_status(&self) -> VaultStatus {
+        VaultStatus {
+            configured: self.vault.is_configured(),
+            unlocked: self.vault.is_unlocked(),
+        }
     }
 
     /// Conflict groups (same front-matter id) followed by content groups
@@ -414,6 +532,14 @@ impl Core {
             &|body: &str| normalize_body(body),
             &|body: &str| content_hash(body),
         );
+        // The generic rebuild sees encrypted files as opaque ciphertext; mask
+        // those rows again so no ciphertext body or hash reaches SQLite (R11).
+        let (loaded, _) = self.store.load_all();
+        for loaded_note in loaded {
+            if loaded_note.note.encrypted {
+                self.upsert(&loaded_note.rel_path, &loaded_note.note);
+            }
+        }
     }
 
     /// Remembers an absolute path this process just wrote or moved, dropping
@@ -452,21 +578,69 @@ impl Core {
     }
 
     fn upsert(&mut self, rel: &str, note: &Note) {
-        let category = classify(&note.body).as_str();
-        let norm_body = normalize_body(&note.body);
-        let hash = content_hash(&note.body);
-        self.index.upsert(rel, note, category, &norm_body, &hash);
-    }
-}
-
-impl From<IndexedNote> for NoteRecord {
-    fn from(indexed: IndexedNote) -> Self {
-        NoteRecord {
-            body: indexed.note.body.clone(),
-            rel_path: indexed.rel_path,
-            note: indexed.note,
-            category: indexed.category,
+        if note.encrypted {
+            // R11: ciphertext bodies never reach SQLite. The metadata stays
+            // searchable (titles, source); Task 7 adds the unlocked in-memory
+            // index that lets search cover decrypted bodies. A per-note
+            // sentinel hash keeps masked rows out of content-duplicate groups
+            // (a shared empty hash would make them all look identical).
+            let mut masked = note.clone();
+            masked.body.clear();
+            let sentinel = format!("encrypted:{rel}");
+            self.index.upsert(rel, &masked, "secret", "", &sentinel);
+        } else {
+            let category = classify(&note.body).as_str();
+            let norm_body = normalize_body(&note.body);
+            let hash = content_hash(&note.body);
+            self.index.upsert(rel, note, category, &norm_body, &hash);
         }
+    }
+
+    fn record_from_disk(&self, rel: &str) -> Result<NoteRecord> {
+        let note = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        self.record(rel.to_owned(), note)
+    }
+
+    /// Applies the vault lock rules to a loaded note: an encrypted note exposes
+    /// an empty body and `locked = true` while the vault is locked, and its
+    /// decrypted plaintext while it is unlocked.
+    fn record(&self, rel_path: String, note: Note) -> Result<NoteRecord> {
+        let encrypted = note.encrypted;
+        let mut locked = false;
+        let body = if encrypted {
+            if self.vault.is_unlocked() {
+                let nonce = note
+                    .crypto
+                    .as_ref()
+                    .map(|crypto| crypto.nonce.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("加密便签缺少 crypto 参数"))?;
+                self.vault
+                    .decrypt_text(note.id.as_bytes(), nonce, &note.body)
+                    .map_err(|err| anyhow::anyhow!("解密便签失败：{err}"))?
+                    .to_string()
+            } else {
+                locked = true;
+                String::new()
+            }
+        } else {
+            note.body.clone()
+        };
+        let category = if encrypted {
+            "secret".to_owned()
+        } else {
+            classify(&body).as_str().to_owned()
+        };
+        Ok(NoteRecord {
+            rel_path,
+            note,
+            body,
+            category,
+            encrypted,
+            locked,
+        })
     }
 }
 
@@ -482,9 +656,12 @@ impl From<TrashEntry> for TrashEntryDto {
 
 impl NoteRecord {
     fn new(rel_path: String, note: Note) -> Self {
+        let category = classify(&note.body).as_str().to_owned();
         Self {
             body: note.body.clone(),
-            category: classify(&note.body).as_str().to_owned(),
+            category,
+            encrypted: note.encrypted,
+            locked: false,
             rel_path,
             note,
         }
@@ -825,5 +1002,180 @@ mod tests {
         let restored = c.restore(&trash[0].trash_name).unwrap();
         assert_eq!(restored.body, "sticky note body");
         assert_eq!(c.search("sticky").len(), 1);
+    }
+
+    #[test]
+    fn locked_notes_hide_body_and_block_save() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(Some("top secret".into()), None).unwrap();
+        c.vault.configure("pw").unwrap();
+        c.encrypt_note(&rec.rel_path).unwrap();
+        c.vault.lock();
+
+        let locked = c.get(&rec.rel_path).unwrap();
+        assert!(locked.locked && locked.encrypted);
+        assert_eq!(locked.body, "");
+        assert!(
+            c.save(
+                &rec.rel_path,
+                NotePatch {
+                    body: "x".into(),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+
+        // The list payload follows the same lock rules.
+        let listed = c.list();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].locked && listed[0].encrypted);
+        assert_eq!(listed[0].body, "");
+
+        c.vault.unlock("pw").unwrap();
+        let open = c.get(&rec.rel_path).unwrap();
+        assert!(!open.locked);
+        assert_eq!(open.body, "top secret");
+        assert_eq!(c.list()[0].body, "top secret");
+    }
+
+    #[test]
+    fn save_reencrypts_encrypted_body_and_keeps_it_off_disk() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(Some("first secret".into()), None).unwrap();
+        c.vault.configure("pw").unwrap();
+        c.encrypt_note(&rec.rel_path).unwrap();
+
+        let saved = c
+            .save(
+                &rec.rel_path,
+                NotePatch {
+                    body: "second secret".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(saved.record.body, "second secret");
+        assert!(saved.record.encrypted && !saved.record.locked);
+
+        let raw = std::fs::read_to_string(d.path().join(&rec.rel_path)).unwrap();
+        assert!(!raw.contains("second secret"));
+        assert!(raw.contains("encrypted: true"));
+
+        c.vault.lock();
+        c.vault.unlock("pw").unwrap();
+        assert_eq!(c.get(&rec.rel_path).unwrap().body, "second secret");
+    }
+
+    #[test]
+    fn encrypt_and_decrypt_require_an_unlocked_vault() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(Some("x".into()), None).unwrap();
+        // Not configured yet: the vault is locked.
+        assert!(c.encrypt_note(&rec.rel_path).is_err());
+
+        c.vault.configure("pw").unwrap();
+        c.encrypt_note(&rec.rel_path).unwrap();
+        c.vault.lock();
+        assert!(c.decrypt_note(&rec.rel_path).is_err());
+
+        c.vault.unlock("pw").unwrap();
+        let plain = c.decrypt_note(&rec.rel_path).unwrap();
+        assert!(!plain.encrypted && !plain.locked);
+        assert_eq!(plain.body, "x");
+        let raw = std::fs::read_to_string(d.path().join(&rec.rel_path)).unwrap();
+        assert!(raw.contains("x"));
+        assert!(!raw.contains("encrypted"));
+    }
+
+    #[test]
+    fn vault_status_tracks_lifecycle() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        assert_eq!(
+            c.vault_status(),
+            VaultStatus {
+                configured: false,
+                unlocked: false
+            }
+        );
+        c.vault.configure("pw").unwrap();
+        assert_eq!(
+            c.vault_status(),
+            VaultStatus {
+                configured: true,
+                unlocked: true
+            }
+        );
+        c.vault.lock();
+        assert_eq!(
+            c.vault_status(),
+            VaultStatus {
+                configured: true,
+                unlocked: false
+            }
+        );
+    }
+
+    /// R9: the vault is bound to a data root; switching replaces it with a
+    /// locked instance and drops the old VMK.
+    #[test]
+    fn switching_root_locks_the_vault_for_the_new_directory() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let index = first.path().join("index.sqlite");
+        let mut c = Core::open(first.path(), &index).unwrap();
+        c.vault.configure("pw").unwrap();
+        assert!(c.vault_status().unlocked);
+
+        c.switch_root(second.path(), &index).unwrap();
+        assert_eq!(
+            c.vault_status(),
+            VaultStatus {
+                configured: false,
+                unlocked: false
+            }
+        );
+    }
+
+    /// R11: encrypted bodies never reach SQLite, not even after a rebuild.
+    #[test]
+    fn encrypted_body_never_reaches_sqlite() {
+        let d = tempfile::tempdir().unwrap();
+        let idx_path = d.path().join("index.sqlite");
+        let mut c = Core::open(d.path(), &idx_path).unwrap();
+        let rec = c.create(Some("zebra secret".into()), None).unwrap();
+        c.vault.configure("pw").unwrap();
+        c.encrypt_note(&rec.rel_path).unwrap();
+
+        let body_sql = "SELECT body FROM notes WHERE path=?1";
+        let conn = rusqlite::Connection::open(&idx_path).unwrap();
+        let body: String = conn
+            .query_row(body_sql, [&rec.rel_path], |row| row.get(0))
+            .unwrap();
+        assert_eq!(body, "");
+
+        c.rebuild_index();
+        let body: String = conn
+            .query_row(body_sql, [&rec.rel_path], |row| row.get(0))
+            .unwrap();
+        assert_eq!(body, "");
+    }
+
+    /// Masking must not make every encrypted note look like a duplicate of
+    /// every other one in the cleanup view.
+    #[test]
+    fn encrypted_notes_are_not_reported_as_content_duplicates() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let a = c.create(Some("alpha secret".into()), None).unwrap();
+        let b = c.create(Some("bravo secret".into()), None).unwrap();
+        c.vault.configure("pw").unwrap();
+        c.encrypt_note(&a.rel_path).unwrap();
+        c.encrypt_note(&b.rel_path).unwrap();
+        assert!(c.duplicates().is_empty());
     }
 }

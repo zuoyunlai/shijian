@@ -7,11 +7,19 @@ use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::AppState;
-use crate::core::{NotePatch, NoteRecord, SaveResult, ScanResult, TrashEntryDto};
+use crate::core::{NotePatch, NoteRecord, SaveResult, ScanResult, TrashEntryDto, VaultStatus};
 use crate::index::DuplicateGroup;
 use crate::settings::{self, AppSettings};
+use crate::vault::crypto::VaultError;
+
+/// Minimum master password length (also enforced by the settings UI).
+const MIN_PASSWORD_LEN: usize = 8;
 
 fn to_message(err: anyhow::Error) -> String {
+    err.to_string()
+}
+
+fn vault_message(err: VaultError) -> String {
     err.to_string()
 }
 
@@ -146,6 +154,82 @@ pub fn purge_trash_entry(state: State<'_, AppState>, trash_name: String) -> Resu
 #[tauri::command]
 pub fn search_notes(state: State<'_, AppState>, query: String) -> Vec<NoteRecord> {
     state.core.lock().unwrap().search(&query)
+}
+
+/// 保险箱状态：是否存在密码、是否已解锁。
+#[tauri::command]
+pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
+    state.core.lock().unwrap().vault_status()
+}
+
+/// 首次设置主密码：创建 `vault.json` 并立即解锁。
+#[tauri::command]
+pub fn vault_set_password(state: State<'_, AppState>, password: String) -> Result<(), String> {
+    if password.chars().count() < MIN_PASSWORD_LEN {
+        return Err(format!("主密码至少需要 {MIN_PASSWORD_LEN} 个字符"));
+    }
+    state
+        .core
+        .lock()
+        .unwrap()
+        .vault
+        .configure(&password)
+        .map_err(vault_message)
+}
+
+#[tauri::command]
+pub fn vault_unlock(state: State<'_, AppState>, password: String) -> Result<(), String> {
+    state
+        .core
+        .lock()
+        .unwrap()
+        .vault
+        .unlock(&password)
+        .map_err(vault_message)
+}
+
+#[tauri::command]
+pub fn vault_lock(state: State<'_, AppState>) {
+    state.core.lock().unwrap().vault.lock();
+}
+
+/// 修改主密码：只重新包裹 VMK，不重加密任何便签。
+#[tauri::command]
+pub fn vault_change_password(
+    state: State<'_, AppState>,
+    old_password: String,
+    new_password: String,
+) -> Result<(), String> {
+    if new_password.chars().count() < MIN_PASSWORD_LEN {
+        return Err(format!("主密码至少需要 {MIN_PASSWORD_LEN} 个字符"));
+    }
+    state
+        .core
+        .lock()
+        .unwrap()
+        .vault
+        .change_password(&old_password, &new_password)
+        .map_err(vault_message)
+}
+
+#[tauri::command]
+pub fn encrypt_note(state: State<'_, AppState>, rel_path: String) -> Result<NoteRecord, String> {
+    state
+        .core
+        .lock()
+        .unwrap()
+        .encrypt_note(&rel_path)
+        .map_err(to_message)
+}
+
+#[tauri::command]
+pub fn decrypt_note(state: State<'_, AppState>, rel_path: String) -> Result<NoteRecord, String> {
+    state
+        .core
+        .lock()
+        .unwrap()
+        .decrypt_note(&rel_path)
+        .map_err(to_message)
 }
 
 #[tauri::command]
