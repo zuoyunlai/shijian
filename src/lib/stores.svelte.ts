@@ -16,6 +16,8 @@ export const store = $state({
   /** `relPath` of the note being edited; `null` shows the list. */
   editingPath: null as string | null,
   screen: "notes" as PanelScreen,
+  /** `false` renders the collapsed edge handle instead of the full panel. */
+  expanded: false,
   loading: false,
   error: null as string | null,
 });
@@ -129,4 +131,33 @@ export function openNote(relPath: string): void {
 
 export function backToList(): void {
   store.editingPath = null;
+}
+
+// The open note editor registers its pending-save flush here so collapsing the
+// panel can wait for the debounced write before the window shrinks.
+let editorFlush: (() => Promise<void>) | null = null;
+
+export function registerEditorFlush(fn: (() => Promise<void>) | null): void {
+  editorFlush = fn;
+}
+
+/** Expand the panel; the backend resizes the window and echoes the new state. */
+export async function expandPanel(): Promise<void> {
+  store.error = null;
+  try {
+    await ipc.setPanelExpanded(true);
+  } catch (error) {
+    store.error = describeError(error);
+  }
+}
+
+/** Flush any pending edit, then let the backend collapse the window. */
+export async function collapsePanel(): Promise<void> {
+  store.error = null;
+  try {
+    await editorFlush?.();
+    await ipc.setPanelExpanded(false);
+  } catch (error) {
+    store.error = describeError(error);
+  }
 }

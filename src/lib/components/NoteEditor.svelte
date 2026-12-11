@@ -1,6 +1,10 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from "svelte";
-  import { backToList, saveNote } from "$lib/stores.svelte";
+  import {
+    backToList,
+    registerEditorFlush,
+    saveNote,
+  } from "$lib/stores.svelte";
   import type { NoteRecord } from "$lib/ipc";
   import { formatCardTime } from "$lib/format";
 
@@ -58,11 +62,15 @@
   }
 
   onMount(() => {
+    // Collapsing from the backend awaits this so the debounced save lands
+    // before the window shrinks.
+    registerEditorFlush(flush);
     textarea?.focus();
     document.addEventListener("visibilitychange", onVisibilityChange);
   });
 
   onDestroy(() => {
+    registerEditorFlush(null);
     document.removeEventListener("visibilitychange", onVisibilityChange);
     void flush();
   });

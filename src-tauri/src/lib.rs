@@ -7,15 +7,17 @@ mod index;
 mod note;
 mod settings;
 mod store;
+mod window;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 
 use core::Core;
 use settings::AppSettings;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Listener, Manager};
 use tauri_plugin_autostart::ManagerExt;
 
 const TRAY_ID: &str = "main";
@@ -31,6 +33,8 @@ pub struct AppState {
     pub settings: Mutex<AppSettings>,
     pub core: Mutex<Core>,
     pub root: Mutex<PathBuf>,
+    /// Whether the side panel is currently expanded (vs. collapsed to the handle).
+    pub expanded: AtomicBool,
 }
 
 /// Handle to the tray's checkable autostart item so settings changes made from
@@ -205,6 +209,7 @@ pub fn run() {
             std::fs::create_dir_all(&root)?;
             let core = Core::open(&root, &index_path()).map_err(|err| err.to_string())?;
             let handle = app.handle().clone();
+            let always_on_top = settings.always_on_top;
 
             if let Err(err) = set_autostart(&handle, settings.autostart) {
                 eprintln!("{err}");
@@ -222,8 +227,32 @@ pub fn run() {
                 settings: Mutex::new(settings),
                 core: Mutex::new(core),
                 root: Mutex::new(root),
+                expanded: AtomicBool::new(false),
             });
+
+            // The window starts hidden; park it on its edge as a collapsed
+            // handle before showing it.
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_always_on_top(always_on_top);
+                if let Err(err) = window::apply(&window, false) {
+                    eprintln!("定位侧板窗口失败：{err}");
+                }
+                let _ = window.show();
+            }
+
+            // Tray, single-instance relaunch and the window itself all ask for
+            // a toggle through this event.
+            let toggle_handle = handle.clone();
+            app.listen("toggle-panel-requested", move |_event| {
+                window::toggle(&toggle_handle);
+            });
+
             Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::Focused(false) => window::on_focus_lost(window),
+            tauri::WindowEvent::ScaleFactorChanged { .. } => window::reapply(window),
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_notes,
@@ -239,6 +268,7 @@ pub fn run() {
             commands::duplicate_groups,
             commands::get_settings,
             commands::save_settings,
+            window::set_panel_expanded,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

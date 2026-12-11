@@ -132,3 +132,8 @@ export function getSettings(): Promise<AppSettings> {
 export function saveSettings(settings: AppSettings): Promise<void> {
   return invoke<void>("save_settings", { settings });
 }
+
+/** Resize the window into the expanded panel or the collapsed edge handle. */
+export function setPanelExpanded(expanded: boolean): Promise<void> {
+  return invoke<void>("set_panel_expanded", { expanded });
+}

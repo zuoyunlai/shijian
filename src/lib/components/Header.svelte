@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { createNote, openSettings, store } from "$lib/stores.svelte";
+  import { collapsePanel, createNote, openSettings, store } from "$lib/stores.svelte";
 </script>
 
 <header class="header">
@@ -17,6 +17,27 @@
     placeholder="搜索…"
     bind:value={store.query}
   />
+  <button
+    type="button"
+    class="collapse"
+    title="收起"
+    aria-label="收起侧板"
+    onclick={() => void collapsePanel()}
+  >
+    <svg
+      viewBox="0 0 24 24"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M9 6l6 6-6 6" />
+    </svg>
+  </button>
   <button
     type="button"
     class="gear"
@@ -94,6 +115,21 @@
 
   .search:focus {
     border-color: #b9a5e6;
+  }
+
+  .collapse {
+    display: inline-flex;
+    flex: none;
+    padding: 6px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: #6f6585;
+    cursor: pointer;
+  }
+
+  .collapse:hover {
+    background: #ece5f7;
   }
 
   .gear {

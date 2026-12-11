@@ -1,11 +1,13 @@
 <script lang="ts">
   import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
+  import Handle from "$lib/components/Handle.svelte";
   import Header from "$lib/components/Header.svelte";
   import NoteList from "$lib/components/NoteList.svelte";
   import NoteEditor from "$lib/components/NoteEditor.svelte";
   import SettingsView from "$lib/components/SettingsView.svelte";
   import {
+    collapsePanel,
     createNote,
     editingNote,
     loadNotes,
@@ -26,6 +28,14 @@
       listen("open-settings-requested", () => {
         void openSettings();
       }),
+      // The backend owns the window geometry; mirror its state here.
+      listen<boolean>("panel-expanded-changed", (event) => {
+        store.expanded = event.payload;
+      }),
+      // Focus was lost and `collapse_on_blur` is on: flush edits, then collapse.
+      listen("collapse-requested", () => {
+        void collapsePanel();
+      }),
     ]);
 
     return () => {
@@ -36,24 +46,28 @@
   });
 </script>
 
-<main class="panel">
-  {#if store.screen === "settings"}
-    <SettingsView />
-  {:else}
-    <Header />
-    {#if editing}
-      {#key editing.relPath}
-        <NoteEditor record={editing} />
-      {/key}
+{#if !store.expanded}
+  <Handle />
+{:else}
+  <main class="panel">
+    {#if store.screen === "settings"}
+      <SettingsView />
     {:else}
-      <NoteList />
+      <Header />
+      {#if editing}
+        {#key editing.relPath}
+          <NoteEditor record={editing} />
+        {/key}
+      {:else}
+        <NoteList />
+      {/if}
     {/if}
-  {/if}
 
-  {#if store.error}
-    <p class="error" role="alert">{store.error}</p>
-  {/if}
-</main>
+    {#if store.error}
+      <p class="error" role="alert">{store.error}</p>
+    {/if}
+  </main>
+{/if}
 
 <style>
   :global(html, body) {
