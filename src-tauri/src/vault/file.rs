@@ -1,0 +1,336 @@
+//! `vault.json` 的磁盘格式与密码生命周期：创建、加载、校验、重包裹、定位。
+//!
+//! 文件里只有公开参数与被包裹的主密钥（VMK），不含密码或 KEK。运行时的锁定状态
+//! 属于 `vault::state`，不在本模块。
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use super::crypto::{
+    KdfParams, VaultError, derive_kek, random_key, random_salt, unwrap_key, wrap_key,
+};
+
+/// 数据目录根下的保险箱配置文件名。
+pub const VAULT_FILE: &str = "vault.json";
+
+const KDF_ALG: &str = "argon2id";
+const WRAP_ALG: &str = "aes-256-gcm";
+/// 包裹后的 VMK：32B 密钥 + 16B GCM tag。
+const WRAPPED_KEY_LEN: usize = 32 + 16;
+
+/// `vault.json` 的磁盘格式，键名与设计 §7.2 一致。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultFile {
+    pub version: u32,
+    pub kdf: String,
+    pub kdf_params: KdfParams,
+    /// base64(16B)
+    pub salt: String,
+    pub wrap_alg: String,
+    /// base64(12B)
+    pub wrap_nonce: String,
+    /// base64(48B = 32B VMK + 16B tag)
+    pub wrapped_key: String,
+}
+
+/// 生成随机 salt 与 VMK，用密码派生的 KEK 包裹后原子写入 `path`。
+pub fn create(path: &Path, password: &str) -> Result<(), VaultError> {
+    let vmk = random_key();
+    seal(path, password, &vmk, KdfParams::default())
+}
+
+/// 读取并解析 `path`。
+///
+/// 文件不存在 → [`VaultError::NotConfigured`]；JSON 损坏或 KDF 参数越界 →
+/// [`VaultError::Corrupt`]。
+pub fn load(path: &Path) -> Result<VaultFile, VaultError> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(VaultError::NotConfigured);
+        }
+        Err(err) => return Err(VaultError::Io(err)),
+    };
+    let file: VaultFile = serde_json::from_slice(&bytes).map_err(|_| VaultError::Corrupt)?;
+    // R6：参数来自不可信文件，先卡死范围，避免篡改的配置在解锁时耗尽内存。
+    validate_kdf_params(&file.kdf_params)?;
+    Ok(file)
+}
+
+/// 用密码解出被包裹的 VMK。密码错误 → [`VaultError::WrongPassword`]。
+pub fn unwrap_vmk(file: &VaultFile, password: &str) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+    let salt: [u8; 16] = decode_fixed(&file.salt)?;
+    let nonce: [u8; 12] = decode_fixed(&file.wrap_nonce)?;
+    let wrapped = STANDARD
+        .decode(&file.wrapped_key)
+        .map_err(|_| VaultError::Corrupt)?;
+    if wrapped.len() != WRAPPED_KEY_LEN {
+        return Err(VaultError::Corrupt);
+    }
+    let kek = derive_kek(password, &salt, &file.kdf_params)?;
+    unwrap_key(&kek, &nonce, &wrapped)
+}
+
+/// 修改密码：解出 VMK，用新 salt 与新 KEK 重新包裹后原子写回。
+///
+/// VMK 保持不变，因此已有密文无需重新加密。
+pub fn change_password(path: &Path, old: &str, new: &str) -> Result<(), VaultError> {
+    let file = load(path)?;
+    let vmk = unwrap_vmk(&file, old)?;
+    seal(path, new, &vmk, KdfParams::default())
+}
+
+/// 在目录中查找最新的 `vault*.json`（按修改时间）。不存在返回 `None`。
+pub fn find_config(dir: &Path) -> Option<PathBuf> {
+    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        let is_vault_json = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("vault") && name.ends_with(".json"));
+        if !is_vault_json || !path.is_file() {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        if newest.as_ref().is_none_or(|(best, _)| modified > *best) {
+            newest = Some((modified, path));
+        }
+    }
+    newest.map(|(_, path)| path)
+}
+
+/// 生成新 salt、派生 KEK、包裹 VMK，并原子写入。
+fn seal(path: &Path, password: &str, vmk: &[u8; 32], params: KdfParams) -> Result<(), VaultError> {
+    let salt = random_salt();
+    let kek = derive_kek(password, &salt, &params)?;
+    let (nonce, wrapped) = wrap_key(&kek, vmk)?;
+    let file = VaultFile {
+        version: 1,
+        kdf: KDF_ALG.to_string(),
+        kdf_params: params,
+        salt: STANDARD.encode(salt),
+        wrap_alg: WRAP_ALG.to_string(),
+        wrap_nonce: STANDARD.encode(nonce),
+        wrapped_key: STANDARD.encode(wrapped),
+    };
+    store(path, &file)
+}
+
+/// Argon2id 参数范围校验（R6）。越界意味着文件被篡改或损坏。
+fn validate_kdf_params(params: &KdfParams) -> Result<(), VaultError> {
+    let in_range = (1024..=262_144).contains(&params.m_cost)
+        && (1..=10).contains(&params.t_cost)
+        && (1..=8).contains(&params.p_cost);
+    if in_range {
+        Ok(())
+    } else {
+        Err(VaultError::Corrupt)
+    }
+}
+
+fn store(path: &Path, file: &VaultFile) -> Result<(), VaultError> {
+    let bytes = serde_json::to_vec_pretty(file).map_err(|_| VaultError::Corrupt)?;
+    atomic_write(path, &bytes)
+}
+
+/// 同目录临时文件 + rename，成功后不留下 `.tmp`。
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+    let tmp = sibling_tmp(path);
+    let result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        // 失败时尽力清理临时文件，避免残留。
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map_err(VaultError::Io)
+}
+
+fn sibling_tmp(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    path.with_file_name(name)
+}
+
+fn decode_fixed<const N: usize>(encoded: &str) -> Result<[u8; N], VaultError> {
+    let bytes = STANDARD.decode(encoded).map_err(|_| VaultError::Corrupt)?;
+    bytes.try_into().map_err(|_| VaultError::Corrupt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn create_unlock_and_rewrap() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(VAULT_FILE);
+        create(&p, "pass1").unwrap();
+        let f = load(&p).unwrap();
+        let k1 = unwrap_vmk(&f, "pass1").unwrap();
+        change_password(&p, "pass1", "pass2").unwrap();
+        let f2 = load(&p).unwrap();
+        assert!(unwrap_vmk(&f2, "pass1").is_err());
+        let k2 = unwrap_vmk(&f2, "pass2").unwrap();
+        assert_eq!(k1.as_ref(), k2.as_ref()); // VMK 不变，便签无需重加密
+    }
+
+    #[test]
+    fn missing_and_corrupt_files() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            load(&dir.path().join(VAULT_FILE)),
+            Err(VaultError::NotConfigured)
+        ));
+        std::fs::write(dir.path().join(VAULT_FILE), b"nope").unwrap();
+        assert!(matches!(
+            load(&dir.path().join(VAULT_FILE)),
+            Err(VaultError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn oversized_m_cost_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(VAULT_FILE);
+        // 手写一份结构合法、但 mCost 超上限（1 GiB）的 vault.json：
+        // 不校验的话，解锁路径会按这个参数尝试分配巨量内存。
+        let tampered = serde_json::json!({
+            "version": 1,
+            "kdf": "argon2id",
+            "kdfParams": { "mCost": 1_048_576, "tCost": 3, "pCost": 1 },
+            "salt": STANDARD.encode([0u8; 16]),
+            "wrapAlg": "aes-256-gcm",
+            "wrapNonce": STANDARD.encode([0u8; 12]),
+            "wrappedKey": STANDARD.encode([0u8; 48]),
+        });
+        std::fs::write(&p, serde_json::to_vec(&tampered).unwrap()).unwrap();
+        assert!(matches!(load(&p), Err(VaultError::Corrupt)));
+    }
+
+    #[test]
+    fn out_of_range_kdf_params_are_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(VAULT_FILE);
+        let out_of_range = [
+            KdfParams {
+                m_cost: 1023,
+                t_cost: 3,
+                p_cost: 1,
+            },
+            KdfParams {
+                m_cost: 262_145,
+                t_cost: 3,
+                p_cost: 1,
+            },
+            KdfParams {
+                m_cost: 65_536,
+                t_cost: 0,
+                p_cost: 1,
+            },
+            KdfParams {
+                m_cost: 65_536,
+                t_cost: 11,
+                p_cost: 1,
+            },
+            KdfParams {
+                m_cost: 65_536,
+                t_cost: 3,
+                p_cost: 0,
+            },
+            KdfParams {
+                m_cost: 65_536,
+                t_cost: 3,
+                p_cost: 9,
+            },
+        ];
+        for params in out_of_range {
+            let file = VaultFile {
+                version: 1,
+                kdf: "argon2id".to_string(),
+                kdf_params: params,
+                salt: STANDARD.encode([0u8; 16]),
+                wrap_alg: "aes-256-gcm".to_string(),
+                wrap_nonce: STANDARD.encode([0u8; 12]),
+                wrapped_key: STANDARD.encode([0u8; 48]),
+            };
+            std::fs::write(&p, serde_json::to_vec(&file).unwrap()).unwrap();
+            assert!(
+                matches!(load(&p), Err(VaultError::Corrupt)),
+                "params {params:?} 应被拒绝"
+            );
+        }
+    }
+
+    #[test]
+    fn file_keys_and_lengths_match_design() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(VAULT_FILE);
+        create(&p, "pw").unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        for key in [
+            "version",
+            "kdf",
+            "kdfParams",
+            "salt",
+            "wrapAlg",
+            "wrapNonce",
+            "wrappedKey",
+        ] {
+            assert!(text.contains(&format!("\"{key}\"")), "缺少键 {key}");
+        }
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let decoded = |key: &str| STANDARD.decode(json[key].as_str().unwrap()).unwrap();
+        assert_eq!(decoded("salt").len(), 16);
+        assert_eq!(decoded("wrapNonce").len(), 12);
+        assert_eq!(decoded("wrappedKey").len(), 48);
+    }
+
+    #[test]
+    fn create_is_atomic_and_leaves_no_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(VAULT_FILE);
+        create(&p, "pw").unwrap();
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from(VAULT_FILE)]);
+    }
+
+    #[test]
+    fn find_config_picks_latest_vault_json() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(find_config(dir.path()), None);
+
+        let older = dir.path().join("vault-2025.json");
+        let latest = dir.path().join("vault.json");
+        let unrelated = dir.path().join("notes.json");
+        for file in [&older, &latest, &unrelated] {
+            std::fs::write(file, b"{}").unwrap();
+        }
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mtime =
+            |secs: u64| filetime::FileTime::from_system_time(base + Duration::from_secs(secs));
+        filetime::set_file_mtime(&older, mtime(0)).unwrap();
+        filetime::set_file_mtime(&latest, mtime(10)).unwrap();
+        // 非 vault*.json 的文件更新，也不能被选中。
+        filetime::set_file_mtime(&unrelated, mtime(20)).unwrap();
+
+        assert_eq!(find_config(dir.path()), Some(latest));
+    }
+}
