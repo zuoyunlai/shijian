@@ -623,6 +623,7 @@ mod tests {
             pinned: false,
             secret: false,
             body: "hi".into(),
+            ..Default::default()
         };
         s.save(&rel, &n).unwrap();
         assert_eq!(s.load(&rel).unwrap(), n);

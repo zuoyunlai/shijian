@@ -278,6 +278,7 @@ fn row_to_indexed(row: &Row<'_>) -> rusqlite::Result<IndexedNote> {
             pinned: row.get(8)?,
             secret: row.get(9)?,
             body: row.get(10)?,
+            ..Default::default()
         },
         content_hash: row.get(12)?,
         category: row.get(13)?,

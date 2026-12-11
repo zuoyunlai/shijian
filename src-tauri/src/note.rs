@@ -26,9 +26,27 @@ pub struct Note {
     pub color: Option<String>,
     pub pinned: bool,
     pub secret: bool,
+    /// Whether the body is encrypted with the vault key.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub encrypted: bool,
+    /// AEAD parameters for an encrypted body; absent on plain notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crypto: Option<NoteCrypto>,
     /// Note body, stored after the front matter rather than in the YAML.
     #[serde(skip)]
     pub body: String,
+}
+
+/// AEAD parameters recorded in an encrypted note's front matter.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteCrypto {
+    pub alg: String,
+    pub nonce: String,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Accepts only the palette colors; any other value degrades to `None`.
@@ -100,7 +118,7 @@ mod tests {
         let n = Note { id: "01J".into(), created: "2026-12-10T14:03:22+08:00".into(),
             updated: "2026-12-10T14:03:22+08:00".into(), source_url: Some("https://x.com/a".into()),
             source_title: Some("示例 — 页面".into()), source_app: None, color: Some("purple".into()),
-            pinned: false, secret: false, body: "---\nghp_abc\n中文 🎉".into() };
+            pinned: false, secret: false, body: "---\nghp_abc\n中文 🎉".into(), ..Default::default() };
         let back = parse(&serialize(&n)).unwrap();
         assert_eq!(back, n);
     }
@@ -126,5 +144,23 @@ mod tests {
         let back = parse(&serialize(&n)).unwrap();
         assert_eq!(back.body, "line  ");
         assert_eq!(back, n);
+    }
+
+    #[test]
+    fn encrypted_note_roundtrip() {
+        let n = Note { encrypted: true, crypto: Some(NoteCrypto { alg: "aes-256-gcm".into(), nonce: "abc".into() }),
+            body: "Y2lwaGVy".into(), secret: true, ..Default::default() };
+        let back = parse(&serialize(&n)).unwrap();
+        assert!(back.encrypted);
+        assert_eq!(back.crypto, n.crypto);
+        assert_eq!(back.body, "Y2lwaGVy");
+    }
+
+    #[test]
+    fn plain_note_has_no_crypto_fields() {
+        let n = Note { body: "x".into(), ..Default::default() };
+        let raw = serialize(&n);
+        assert!(!raw.contains("encrypted"));
+        assert!(!raw.contains("crypto"));
     }
 }
