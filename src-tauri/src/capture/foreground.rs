@@ -5,6 +5,7 @@
 //! name of the owning process, skipping our own window.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::core::PWSTR;
@@ -36,6 +37,20 @@ pub struct CaptureContext {
 
 /// The most recent foreground window that was not ours.
 static CONTEXT: Mutex<Option<CaptureContext>> = Mutex::new(None);
+
+/// Mirrors the persisted `capture_source` setting. While off, the hook callback
+/// records nothing, so no source is kept while the feature is disabled.
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Update the capture gate from the `capture_source` setting.
+pub fn set_capture_enabled(enabled: bool) {
+    ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+/// Whether source capture is currently enabled.
+pub fn capture_enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
 
 /// Whether an age is within the capture window (≤ 300 s).
 pub fn is_fresh(age: Duration) -> bool {
@@ -102,6 +117,9 @@ unsafe extern "system" fn on_foreground(
     _time: u32,
 ) {
     if window.0.is_null() {
+        return;
+    }
+    if !capture_enabled() {
         return;
     }
 
@@ -177,5 +195,13 @@ mod tests {
         assert!(!is_fresh(std::time::Duration::from_secs(301)));
         assert!(should_ignore("sticky-panel.exe"));
         assert!(!should_ignore("chrome.exe"));
+    }
+
+    #[test]
+    fn capture_gate_toggles() {
+        set_capture_enabled(false);
+        assert!(!capture_enabled());
+        set_capture_enabled(true);
+        assert!(capture_enabled());
     }
 }

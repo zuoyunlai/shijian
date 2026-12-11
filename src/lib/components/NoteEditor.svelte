@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from "svelte";
+  import { openUrl } from "@tauri-apps/plugin-opener";
   import {
     backToList,
+    discardEmptyNote,
     registerEditorFlush,
     saveNote,
   } from "$lib/stores.svelte";
@@ -75,6 +77,37 @@
       clearTimeout(timer);
       timer = null;
     }
+  }
+
+  /** Preview links go to the OS browser; the webview itself must not navigate. */
+  function onPreviewClick(event: MouseEvent): void {
+    const anchor = (event.target as HTMLElement | null)?.closest("a");
+    if (!anchor) return;
+    event.preventDefault();
+    const href = anchor.getAttribute("href") ?? "";
+    if (/^https?:\/\//i.test(href)) {
+      void openUrl(href).catch((error) => console.error("打开链接失败", error));
+    }
+  }
+
+  /** Delegated click handling for rendered Markdown (an action, not markup). */
+  function previewLinks(node: HTMLElement) {
+    node.addEventListener("click", onPreviewClick);
+    return {
+      destroy: () => node.removeEventListener("click", onPreviewClick),
+    };
+  }
+
+  /** A note left with no body text and no metadata is moved to the trash. */
+  async function discardIfBlank(): Promise<void> {
+    if (body.trim() !== "") return;
+    await discardEmptyNote(record.relPath);
+  }
+
+  /** Flush the pending edit, then discard it if it ended up blank. */
+  async function flushAndDiscard(): Promise<void> {
+    await flush();
+    await discardIfBlank();
   }
 
   function flush(): Promise<void> {
@@ -203,9 +236,9 @@
   );
 
   onMount(() => {
-    // Collapsing from the backend awaits this so the debounced save lands
-    // before the window shrinks.
-    registerEditorFlush(flush);
+    // Collapsing from the backend awaits this so the debounced save lands and
+    // an abandoned blank note is discarded before the window shrinks.
+    registerEditorFlush(flushAndDiscard);
     textarea?.focus();
     if (textarea) {
       detachPaste = attachPasteHandler(
@@ -225,7 +258,7 @@
   });
 
   async function goBack(): Promise<void> {
-    await flush();
+    await flushAndDiscard();
     backToList();
   }
 </script>
@@ -315,7 +348,7 @@
   ></textarea>
 
   {#if previewing}
-    <div class="preview">{@html previewHtml}</div>
+    <div class="preview" use:previewLinks>{@html previewHtml}</div>
   {/if}
 
   <div class="foot">更新于 {formatCardTime(record.note.updated, new Date())}</div>

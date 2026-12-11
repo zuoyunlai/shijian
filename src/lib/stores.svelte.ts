@@ -192,6 +192,24 @@ export async function saveNote(
   }
 }
 
+/**
+ * Discard an abandoned blank note: the backend moves it to the trash, and the
+ * list reloads so the card disappears. Notes that still have content are left
+ * untouched (`false`). Failures stay silent: best-effort cleanup must never
+ * block leaving the editor.
+ */
+export async function discardEmptyNote(relPath: string): Promise<void> {
+  try {
+    const discarded = await ipc.discardEmptyNote(relPath);
+    if (!discarded) return;
+    if (store.editingPath === relPath) store.editingPath = null;
+    store.duplicatePaths.delete(relPath);
+    await refreshNotes();
+  } catch {
+    // Ignore: the note simply stays.
+  }
+}
+
 export async function deleteNote(relPath: string): Promise<boolean> {
   store.error = null;
   try {

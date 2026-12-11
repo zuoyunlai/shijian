@@ -75,14 +75,31 @@ fn index_path() -> PathBuf {
 /// data folder changes outside this app (sync, another editor).
 pub(crate) fn watch_root(app: &AppHandle, root: PathBuf) {
     let handle = app.clone();
-    let watcher = watcher::start_watcher(root, move || {
-        if let Some(state) = handle.try_state::<AppState>() {
-            if let Ok(mut core) = state.core.lock() {
-                core.rebuild_index();
+    let watcher = watcher::start_watcher(
+        root,
+        // Hidden entries inside a watched directory are storage noise.
+        |path: &std::path::Path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+        },
+        move |paths| {
+            // Our own autosaves/renames are already reflected in the index;
+            // reacting to them would rebuild and reload on every keystroke burst.
+            let mut self_write = false;
+            if let Some(state) = handle.try_state::<AppState>() {
+                if let Ok(mut core) = state.core.lock() {
+                    if core.is_self_write(&paths) {
+                        self_write = true;
+                    } else {
+                        core.rebuild_index();
+                    }
+                }
             }
-        }
-        let _ = handle.emit("notes-changed", ());
-    });
+            if !self_write {
+                let _ = handle.emit("notes-changed", ());
+            }
+        },
+    );
     if let Some(state) = app.try_state::<AppState>() {
         if let Some(previous) = state.watcher.lock().unwrap().replace(watcher) {
             previous.stop();
@@ -204,6 +221,31 @@ fn create_tray(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Only the app's own frontend and Tauri's asset protocol may load in the
+/// webview. External links are handed to the OS by the opener plugin, so a
+/// link in the Markdown preview can never replace the panel UI.
+fn allowed_navigation(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "tauri" | "asset" | "about" => true,
+        _ => {
+            let host = url.host_str().unwrap_or_default();
+            if host.eq_ignore_ascii_case("tauri.localhost")
+                || host.eq_ignore_ascii_case("asset.localhost")
+            {
+                return true;
+            }
+            // `tauri dev` serves the frontend from Vite (and its HMR client)
+            // on these local ports; production never allows remote origins.
+            if cfg!(debug_assertions) {
+                let dev_host = host.eq_ignore_ascii_case("localhost")
+                    || host.eq_ignore_ascii_case("127.0.0.1");
+                return dev_host && matches!(url.port(), Some(5199) | Some(5200));
+            }
+            false
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -227,6 +269,12 @@ pub fn run() {
         )
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("navigation-guard")
+                .on_navigation(|_webview, url| allowed_navigation(url))
+                .build(),
+        )
         .setup(|app| {
             let settings = settings::load(&settings::settings_path());
             let root = data_root(&settings);
@@ -240,6 +288,7 @@ pub fn run() {
             let core = Core::open(&root, &index_path()).map_err(|err| err.to_string())?;
             let handle = app.handle().clone();
             let always_on_top = settings.always_on_top;
+            let capture_source = settings.capture_source;
 
             if let Err(err) = set_autostart(&handle, settings.autostart) {
                 eprintln!("{err}");
@@ -285,7 +334,9 @@ pub fn run() {
             });
 
             // Track the foreground window so new notes remember where they
-            // came from. The thread outlives setup.
+            // came from. The thread outlives setup; while 捕获来源 is off the
+            // hook callback records nothing.
+            capture::set_capture_enabled(capture_source);
             capture::start_tracker();
 
             Ok(())
@@ -300,6 +351,7 @@ pub fn run() {
             commands::create_note,
             commands::get_note,
             commands::save_note,
+            commands::discard_empty_note,
             commands::save_pasted_image,
             commands::ack_duplicate,
             commands::delete_note,

@@ -29,14 +29,19 @@ impl WatcherHandle {
 }
 
 /// Watches `<root>/notes` and `<root>/attachments` recursively and calls
-/// `on_change` once after a burst of relevant events goes quiet for
-/// [`DEBOUNCE`]. The watcher keeps itself alive on a background thread until
-/// [`WatcherHandle::stop`] is called.
+/// `on_change` with the affected paths once after a burst of relevant events
+/// goes quiet for [`DEBOUNCE`]. Paths for which `should_ignore` returns true are
+/// filtered out; when nothing remains the callback is not invoked. The watcher
+/// keeps itself alive on a background thread until [`WatcherHandle::stop`].
 ///
 /// Events for paths whose file name ends in `.tmp` are ignored: note writes are
 /// atomic (temp file + rename), so the rename already reports the real file and
 /// reaction to the half-written temporary would be wasteful.
-pub fn start_watcher(root: PathBuf, on_change: impl Fn() + Send + 'static) -> WatcherHandle {
+pub fn start_watcher(
+    root: PathBuf,
+    should_ignore: impl Fn(&Path) -> bool + Send + 'static,
+    on_change: impl Fn(Vec<PathBuf>) + Send + 'static,
+) -> WatcherHandle {
     let dirs = [root.join("notes"), root.join("attachments")];
     for dir in &dirs {
         if let Err(err) = std::fs::create_dir_all(dir) {
@@ -75,22 +80,23 @@ pub fn start_watcher(root: PathBuf, on_change: impl Fn() + Send + 'static) -> Wa
             }
             // Block until a change we care about arrives (or a stop request
             // turns the next timeout into an exit).
-            match event_rx.recv_timeout(POLL) {
-                Ok(Ok(event)) => {
-                    if !is_relevant(&event) {
-                        continue;
-                    }
-                }
+            let event = match event_rx.recv_timeout(POLL) {
+                Ok(Ok(event)) => event,
                 Ok(Err(err)) => {
                     eprintln!("文件监听错误：{err}");
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            };
+            if !is_relevant(&event) {
+                continue;
             }
 
             // Coalesce the burst: wait until no relevant event has arrived for
-            // `DEBOUNCE` before reporting the batch once.
+            // `DEBOUNCE`, collecting every relevant path once.
+            let mut changed: Vec<PathBuf> = Vec::new();
+            collect_paths(&event, &mut changed);
             let mut deadline = Instant::now() + DEBOUNCE;
             loop {
                 if stop_thread.load(Ordering::Relaxed) {
@@ -103,6 +109,7 @@ pub fn start_watcher(root: PathBuf, on_change: impl Fn() + Send + 'static) -> Wa
                 match event_rx.recv_timeout((deadline - now).min(POLL)) {
                     Ok(Ok(event)) => {
                         if is_relevant(&event) {
+                            collect_paths(&event, &mut changed);
                             deadline = Instant::now() + DEBOUNCE;
                         }
                     }
@@ -111,11 +118,29 @@ pub fn start_watcher(root: PathBuf, on_change: impl Fn() + Send + 'static) -> Wa
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
             }
-            on_change();
+
+            let changed: Vec<PathBuf> = changed
+                .into_iter()
+                .filter(|path| !should_ignore(path))
+                .collect();
+            if !changed.is_empty() {
+                on_change(changed);
+            }
         }
     });
 
     WatcherHandle { stop }
+}
+
+/// Adds an event's non-temporary paths to `paths`.
+fn collect_paths(event: &Event, paths: &mut Vec<PathBuf>) {
+    paths.extend(
+        event
+            .paths
+            .iter()
+            .filter(|path| !is_tmp(path))
+            .cloned(),
+    );
 }
 
 /// Whether an event should extend the debounce window and trigger a refresh.
@@ -138,18 +163,42 @@ mod tests {
     use super::start_watcher;
 
     #[test]
-    fn debounces_and_ignores_tmp() {
+    fn debounces_ignores_tmp_and_reports_paths() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("notes")).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        start_watcher(d.path().to_path_buf(), move || {
-            let _ = tx.send(());
-        });
+        start_watcher(
+            d.path().to_path_buf(),
+            |_| false,
+            move |paths| {
+                let _ = tx.send(paths);
+            },
+        );
         std::thread::sleep(std::time::Duration::from_millis(200));
         std::fs::write(d.path().join("notes/a.md"), "x").unwrap();
         std::fs::write(d.path().join("notes/b.md.tmp"), "x").unwrap();
-        let hit = rx.recv_timeout(std::time::Duration::from_secs(2));
-        assert!(hit.is_ok()); // 真实文件触发
+        let paths = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("real file should trigger"); // 真实文件触发
+        assert!(paths.iter().any(|path| path.ends_with("a.md")));
+        assert!(!paths.iter().any(|path| path.ends_with("b.md.tmp")));
         assert!(rx.recv_timeout(std::time::Duration::from_millis(600)).is_err()); // 无第二批（去抖 + tmp 忽略）
+    }
+
+    #[test]
+    fn paths_the_caller_ignores_do_not_trigger() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("notes")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        start_watcher(
+            d.path().to_path_buf(),
+            |_| true,
+            move |_paths| {
+                let _ = tx.send(());
+            },
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::fs::write(d.path().join("notes/ignored.md"), "x").unwrap();
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(1)).is_err());
     }
 }

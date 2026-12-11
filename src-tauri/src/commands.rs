@@ -76,6 +76,18 @@ pub fn save_note(
         .map_err(to_message)
 }
 
+/// Moves a blank, source-free note to the trash so abandoned hotkey-created
+/// notes do not accumulate. Returns `false` when the note still has content.
+#[tauri::command]
+pub fn discard_empty_note(state: State<'_, AppState>, rel_path: String) -> Result<bool, String> {
+    state
+        .core
+        .lock()
+        .unwrap()
+        .discard_empty(&rel_path)
+        .map_err(to_message)
+}
+
 #[tauri::command]
 pub fn save_pasted_image(
     state: State<'_, AppState>,
@@ -188,7 +200,23 @@ pub fn save_settings(
     if autostart_changed {
         crate::set_autostart_checked(&app, settings.autostart);
     }
-    *state.settings.lock().unwrap() = settings;
+    // The capture tracker consults this flag on every foreground event.
+    crate::capture::set_capture_enabled(settings.capture_source);
+
+    let edge_changed = settings.edge != old.edge;
+    *state.settings.lock().unwrap() = settings.clone();
+
+    // Window-affecting settings take effect immediately: always-on-top at once,
+    // and a re-layout when the docked edge moved.
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_always_on_top(settings.always_on_top);
+        if edge_changed {
+            let expanded = state.expanded.load(std::sync::atomic::Ordering::SeqCst);
+            if let Err(err) = crate::window::apply(&window, expanded) {
+                eprintln!("应用贴边方向失败：{err}");
+            }
+        }
+    }
     Ok(())
 }
 

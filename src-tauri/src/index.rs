@@ -68,6 +68,8 @@ impl Index {
     }
 
     /// Inserts or replaces one note and its FTS row in a single transaction.
+    /// Failures are logged and ignored: the index is rebuildable from the note
+    /// files, and no note content depends on it (the file is written first).
     pub fn upsert(
         &self,
         rel: &str,
@@ -76,8 +78,9 @@ impl Index {
         norm_body: &str,
         content_hash: &str,
     ) {
-        self.try_upsert(rel, note, category, norm_body, content_hash)
-            .expect("index upsert failed");
+        if let Err(e) = self.try_upsert(rel, note, category, norm_body, content_hash) {
+            eprintln!("索引写入失败: {e}");
+        }
     }
 
     fn try_upsert(
@@ -118,9 +121,12 @@ impl Index {
         tx.commit()
     }
 
-    /// Removes one note and its FTS row.
+    /// Removes one note and its FTS row. Failures are logged and ignored (the
+    /// index can be rebuilt from disk).
     pub fn remove(&self, rel: &str) {
-        self.try_remove(rel).expect("index remove failed");
+        if let Err(e) = self.try_remove(rel) {
+            eprintln!("索引写入失败: {e}");
+        }
     }
 
     fn try_remove(&self, rel: &str) -> rusqlite::Result<()> {
@@ -139,7 +145,10 @@ impl Index {
         normalize: &dyn Fn(&str) -> String,
         hash: &dyn Fn(&str) -> String,
     ) {
-        self.try_clear().expect("index clear failed");
+        if let Err(e) = self.try_clear() {
+            eprintln!("索引写入失败: {e}");
+            return;
+        }
         let (loaded, _skipped) = store.load_all();
         for LoadedNote { rel_path, note } in loaded {
             let category = classify(&note.body);

@@ -6,7 +6,7 @@ mod cfhtml;
 mod foreground;
 
 pub use cfhtml::source_url_from_cf_html;
-pub use foreground::{recent_context, start_tracker};
+pub use foreground::{recent_context, set_capture_enabled, start_tracker};
 
 /// Reads the `HTML Format` clipboard payload and extracts its `SourceURL:`.
 /// Missing or malformed clipboard data yields `None` so the note still saves.

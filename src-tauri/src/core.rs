@@ -1,8 +1,9 @@
 // Core service: all business logic above the Tauri command layer, testable
 // without Tauri. Commands in `commands.rs` are thin wrappers around this.
 
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
@@ -15,6 +16,10 @@ use crate::note::Note;
 use crate::store::{NoteStore, TrashEntry};
 
 const LIST_LIMIT: usize = 10_000;
+
+/// How long a path we wrote ourselves is remembered, so the watcher can tell
+/// our own save/rename events from external edits.
+const SELF_WRITE_TTL: Duration = Duration::from_secs(5);
 
 /// Result of scanning a candidate data directory: how many notes it holds.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -91,6 +96,9 @@ pub struct Core {
     pub store: NoteStore,
     pub index: Index,
     pub acked: HashSet<String>,
+    /// Absolute paths this process wrote recently, used to ignore the watcher
+    /// events our own saves generate.
+    self_writes: HashMap<PathBuf, Instant>,
 }
 
 impl Core {
@@ -111,6 +119,7 @@ impl Core {
             store,
             index,
             acked: HashSet::new(),
+            self_writes: HashMap::new(),
         };
         if core.index.list(1).is_empty() {
             core.rebuild_index();
@@ -137,6 +146,8 @@ impl Core {
         self.store = store;
         self.index = index;
         self.acked.clear();
+        // Paths under the previous root must not suppress events under the new one.
+        self.self_writes.clear();
         self.rebuild_index();
         Ok(())
     }
@@ -178,6 +189,8 @@ impl Core {
         self.store
             .save(&rel_path, &note)
             .with_context(|| format!("write new note {rel_path}"))?;
+        let written = self.store.abs_path(&rel_path);
+        self.record_write(written);
         self.upsert(&rel_path, &note);
         Ok(NoteRecord::new(rel_path, note))
     }
@@ -185,7 +198,7 @@ impl Core {
     /// Stores a pasted image under `attachments/{id}/` as the next free
     /// `img-{n}.{ext}` and returns the Markdown snippet that references it.
     /// `ext` is whitelisted (lowercase); anything else is rejected.
-    pub fn save_image(&self, rel: &str, bytes: Vec<u8>, ext: &str) -> Result<String> {
+    pub fn save_image(&mut self, rel: &str, bytes: Vec<u8>, ext: &str) -> Result<String> {
         let ext = ext.trim().to_ascii_lowercase();
         if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
             anyhow::bail!("不支持的图片格式：{ext}");
@@ -194,13 +207,13 @@ impl Core {
             .store
             .load(rel)
             .with_context(|| format!("load note {rel}"))?;
-        if note.id.is_empty() {
-            anyhow::bail!("note {rel} has no id");
-        }
+        let Some(dir) = self.store.attachments_dir(&note.id) else {
+            anyhow::bail!("note {rel} has an unsafe id: {:?}", note.id);
+        };
 
-        let dir = self.store.attachments_dir(&note.id);
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("create attachment directory {}", dir.display()))?;
+        self.record_write(dir.clone());
 
         let file_name = (1u64..)
             .map(|n| format!("img-{n}.{ext}"))
@@ -210,6 +223,7 @@ impl Core {
         let path = dir.join(&file_name);
         std::fs::write(&path, bytes)
             .with_context(|| format!("write attachment {}", path.display()))?;
+        self.record_write(path);
         Ok(format!("![图片](attachments/{}/{file_name})", note.id))
     }
 
@@ -263,6 +277,8 @@ impl Core {
         self.store
             .save(rel, &note)
             .with_context(|| format!("write note {rel}"))?;
+        let written = self.store.abs_path(rel);
+        self.record_write(written);
         self.upsert(rel, &note);
 
         let duplicate = if body_empty || self.acked.contains(rel) {
@@ -291,12 +307,53 @@ impl Core {
 
     /// Moves the note to the trash and drops it from the index and ack set.
     pub fn delete(&mut self, rel: &str) -> Result<()> {
+        // Capture the id before the file moves so the attachment directory it
+        // drags along is also treated as our own write.
+        let id = self.store.load(rel).ok().map(|note| note.id);
         self.store
             .delete_to_trash(rel)
             .with_context(|| format!("trash note {rel}"))?;
+        if let Some(dir) = id.and_then(|id| self.store.attachments_dir(&id)) {
+            self.record_write(dir);
+        }
+        let written = self.store.abs_path(rel);
+        self.record_write(written);
         self.index.remove(rel);
         self.acked.remove(rel);
         Ok(())
+    }
+
+    /// Moves an abandoned blank note to the trash: only when its body is blank
+    /// and it carries no source fields and no color. Returns whether it was
+    /// discarded. Notes with any content are kept untouched.
+    pub fn discard_empty(&mut self, rel: &str) -> Result<bool> {
+        let note = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        let field_empty = |value: &Option<String>| {
+            value
+                .as_deref()
+                .map_or(true, |text| text.trim().is_empty())
+        };
+        let source_empty = field_empty(&note.source_url)
+            && field_empty(&note.source_title)
+            && field_empty(&note.source_app);
+        if !note.body.trim().is_empty() || !source_empty || note.color.is_some() {
+            return Ok(false);
+        }
+
+        self.store
+            .delete_to_trash(rel)
+            .with_context(|| format!("trash empty note {rel}"))?;
+        if let Some(dir) = self.store.attachments_dir(&note.id) {
+            self.record_write(dir);
+        }
+        let written = self.store.abs_path(rel);
+        self.record_write(written);
+        self.index.remove(rel);
+        self.acked.remove(rel);
+        Ok(true)
     }
 
     pub fn list_trash(&self) -> Vec<TrashEntryDto> {
@@ -317,6 +374,11 @@ impl Core {
             .store
             .load(&rel_path)
             .with_context(|| format!("load restored note {rel_path}"))?;
+        if let Some(dir) = self.store.attachments_dir(&note.id) {
+            self.record_write(dir);
+        }
+        let written = self.store.abs_path(&rel_path);
+        self.record_write(written);
         self.upsert(&rel_path, &note);
         Ok(NoteRecord::new(rel_path, note))
     }
@@ -352,6 +414,37 @@ impl Core {
             &|body: &str| normalize_body(body),
             &|body: &str| content_hash(body),
         );
+    }
+
+    /// Remembers an absolute path this process just wrote or moved, dropping
+    /// stale entries so the map does not grow without bound.
+    fn record_write(&mut self, path: PathBuf) {
+        self.prune_self_writes();
+        self.self_writes.insert(path, Instant::now());
+    }
+
+    fn prune_self_writes(&mut self) {
+        self.self_writes
+            .retain(|_, at| at.elapsed() <= SELF_WRITE_TTL);
+    }
+
+    /// True when every non-empty path was written by this process within
+    /// [`SELF_WRITE_TTL`]. Matched entries are consumed, so a later identical
+    /// (external) event is no longer suppressed.
+    pub fn is_self_write(&mut self, paths: &[PathBuf]) -> bool {
+        self.prune_self_writes();
+        let mut saw_path = false;
+        let mut all_own = true;
+        for path in paths {
+            if path.as_os_str().is_empty() {
+                continue;
+            }
+            saw_path = true;
+            if self.self_writes.remove(path).is_none() {
+                all_own = false;
+            }
+        }
+        saw_path && all_own
     }
 
     fn upsert(&mut self, rel: &str, note: &Note) {
@@ -615,6 +708,71 @@ mod tests {
         assert_eq!(listed[0].body, "new root");
         assert_eq!(c.search("new").len(), 1); // index rebuilt, not stale
         assert!(c.search("old").is_empty());
+    }
+
+    #[test]
+    fn discard_empty_trashes_a_blank_note() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(None, None).unwrap();
+        // An empty save is a no-op, leaving the file created by `create`.
+        c.save(&rec.rel_path, NotePatch::default()).unwrap();
+
+        assert!(c.discard_empty(&rec.rel_path).unwrap());
+        assert!(c.list().is_empty());
+        assert!(!d.path().join(&rec.rel_path).exists());
+        assert_eq!(c.list_trash().len(), 1);
+    }
+
+    #[test]
+    fn discard_empty_keeps_a_note_with_body() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(None, None).unwrap();
+        c.save(
+            &rec.rel_path,
+            NotePatch {
+                body: "x".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(!c.discard_empty(&rec.rel_path).unwrap());
+        assert_eq!(c.list().len(), 1);
+        assert!(d.path().join(&rec.rel_path).exists());
+    }
+
+    #[test]
+    fn save_image_rejects_an_unsafe_note_id() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("notes")).unwrap();
+        let raw = "---\nid: ..\ncreated: t\nupdated: t\n---\n\nx";
+        std::fs::write(d.path().join("notes/evil.md"), raw).unwrap();
+        let mut c = core(d.path());
+
+        assert!(c.save_image("notes/evil.md", vec![1], "png").is_err());
+        assert!(!d.path().join("attachments").exists());
+    }
+
+    #[test]
+    fn self_writes_are_consumed_once() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(None, None).unwrap();
+        c.save(
+            &rec.rel_path,
+            NotePatch {
+                body: "own write".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let own = d.path().join(&rec.rel_path);
+        assert!(c.is_self_write(&[own.clone()]));
+        assert!(!c.is_self_write(&[own]));
+        assert!(!c.is_self_write(&[d.path().join("notes/foreign.md")]));
     }
 
     #[test]

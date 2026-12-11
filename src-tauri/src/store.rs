@@ -11,6 +11,18 @@ const NOTES_DIR: &str = "notes";
 const ATTACHMENTS_DIR: &str = "attachments";
 const TRASH_DIR: &str = ".trash";
 
+/// Whether `id` is safe to use as a single path component under
+/// `attachments/`: non-empty, at most 64 chars, ASCII alphanumeric/`_`/`-`.
+/// The charset rejects `.`, `..`, separators and drive prefixes, so a
+/// hand-edited or synced front-matter `id` can never escape the store.
+pub fn is_safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+}
+
 /// A note read from disk together with its store-relative path.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadedNote {
@@ -92,8 +104,15 @@ impl NoteStore {
     }
 
     /// Directory holding one note's attachments: `attachments/{id}/`.
-    pub fn attachments_dir(&self, id: &str) -> PathBuf {
-        self.attachments_root().join(id)
+    /// `None` when `id` is not a safe single path component, so callers must
+    /// treat an untrusted id as "no attachment action" rather than join it.
+    pub fn attachments_dir(&self, id: &str) -> Option<PathBuf> {
+        is_safe_id(id).then(|| self.attachments_root().join(id))
+    }
+
+    /// Absolute path of a store-relative note path.
+    pub fn abs_path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
     }
 
     fn trash_dir(&self) -> PathBuf {
@@ -164,7 +183,14 @@ impl NoteStore {
             std::fs::create_dir_all(parent)?;
         }
 
-        let tmp = self.root.join(format!("{rel}.{}.tmp", note.id));
+        let tmp = self.root.join(format!(
+            "{rel}.{}.tmp",
+            if is_safe_id(&note.id) {
+                note.id.as_str()
+            } else {
+                "unsafe"
+            }
+        ));
         std::fs::write(&tmp, serialize(note))?;
         if let Err(err) = std::fs::rename(&tmp, &target) {
             let _ = std::fs::remove_file(&tmp);
@@ -204,15 +230,13 @@ impl NoteStore {
         stamp_now(&destination)?;
 
         if let Some(note) = &note
-            && !note.id.is_empty()
+            && let Some(attachments) = self.attachments_dir(&note.id)
             && !self.has_note_with_id(&note.id, &source)
+            && attachments.is_dir()
         {
-            let attachments = self.attachments_dir(&note.id);
-            if attachments.is_dir() {
-                let desired = format!("{}-{}", note.id, hhmmss());
-                let destination = unique_target(&trash_dir, OsStr::new(&desired));
-                std::fs::rename(&attachments, destination)?;
-            }
+            let desired = format!("{}-{}", note.id, hhmmss());
+            let destination = unique_target(&trash_dir, OsStr::new(&desired));
+            std::fs::rename(&attachments, destination)?;
         }
 
         Ok(())
@@ -290,15 +314,12 @@ impl NoteStore {
         std::fs::rename(&trashed, &destination)?;
 
         if let Some(note) = &note
-            && !note.id.is_empty()
+            && let Some(target) = self.attachments_dir(&note.id)
+            && !target.exists()
+            && let Some(trashed_attachments) = self.find_trashed_attachments(&note.id)
         {
-            let target = self.attachments_dir(&note.id);
-            if !target.exists()
-                && let Some(trashed_attachments) = self.find_trashed_attachments(&note.id)
-            {
-                std::fs::create_dir_all(self.attachments_root())?;
-                std::fs::rename(&trashed_attachments, &target)?;
-            }
+            std::fs::create_dir_all(self.attachments_root())?;
+            std::fs::rename(&trashed_attachments, &target)?;
         }
 
         let restored_name = destination
@@ -329,7 +350,7 @@ impl NoteStore {
         }
 
         if let Some(note) = note
-            && !note.id.is_empty()
+            && is_safe_id(&note.id)
         {
             for attachments in self.trashed_attachment_dirs(&note.id) {
                 let _ = std::fs::remove_dir_all(attachments);
@@ -559,6 +580,32 @@ fn copy_tree(source: &Path, target: &Path, copied: &mut usize) -> io::Result<()>
 mod tests {
     use super::*;
     use crate::note::Note;
+
+    #[test]
+    fn is_safe_id_accepts_ulids_and_rejects_traversal() {
+        assert!(is_safe_id("01JBX9Z6Q4YV7N8M3K2P1R0S5T"));
+        assert!(is_safe_id("hello_world-123"));
+        for bad in ["", ".", "..", "../x", r"C:\x", "a/b", "a b", "a.b", "é"] {
+            assert!(!is_safe_id(bad), "expected {bad:?} to be rejected");
+        }
+    }
+
+    #[test]
+    fn trash_with_traversal_id_leaves_store_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(dir.path().to_path_buf());
+        std::fs::create_dir_all(dir.path().join("notes")).unwrap();
+        let raw = "---\nid: ..\ncreated: t\nupdated: t\n---\n\nx";
+        std::fs::write(dir.path().join("notes/evil.md"), raw).unwrap();
+
+        s.delete_to_trash("notes/evil.md").unwrap();
+
+        // An unsafe id must not turn `attachments/..` (the data root) into a
+        // rename target: the notes directory and root survive, the note is trashed.
+        assert!(dir.path().join("notes").exists());
+        assert!(dir.path().join(".trash/evil.md").exists());
+        assert_eq!(s.count_notes(), 0);
+    }
 
     #[test]
     fn save_load_roundtrip_and_no_tmp_left() {

@@ -6,6 +6,7 @@
 
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { documentDir, join } from "@tauri-apps/api/path";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { Marked } from "marked";
 import { getSettings, savePastedImage } from "./ipc";
 
@@ -106,6 +107,14 @@ markdownRenderer.use({
   renderer: {
     html({ text }) {
       return escapeHtml(text);
+    },
+    // Links open in the OS browser instead of navigating the panel webview.
+    // The click handler in the preview calls `preventDefault` + `openUrl`;
+    // `target`/`rel` are a second line of defense.
+    link({ href, title, tokens }) {
+      const text = this.parser.parseInline(tokens);
+      const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+      return `<a href="${escapeHtml(href)}"${titleAttr} target="_blank" rel="noopener noreferrer">${text}</a>`;
     },
   },
 });

@@ -112,6 +112,14 @@ export function saveNote(relPath: string, patch: NotePatch): Promise<SaveResult>
 }
 
 /**
+ * Moves a blank, source-free note to the trash. Resolves `false` when the note
+ * still has content (or metadata) and was left untouched.
+ */
+export function discardEmptyNote(relPath: string): Promise<boolean> {
+  return invoke<boolean>("discard_empty_note", { relPath });
+}
+
+/**
  * Stores a pasted image under the note's `attachments/{id}/` directory and
  * returns the Markdown snippet `![图片](attachments/{id}/img-{n}.{ext})` to
  * insert into the body. `ext` must be one of png/jpg/jpeg/gif/webp.

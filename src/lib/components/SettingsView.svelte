@@ -1,7 +1,7 @@
 <script lang="ts">
   import CleanupView from "./CleanupView.svelte";
   import { pickDirectory, scanDataDir } from "$lib/ipc";
-  import type { ScanResult } from "$lib/ipc";
+  import type { Edge, ScanResult } from "$lib/ipc";
   import {
     closeSettings,
     saveSettings,
@@ -18,6 +18,9 @@
   let hotkey = $state("");
   let autostart = $state(false);
   let captureSource = $state(true);
+  let edge = $state<Edge>("Right");
+  let collapseOnBlur = $state(true);
+  let alwaysOnTop = $state(true);
   let initialized = $state(false);
   let saving = $state(false);
   let saved = $state(false);
@@ -92,6 +95,9 @@
       hotkey = settings.hotkey;
       autostart = settings.autostart;
       captureSource = settings.captureSource;
+      edge = settings.edge;
+      collapseOnBlur = settings.collapseOnBlur;
+      alwaysOnTop = settings.alwaysOnTop;
       initialized = true;
     }
   });
@@ -124,6 +130,9 @@
       hotkey: hotkey.trim(),
       autostart,
       captureSource,
+      edge,
+      collapseOnBlur,
+      alwaysOnTop,
     });
     saving = false;
     saved = ok;
@@ -218,6 +227,44 @@
     {:else}
       <span class="hint">唤起面板并新建便签，例如 Ctrl+Alt+N</span>
     {/if}
+  </section>
+
+  <section class="field">
+    <label class="label" for="edge-select">贴边方向</label>
+    <select
+      id="edge-select"
+      class="input"
+      bind:value={edge}
+      onchange={() => (saved = false)}
+    >
+      <option value="Right">右侧</option>
+      <option value="Left">左侧</option>
+    </select>
+    <span class="hint">收起后侧板停靠在屏幕的这一侧</span>
+  </section>
+
+  <section class="field">
+    <label class="toggle">
+      <input
+        type="checkbox"
+        bind:checked={collapseOnBlur}
+        onchange={() => (saved = false)}
+      />
+      <span>失焦自动收起</span>
+    </label>
+    <span class="hint">点击其他窗口时自动收起为侧边把手</span>
+  </section>
+
+  <section class="field">
+    <label class="toggle">
+      <input
+        type="checkbox"
+        bind:checked={alwaysOnTop}
+        onchange={() => (saved = false)}
+      />
+      <span>始终置顶</span>
+    </label>
+    <span class="hint">侧板始终显示在其他窗口上方</span>
   </section>
 
   <section class="field">
