@@ -7,6 +7,11 @@
   } from "$lib/stores.svelte";
   import { clipboardSource } from "$lib/ipc";
   import type { NotePatch, NoteRecord } from "$lib/ipc";
+  import {
+    attachPasteHandler,
+    attachmentsRoot,
+    renderMarkdown,
+  } from "$lib/editor";
   import { formatCardTime } from "$lib/format";
 
   let { record }: { record: NoteRecord } = $props();
@@ -39,6 +44,31 @@
   let sourceCleared = false;
 
   let textarea: HTMLTextAreaElement | undefined;
+  let detachPaste: (() => void) | null = null;
+
+  // Markdown preview ("预览" toggle). It is display-only: the textarea keeps
+  // the source, and the preview renders `body` with attachment images resolved
+  // to asset URLs.
+  let previewing = $state(false);
+  let previewHtml = $state("");
+  let previewRoot: string | null = null;
+
+  async function togglePreview(): Promise<void> {
+    if (previewing) {
+      previewing = false;
+      textarea?.focus();
+      return;
+    }
+    if (previewRoot === null) {
+      try {
+        previewRoot = await attachmentsRoot();
+      } catch {
+        previewRoot = "";
+      }
+    }
+    previewHtml = renderMarkdown(body, previewRoot);
+    previewing = true;
+  }
 
   function clearTimer(): void {
     if (timer !== null) {
@@ -177,10 +207,18 @@
     // before the window shrinks.
     registerEditorFlush(flush);
     textarea?.focus();
+    if (textarea) {
+      detachPaste = attachPasteHandler(
+        textarea,
+        record.relPath,
+        () => void flush(),
+      );
+    }
     document.addEventListener("visibilitychange", onVisibilityChange);
   });
 
   onDestroy(() => {
+    detachPaste?.();
     registerEditorFlush(null);
     document.removeEventListener("visibilitychange", onVisibilityChange);
     void flush();
@@ -197,7 +235,16 @@
     <button type="button" class="back" onclick={() => void goBack()}>
       ‹ 返回
     </button>
-    <span class="state">{saving ? "保存中…" : "自动保存"}</span>
+    <div class="bar-right">
+      <span class="state">{saving ? "保存中…" : "自动保存"}</span>
+      <button
+        type="button"
+        class="preview-toggle"
+        onclick={() => void togglePreview()}
+      >
+        {previewing ? "编辑" : "预览"}
+      </button>
+    </div>
   </div>
 
   {#if showSource}
@@ -259,12 +306,17 @@
 
   <textarea
     class="body"
+    class:hidden={previewing}
     bind:this={textarea}
     bind:value={body}
     onpaste={onPaste}
     placeholder="记点什么…"
     spellcheck="false"
   ></textarea>
+
+  {#if previewing}
+    <div class="preview">{@html previewHtml}</div>
+  {/if}
 
   <div class="foot">更新于 {formatCardTime(record.note.updated, new Date())}</div>
 </div>
@@ -302,6 +354,27 @@
   .state {
     color: #8a819d;
     font-size: 12px;
+  }
+
+  .bar-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .preview-toggle {
+    padding: 3px 8px;
+    border: 1px solid #d9cfea;
+    border-radius: 7px;
+    background: #fff;
+    color: #5b4a78;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .preview-toggle:hover {
+    background: #ece5f7;
   }
 
   .source-row {
@@ -450,6 +523,42 @@
   .body:focus {
     border-color: #b9a5e6;
     box-shadow: 0 0 0 3px rgba(139, 110, 214, 0.12);
+  }
+
+  .body.hidden {
+    display: none;
+  }
+
+  .preview {
+    box-sizing: border-box;
+    flex: 1;
+    min-height: 260px;
+    padding: 12px;
+    border: 1px solid #e6def2;
+    border-radius: 12px;
+    background: #fff;
+    color: #322c40;
+    font-size: 14px;
+    line-height: 1.55;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+  }
+
+  .preview :global(p) {
+    margin: 0 0 8px;
+  }
+
+  .preview :global(p:last-child) {
+    margin-bottom: 0;
+  }
+
+  .preview :global(img) {
+    max-width: 100%;
+    border-radius: 8px;
+  }
+
+  .preview :global(a) {
+    color: #6f5aa8;
   }
 
   .foot {

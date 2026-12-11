@@ -87,8 +87,13 @@ impl NoteStore {
         self.root.join(NOTES_DIR)
     }
 
-    fn attachments_dir(&self) -> PathBuf {
+    fn attachments_root(&self) -> PathBuf {
         self.root.join(ATTACHMENTS_DIR)
+    }
+
+    /// Directory holding one note's attachments: `attachments/{id}/`.
+    pub fn attachments_dir(&self, id: &str) -> PathBuf {
+        self.attachments_root().join(id)
     }
 
     fn trash_dir(&self) -> PathBuf {
@@ -202,7 +207,7 @@ impl NoteStore {
             && !note.id.is_empty()
             && !self.has_note_with_id(&note.id, &source)
         {
-            let attachments = self.attachments_dir().join(&note.id);
+            let attachments = self.attachments_dir(&note.id);
             if attachments.is_dir() {
                 let desired = format!("{}-{}", note.id, hhmmss());
                 let destination = unique_target(&trash_dir, OsStr::new(&desired));
@@ -287,11 +292,11 @@ impl NoteStore {
         if let Some(note) = &note
             && !note.id.is_empty()
         {
-            let target = self.attachments_dir().join(&note.id);
+            let target = self.attachments_dir(&note.id);
             if !target.exists()
                 && let Some(trashed_attachments) = self.find_trashed_attachments(&note.id)
             {
-                std::fs::create_dir_all(self.attachments_dir())?;
+                std::fs::create_dir_all(self.attachments_root())?;
                 std::fs::rename(&trashed_attachments, &target)?;
             }
         }
@@ -417,7 +422,7 @@ impl NoteStore {
         let mut copied = 0;
         copy_tree(&self.notes_dir(), &target.join(NOTES_DIR), &mut copied)?;
         copy_tree(
-            &self.attachments_dir(),
+            &self.attachments_root(),
             &target.join(ATTACHMENTS_DIR),
             &mut copied,
         )?;

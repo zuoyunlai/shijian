@@ -208,6 +208,12 @@ pub fn run() {
             let settings = settings::load(&settings::settings_path());
             let root = data_root(&settings);
             std::fs::create_dir_all(&root)?;
+            // The Markdown preview loads `attachments/...` through
+            // `convertFileSrc`; allow the asset protocol to read only the data
+            // root rather than a broad scope.
+            if let Err(err) = app.asset_protocol_scope().allow_directory(&root, true) {
+                eprintln!("允许附件目录访问失败：{err}");
+            }
             let core = Core::open(&root, &index_path()).map_err(|err| err.to_string())?;
             let handle = app.handle().clone();
             let always_on_top = settings.always_on_top;
@@ -264,6 +270,7 @@ pub fn run() {
             commands::create_note,
             commands::get_note,
             commands::save_note,
+            commands::save_pasted_image,
             commands::ack_duplicate,
             commands::delete_note,
             commands::list_trash,

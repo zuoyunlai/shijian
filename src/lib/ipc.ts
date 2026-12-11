@@ -103,6 +103,19 @@ export function saveNote(relPath: string, patch: NotePatch): Promise<SaveResult>
   return invoke<SaveResult>("save_note", { relPath, patch });
 }
 
+/**
+ * Stores a pasted image under the note's `attachments/{id}/` directory and
+ * returns the Markdown snippet `![图片](attachments/{id}/img-{n}.{ext})` to
+ * insert into the body. `ext` must be one of png/jpg/jpeg/gif/webp.
+ */
+export function savePastedImage(
+  relPath: string,
+  data: number[],
+  ext: string,
+): Promise<string> {
+  return invoke<string>("save_pasted_image", { relPath, data, ext });
+}
+
 export function ackDuplicate(relPath: string): Promise<void> {
   return invoke<void>("ack_duplicate", { relPath });
 }

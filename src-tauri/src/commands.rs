@@ -74,6 +74,21 @@ pub fn save_note(
 }
 
 #[tauri::command]
+pub fn save_pasted_image(
+    state: State<'_, AppState>,
+    rel_path: String,
+    data: Vec<u8>,
+    ext: String,
+) -> Result<String, String> {
+    state
+        .core
+        .lock()
+        .unwrap()
+        .save_image(&rel_path, data, &ext)
+        .map_err(to_message)
+}
+
+#[tauri::command]
 pub fn ack_duplicate(state: State<'_, AppState>, rel_path: String) {
     state.core.lock().unwrap().ack(&rel_path);
 }

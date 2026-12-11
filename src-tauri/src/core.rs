@@ -144,6 +144,37 @@ impl Core {
         Ok(NoteRecord::new(rel_path, note))
     }
 
+    /// Stores a pasted image under `attachments/{id}/` as the next free
+    /// `img-{n}.{ext}` and returns the Markdown snippet that references it.
+    /// `ext` is whitelisted (lowercase); anything else is rejected.
+    pub fn save_image(&self, rel: &str, bytes: Vec<u8>, ext: &str) -> Result<String> {
+        let ext = ext.trim().to_ascii_lowercase();
+        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
+            anyhow::bail!("不支持的图片格式：{ext}");
+        }
+        let note = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        if note.id.is_empty() {
+            anyhow::bail!("note {rel} has no id");
+        }
+
+        let dir = self.store.attachments_dir(&note.id);
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("create attachment directory {}", dir.display()))?;
+
+        let file_name = (1u64..)
+            .map(|n| format!("img-{n}.{ext}"))
+            .find(|name| !dir.join(name).exists())
+            .expect("an unbounded sequence always has a free name");
+
+        let path = dir.join(&file_name);
+        std::fs::write(&path, bytes)
+            .with_context(|| format!("write attachment {}", path.display()))?;
+        Ok(format!("![图片](attachments/{}/{file_name})", note.id))
+    }
+
     pub fn get(&self, rel: &str) -> Result<NoteRecord> {
         let note = self
             .store
@@ -470,6 +501,33 @@ mod tests {
         assert_eq!(reloaded.note.source_title.as_deref(), Some(""));
         assert_eq!(reloaded.note.source_app.as_deref(), Some(""));
         assert_eq!(reloaded.body, "");
+    }
+
+    #[test]
+    fn pasted_images_get_sequential_names() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(None, None).unwrap();
+        let a = c.save_image(&rec.rel_path, vec![1, 2], "png").unwrap();
+        let b = c.save_image(&rec.rel_path, vec![3], "png").unwrap();
+        assert!(a.ends_with("/img-1.png)"));
+        assert!(b.ends_with("/img-2.png)"));
+        assert!(
+            d.path()
+                .join("attachments")
+                .join(&rec.note.id)
+                .join("img-2.png")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn unsupported_image_extension_is_rejected() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(None, None).unwrap();
+        assert!(c.save_image(&rec.rel_path, vec![1], "svg").is_err());
+        assert!(!d.path().join("attachments").exists());
     }
 
     #[test]
