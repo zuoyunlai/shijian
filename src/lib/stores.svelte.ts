@@ -108,6 +108,19 @@ export function closeSettings(): void {
   store.screen = "notes";
 }
 
+/** Persist the settings form; the backend validates the hotkey and applies it. */
+export async function saveSettings(settings: AppSettings): Promise<boolean> {
+  store.error = null;
+  try {
+    await ipc.saveSettings(settings);
+    store.settings = settings;
+    return true;
+  } catch (error) {
+    store.error = describeError(error);
+    return false;
+  }
+}
+
 export function openNote(relPath: string): void {
   store.error = null;
   store.screen = "notes";

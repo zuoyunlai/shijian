@@ -102,8 +102,47 @@ pub fn get_settings(state: State<'_, AppState>) -> AppSettings {
 }
 
 #[tauri::command]
-pub fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<(), String> {
-    settings::save(&settings::settings_path(), &settings).map_err(|err| err.to_string())?;
+pub fn save_settings(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<(), String> {
+    let old = state.settings.lock().unwrap().clone();
+
+    let hotkey_changed = settings.hotkey != old.hotkey;
+    if hotkey_changed {
+        if !crate::hotkey::validate_shortcut(&settings.hotkey) {
+            return Err("热键格式无效：需包含修饰键（Ctrl/Alt/Shift/Super）和至少一个按键".into());
+        }
+        // Register the new combination first: if it is invalid or taken, the
+        // old registration keeps working and the stored value is untouched.
+        crate::hotkey::register(&app, &settings.hotkey)?;
+    }
+
+    let autostart_changed = settings.autostart != old.autostart;
+    if autostart_changed && let Err(err) = crate::set_autostart(&app, settings.autostart) {
+        if hotkey_changed {
+            crate::hotkey::unregister(&app, &settings.hotkey);
+        }
+        return Err(err);
+    }
+
+    if let Err(err) = settings::save(&settings::settings_path(), &settings) {
+        if hotkey_changed {
+            crate::hotkey::unregister(&app, &settings.hotkey);
+        }
+        if autostart_changed {
+            let _ = crate::set_autostart(&app, old.autostart);
+        }
+        return Err(err.to_string());
+    }
+
+    if hotkey_changed {
+        crate::hotkey::unregister(&app, &old.hotkey);
+    }
+    if autostart_changed {
+        crate::set_autostart_checked(&app, settings.autostart);
+    }
     *state.settings.lock().unwrap() = settings;
     Ok(())
 }

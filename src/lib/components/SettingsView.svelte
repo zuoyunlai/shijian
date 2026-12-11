@@ -1,11 +1,59 @@
 <script lang="ts">
-  import { closeSettings, store } from "$lib/stores.svelte";
+  import { closeSettings, saveSettings, store } from "$lib/stores.svelte";
 
   const dataDir = $derived(
     store.settings
       ? store.settings.dataDir?.trim() || "未设置"
       : "读取中…",
   );
+
+  let hotkey = $state("");
+  let autostart = $state(false);
+  let initialized = $state(false);
+  let saving = $state(false);
+  let saved = $state(false);
+
+  // `store.settings` arrives asynchronously after the settings screen mounts.
+  $effect(() => {
+    const settings = store.settings;
+    if (settings && !initialized) {
+      hotkey = settings.hotkey;
+      autostart = settings.autostart;
+      initialized = true;
+    }
+  });
+
+  const hotkeyValid = $derived(isValidHotkey(hotkey));
+
+  function isValidHotkey(value: string): boolean {
+    const parts = value.split("+").map((part) => part.trim());
+    if (parts.length === 0 || parts.some((part) => part.length === 0)) {
+      return false;
+    }
+    let hasModifier = false;
+    let hasKey = false;
+    for (const part of parts) {
+      if (["ctrl", "alt", "shift", "super"].includes(part.toLowerCase())) {
+        hasModifier = true;
+      } else {
+        hasKey = true;
+      }
+    }
+    return hasModifier && hasKey;
+  }
+
+  async function save(): Promise<void> {
+    if (!store.settings || !hotkeyValid || saving) return;
+    saving = true;
+    saved = false;
+    const ok = await saveSettings({
+      ...store.settings,
+      hotkey: hotkey.trim(),
+      autostart,
+    });
+    saving = false;
+    saved = ok;
+  }
 </script>
 
 <div class="settings">
@@ -20,6 +68,53 @@
     <span class="label">数据目录</span>
     <span class="value">{dataDir}</span>
   </section>
+
+  <section class="field">
+    <label class="label" for="hotkey-input">全局热键</label>
+    <input
+      id="hotkey-input"
+      class="input"
+      type="text"
+      bind:value={hotkey}
+      placeholder="Ctrl+Alt+N"
+      spellcheck="false"
+      autocomplete="off"
+      oninput={() => (saved = false)}
+    />
+    {#if hotkey.trim() && !hotkeyValid}
+      <span class="hint error">
+        需包含修饰键（Ctrl/Alt/Shift/Super）和至少一个按键
+      </span>
+    {:else}
+      <span class="hint">唤起面板并新建便签，例如 Ctrl+Alt+N</span>
+    {/if}
+  </section>
+
+  <section class="field">
+    <label class="toggle">
+      <input
+        type="checkbox"
+        bind:checked={autostart}
+        onchange={() => (saved = false)}
+      />
+      <span>开机启动</span>
+    </label>
+    <span class="hint">登录系统后自动运行便签侧板</span>
+  </section>
+
+  <div class="actions">
+    <button
+      type="button"
+      class="save"
+      onclick={() => void save()}
+      disabled={!hotkeyValid || saving || !store.settings}
+    >
+      {saving ? "保存中…" : "保存"}
+    </button>
+    {#if saved}
+      <span class="hint success">已保存</span>
+    {/if}
+  </div>
 </div>
 
 <style>
@@ -27,6 +122,7 @@
     display: flex;
     flex: 1;
     flex-direction: column;
+    gap: 10px;
     min-height: 0;
   }
 
@@ -78,5 +174,77 @@
     overflow-wrap: anywhere;
     color: #322c40;
     font-size: 13px;
+  }
+
+  .input {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid #d9cfea;
+    border-radius: 8px;
+    background: #fdfbff;
+    color: #322c40;
+    font: inherit;
+    font-size: 13px;
+  }
+
+  .input:focus {
+    border-color: #a58fd8;
+    outline: 2px solid #ded2f3;
+  }
+
+  .toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: #322c40;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .toggle input {
+    width: 16px;
+    height: 16px;
+    accent-color: #7d63b8;
+  }
+
+  .hint {
+    color: #8a819d;
+    font-size: 12px;
+  }
+
+  .hint.error {
+    color: #b23b3b;
+  }
+
+  .hint.success {
+    color: #3c8a5d;
+  }
+
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-top: 4px;
+  }
+
+  .save {
+    padding: 7px 18px;
+    border: none;
+    border-radius: 9px;
+    background: #7d63b8;
+    color: #fff;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .save:hover:not(:disabled) {
+    background: #6b52a3;
+  }
+
+  .save:disabled {
+    background: #cfc5e2;
+    cursor: default;
   }
 </style>

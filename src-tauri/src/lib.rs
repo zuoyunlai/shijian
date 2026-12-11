@@ -2,6 +2,7 @@ mod classify;
 mod commands;
 mod core;
 mod dedup;
+mod hotkey;
 mod index;
 mod note;
 mod settings;
@@ -12,7 +13,17 @@ use std::sync::Mutex;
 
 use core::Core;
 use settings::AppSettings;
-use tauri::Manager;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_autostart::ManagerExt;
+
+const TRAY_ID: &str = "main";
+const MENU_TOGGLE: &str = "toggle-panel";
+const MENU_NEW: &str = "new-note";
+const MENU_SETTINGS: &str = "open-settings";
+const MENU_AUTOSTART: &str = "autostart";
+const MENU_QUIT: &str = "quit";
 
 /// Shared application state: settings, the core service, and the data root
 /// (kept separately so directory migration can swap it in a later task).
@@ -20,6 +31,12 @@ pub struct AppState {
     pub settings: Mutex<AppSettings>,
     pub core: Mutex<Core>,
     pub root: Mutex<PathBuf>,
+}
+
+/// Handle to the tray's checkable autostart item so settings changes made from
+/// the settings screen can keep the menu in sync.
+struct TrayMenu {
+    autostart: CheckMenuItem<tauri::Wry>,
 }
 
 /// The data directory from settings, falling back to `Documents/StickyNotes`.
@@ -44,15 +61,163 @@ fn index_path() -> PathBuf {
         .join("index.sqlite")
 }
 
+/// Show, unminimize and focus the main panel window.
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Bring the panel forward and ask the frontend to react to `event`.
+fn show_and_emit(app: &AppHandle, event: &str) {
+    show_main_window(app);
+    let _ = app.emit(event, ());
+}
+
+/// Enable or disable launch-at-login, surfacing a readable error.
+pub(crate) fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    let manager = app.autolaunch();
+    let result = if enabled {
+        manager.enable()
+    } else {
+        manager.disable()
+    };
+    result.map_err(|err| format!("设置开机启动失败：{err}"))
+}
+
+/// Keep the tray's "开机启动" check mark in sync with the stored setting.
+pub(crate) fn set_autostart_checked(app: &AppHandle, checked: bool) {
+    if let Some(menu) = app.try_state::<TrayMenu>() {
+        let _ = menu.autostart.set_checked(checked);
+    }
+}
+
+/// Flip the autostart setting from the tray menu and persist it.
+fn toggle_autostart_from_tray(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let mut current = state.settings.lock().unwrap().clone();
+    let enabled = !current.autostart;
+
+    if let Err(err) = set_autostart(app, enabled) {
+        eprintln!("{err}");
+        return;
+    }
+
+    current.autostart = enabled;
+    if let Err(err) = settings::save(&settings::settings_path(), &current) {
+        eprintln!("保存设置失败：{err}");
+    }
+    *state.settings.lock().unwrap() = current;
+    set_autostart_checked(app, enabled);
+}
+
+/// Build the tray icon with its five-item menu.
+fn create_tray(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
+    let toggle = MenuItem::with_id(app, MENU_TOGGLE, "展开/收起", true, None::<&str>)?;
+    let new_note = MenuItem::with_id(app, MENU_NEW, "新建便签", true, None::<&str>)?;
+    let settings_item = MenuItem::with_id(app, MENU_SETTINGS, "设置", true, None::<&str>)?;
+    let autostart_item = CheckMenuItem::with_id(
+        app,
+        MENU_AUTOSTART,
+        "开机启动",
+        true,
+        autostart,
+        None::<&str>,
+    )?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, MENU_QUIT, "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &toggle,
+            &new_note,
+            &settings_item,
+            &autostart_item,
+            &separator,
+            &quit,
+        ],
+    )?;
+
+    app.manage(TrayMenu {
+        autostart: autostart_item,
+    });
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .tooltip("便签侧板")
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            MENU_TOGGLE => show_and_emit(app, "toggle-panel-requested"),
+            MENU_NEW => show_and_emit(app, "new-note-requested"),
+            MENU_SETTINGS => show_and_emit(app, "open-settings-requested"),
+            MENU_AUTOSTART => toggle_autostart_from_tray(app),
+            MENU_QUIT => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // MUST stay the first plugin: it needs to win the race for the single
+        // instance lock before the rest of the app starts.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_and_emit(app, "toggle-panel-requested");
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        show_and_emit(app, "new-note-requested");
+                    }
+                })
+                .build(),
+        )
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let settings = settings::load(&settings::settings_path());
             let root = data_root(&settings);
             std::fs::create_dir_all(&root)?;
             let core = Core::open(&root, &index_path()).map_err(|err| err.to_string())?;
+            let handle = app.handle().clone();
+
+            if let Err(err) = set_autostart(&handle, settings.autostart) {
+                eprintln!("{err}");
+            }
+            if hotkey::validate_shortcut(&settings.hotkey) {
+                if let Err(err) = hotkey::register(&handle, &settings.hotkey) {
+                    eprintln!("{err}");
+                }
+            } else {
+                eprintln!("全局热键无效：{}", settings.hotkey);
+            }
+            create_tray(&handle, settings.autostart)?;
+
             app.manage(AppState {
                 settings: Mutex::new(settings),
                 core: Mutex::new(core),

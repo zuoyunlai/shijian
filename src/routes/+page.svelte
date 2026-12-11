@@ -1,15 +1,38 @@
 <script lang="ts">
+  import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
   import Header from "$lib/components/Header.svelte";
   import NoteList from "$lib/components/NoteList.svelte";
   import NoteEditor from "$lib/components/NoteEditor.svelte";
   import SettingsView from "$lib/components/SettingsView.svelte";
-  import { editingNote, loadNotes, store } from "$lib/stores.svelte";
+  import {
+    createNote,
+    editingNote,
+    loadNotes,
+    openSettings,
+    store,
+  } from "$lib/stores.svelte";
 
   const editing = $derived(editingNote());
 
   onMount(() => {
     void loadNotes();
+
+    // Tray menu, single-instance and global hotkey requests from the backend.
+    const listeners = Promise.all([
+      listen("new-note-requested", () => {
+        void createNote();
+      }),
+      listen("open-settings-requested", () => {
+        void openSettings();
+      }),
+    ]);
+
+    return () => {
+      void listeners.then((unlistenAll) =>
+        unlistenAll.forEach((unlisten) => unlisten()),
+      );
+    };
   });
 </script>
 
