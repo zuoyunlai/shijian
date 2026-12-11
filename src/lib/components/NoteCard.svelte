@@ -5,6 +5,7 @@
   import { colorFor } from "$lib/colors";
   import { formatCardTime, previewText } from "$lib/format";
   import CardMenu from "./CardMenu.svelte";
+  import { t } from "$lib/i18n.svelte";
 
   let {
     record,
@@ -36,7 +37,7 @@
     source ? (Array.from(source)[0] ?? "").toUpperCase() : "",
   );
   const time = $derived(formatCardTime(record.note.updated, new Date()));
-  const preview = $derived(previewText(record.body, 90) || "（空便签）");
+  const preview = $derived(previewText(record.body, 90) || t("noteCard.emptyNote"));
 
   // Copy the plain body (never the rendered preview) and confirm with a toast.
   let toast = $state("");
@@ -54,9 +55,9 @@
   async function copyBody(): Promise<void> {
     try {
       await writeText(record.body);
-      showToast("已复制");
+      showToast(t("noteCard.copied"));
     } catch {
-      showToast("复制失败");
+      showToast(t("noteCard.copyFailed"));
     }
   }
 
@@ -74,7 +75,7 @@
       {/if}
       <time class="time" datetime={record.note.updated}>{time}</time>
       {#if duplicate}
-        <span class="dup" title="与其他便签内容重复">重复</span>
+        <span class="dup" title={t("noteCard.duplicateTitle")}>{t("noteCard.duplicateBadge")}</span>
       {/if}
     </span>
     <span class="preview">{preview}</span>
@@ -84,11 +85,11 @@
     <button
       type="button"
       class="action"
-      title="复制正文"
-      aria-label="复制正文"
+      title={t("noteCard.copyBody")}
+      aria-label={t("noteCard.copyBody")}
       onclick={() => void copyBody()}
     >
-      复制
+      {t("noteCard.copy")}
     </button>
     <CardMenu {record} />
   </div>
@@ -101,12 +102,20 @@
 <style>
   .card {
     position: relative;
+    z-index: 0;
     margin-bottom: 8px;
     border-radius: 12px;
     box-shadow:
       inset 0 0 0 1px color-mix(in oklab, currentColor 6%, transparent),
       var(--shadow-raised);
     transition: box-shadow 0.16s ease;
+  }
+
+  /* The ⋯ menu extends past the card; lift the card above its siblings while
+     hovered or focused so later cards cannot paint over the popover. */
+  .card:hover,
+  .card:focus-within {
+    z-index: 5;
   }
 
   .card:hover {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { search, store } from "$lib/stores.svelte";
+  import { t } from "$lib/i18n.svelte";
 
   const DEBOUNCE_MS = 300;
 
@@ -32,8 +33,8 @@
 <input
   class="search"
   type="search"
-  placeholder="搜索…"
-  aria-label="搜索便签"
+  placeholder={t("search.placeholder")}
+  aria-label={t("search.ariaLabel")}
   spellcheck="false"
   bind:value={store.query}
 />

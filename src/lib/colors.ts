@@ -3,23 +3,29 @@
  *  their own paper. */
 
 import type { NoteRecord } from "./ipc";
+import { t } from "./i18n.svelte";
 
 export interface NoteColor {
   /** Stored front-matter value (`Note.color`); one of the seven palette keys. */
   key: string;
-  /** Chinese label used for the swatch tooltip / aria-label. */
-  label: string;
+  /** i18n key for the swatch tooltip / aria-label. */
+  labelKey: string;
 }
 
 export const NOTE_COLORS: readonly NoteColor[] = [
-  { key: "yellow", label: "黄" },
-  { key: "green", label: "绿" },
-  { key: "pink", label: "粉" },
-  { key: "purple", label: "紫" },
-  { key: "blue", label: "蓝" },
-  { key: "gray", label: "灰" },
-  { key: "charcoal", label: "深灰" },
+  { key: "yellow", labelKey: "color.yellow" },
+  { key: "green", labelKey: "color.green" },
+  { key: "pink", labelKey: "color.pink" },
+  { key: "purple", labelKey: "color.purple" },
+  { key: "blue", labelKey: "color.blue" },
+  { key: "gray", labelKey: "color.gray" },
+  { key: "charcoal", labelKey: "color.charcoal" },
 ];
+
+/** Color label resolved through the current locale. */
+export function colorLabel(color: NoteColor): string {
+  return t(color.labelKey);
+}
 
 /** Default color per category when the note has no explicit color. */
 const DEFAULT_BY_CATEGORY: Record<string, string> = {

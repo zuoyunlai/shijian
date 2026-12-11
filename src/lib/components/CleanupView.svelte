@@ -6,6 +6,7 @@
   import { deleteNote } from "$lib/stores.svelte";
   import { groupKindLabel } from "$lib/dup";
   import { formatCardTime } from "$lib/format";
+  import { t } from "$lib/i18n.svelte";
 
   let { onback }: { onback: () => void } = $props();
 
@@ -129,15 +130,15 @@
 
 <div class="cleanup">
   <div class="bar">
-    <button type="button" class="back" onclick={onback}>‹ 返回</button>
-    <h2>清理重复</h2>
+    <button type="button" class="back" onclick={onback}>‹ {t("cleanup.back")}</button>
+    <h2>{t("cleanup.title")}</h2>
     <button
       type="button"
       class="refresh"
       onclick={() => void refresh()}
       disabled={loading || busy}
     >
-      刷新
+      {t("cleanup.refresh")}
     </button>
   </div>
 
@@ -146,9 +147,9 @@
   {/if}
 
   {#if loading}
-    <p class="hint">检查中…</p>
+    <p class="hint">{t("cleanup.checking")}</p>
   {:else if groups.length === 0}
-    <p class="empty">没有发现重复笔记。</p>
+    <p class="empty">{t("cleanup.noDuplicates")}</p>
   {:else}
     {#each sections as section (section.kind)}
       <section class="section">
@@ -186,14 +187,14 @@
                 onclick={() => void keepBy(group, "newest")}
                 disabled={busy || group.notes.length < 2}
               >
-                保留最新
+                {t("cleanup.keepNewest")}
               </button>
               <button
                 type="button"
                 onclick={() => void keepBy(group, "oldest")}
                 disabled={busy || group.notes.length < 2}
               >
-                保留最早
+                {t("cleanup.keepOldest")}
               </button>
               <button
                 type="button"
@@ -203,11 +204,11 @@
                   selectedIn(group).length === 0 ||
                   selectedIn(group).length >= group.notes.length}
               >
-                删除所选
+                {t("cleanup.deleteSelected")}
               </button>
             </div>
             {#if selectedIn(group).length >= group.notes.length}
-              <p class="warn">至少保留一条，不能全选。</p>
+              <p class="warn">{t("cleanup.keepAtLeastOne")}</p>
             {/if}
           </article>
         {/each}

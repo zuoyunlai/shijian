@@ -7,12 +7,13 @@
     visibleNotes,
   } from "$lib/stores.svelte";
   import type { CategoryFilter } from "$lib/stores.svelte";
+  import { t } from "$lib/i18n.svelte";
 
-  const CHIPS: { key: CategoryFilter; label: string }[] = [
-    { key: "all", label: "全部" },
-    { key: "secret", label: "密钥" },
-    { key: "link", label: "链接" },
-    { key: "note", label: "随笔" },
+  const CHIPS: { key: CategoryFilter; labelKey: string }[] = [
+    { key: "all", labelKey: "noteList.all" },
+    { key: "secret", labelKey: "noteList.secret" },
+    { key: "link", labelKey: "noteList.link" },
+    { key: "note", labelKey: "noteList.note" },
   ];
 
   const visible = $derived(visibleNotes());
@@ -20,7 +21,7 @@
 </script>
 
 <div class="toolbar">
-  <div class="chips" role="group" aria-label="按分类筛选">
+  <div class="chips" role="group" aria-label={t("noteList.filterByCategory")}>
     {#each CHIPS as chip (chip.key)}
       <button
         type="button"
@@ -29,11 +30,11 @@
         aria-pressed={store.filter === chip.key}
         onclick={() => (store.filter = chip.key)}
       >
-        {chip.label}
+        {t(chip.labelKey)}
       </button>
     {/each}
   </div>
-  <div class="views" role="group" aria-label="视图切换">
+  <div class="views" role="group" aria-label={t("noteList.viewToggle")}>
     <button
       type="button"
       class="view"
@@ -41,7 +42,7 @@
       aria-pressed={store.view === "list"}
       onclick={() => (store.view = "list")}
     >
-      卡片流
+      {t("noteList.cardFlow")}
     </button>
     <button
       type="button"
@@ -50,18 +51,18 @@
       aria-pressed={store.view === "timeline"}
       onclick={() => (store.view = "timeline")}
     >
-      时间线
+      {t("noteList.timeline")}
     </button>
   </div>
 </div>
 
 {#if store.notes.length === 0}
   <p class="hint">
-    {store.loading ? "加载中…" : "还没有便签，点「新建」记下第一条。"}
+    {store.loading ? t("noteList.loading") : t("noteList.emptyHint")}
   </p>
 {:else if visible.length === 0}
   <p class="hint">
-    {searching ? "没有匹配的便签。" : "该分类下没有便签。"}
+    {searching ? t("noteList.noMatch") : t("noteList.emptyCategory")}
   </p>
 {:else if store.view === "timeline"}
   <Timeline notes={visible} onopen={openNote} />

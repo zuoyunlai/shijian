@@ -3,6 +3,7 @@
   import { defaultDataDir, pickDirectory, scanDataDir } from "$lib/ipc";
   import type { ScanResult } from "$lib/ipc";
   import { switchDataDir } from "$lib/stores.svelte";
+  import { t } from "$lib/i18n.svelte";
 
   /** `文档/StickyNotes`, resolved by the backend; `null` when unavailable. */
   let defaultPath = $state<string | null>(null);
@@ -37,7 +38,7 @@
     try {
       scan = await scanDataDir(path);
     } catch (error) {
-      hint = `扫描失败：${describeError(error)}`;
+      hint = t("onboarding.scanFailed", describeError(error));
     } finally {
       scanning = false;
     }
@@ -48,7 +49,7 @@
       const path = await pickDirectory();
       if (path) await scanPath(path);
     } catch (error) {
-      hint = `打开文件夹选择器失败：${describeError(error)}`;
+      hint = t("onboarding.openPickerFailed", describeError(error));
     }
   }
 
@@ -78,22 +79,22 @@
 
 <div class="onboarding">
   <header>
-    <span class="logo" aria-hidden="true">便签</span>
-    <h1>欢迎使用拾笺</h1>
+    <span class="logo" aria-hidden="true">{t("onboarding.logo")}</span>
+    <h1>{t("onboarding.welcome")}</h1>
     <p class="lead">
-      便签以 Markdown 文件保存在你选择的文件夹里，方便备份，也可以放进网盘同步。
+      {t("onboarding.lead")}
     </p>
   </header>
 
   {#if !chosenPath}
     <section class="card">
-      <h2>选择数据目录</h2>
+      <h2>{t("onboarding.chooseDir")}</h2>
       <p class="hint">
-        推荐使用 {defaultPath ?? "文档 / StickyNotes"}，已有的便签会自动出现在侧板里。
+        {t("onboarding.recommend", defaultPath ?? t("onboarding.defaultDir"))}
       </p>
       <div class="row">
         <button type="button" class="primary" onclick={() => void chooseFolder()}>
-          选择文件夹…
+          {t("onboarding.chooseFolder")}
         </button>
         {#if defaultPath}
           <button
@@ -101,7 +102,7 @@
             class="secondary"
             onclick={() => void useDefault()}
           >
-            使用默认目录
+            {t("onboarding.useDefault")}
           </button>
         {/if}
       </div>
@@ -109,18 +110,18 @@
     </section>
   {:else}
     <section class="card">
-      <h2>数据目录</h2>
+      <h2>{t("onboarding.dataDir")}</h2>
       <p class="path">{chosenPath}</p>
 
       {#if scanning}
-        <p class="hint">正在扫描…</p>
+        <p class="hint">{t("onboarding.scanning")}</p>
       {:else if scan}
         {#if scan.noteCount > 0}
-          <p class="result">找到 {scan.noteCount} 条便签</p>
+          <p class="result">{t("onboarding.foundNotes", scan.noteCount)}</p>
         {:else}
-          <p class="result empty">没有找到便签</p>
+          <p class="result empty">{t("onboarding.noNotes")}</p>
           <p class="hint">
-            如果这个文件夹正在从网盘同步，请等待同步完成后再刷新。
+            {t("onboarding.syncWait")}
           </p>
         {/if}
         <div class="row">
@@ -129,7 +130,7 @@
             class="secondary"
             onclick={() => void refresh()}
           >
-            刷新
+            {t("onboarding.refresh")}
           </button>
         </div>
       {/if}
@@ -143,7 +144,7 @@
           onclick={() => void finish()}
           disabled={scanning || finishing}
         >
-          {finishing ? "正在设置…" : "完成"}
+          {finishing ? t("onboarding.settingUp") : t("onboarding.done")}
         </button>
         <button
           type="button"
@@ -151,7 +152,7 @@
           onclick={reselect}
           disabled={finishing}
         >
-          重新选择
+          {t("onboarding.reselect")}
         </button>
       </div>
     </section>

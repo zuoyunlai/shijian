@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { NOTE_COLORS } from "$lib/colors";
+  import { NOTE_COLORS, colorLabel } from "$lib/colors";
+  import { t } from "$lib/i18n.svelte";
 
   let {
     current = null,
@@ -7,14 +8,14 @@
   }: { current?: string | null; onpick: (color: string) => void } = $props();
 </script>
 
-<div class="palette" role="group" aria-label="便签颜色">
+<div class="palette" role="group" aria-label={t("color.noteColor")}>
   {#each NOTE_COLORS as color (color.key)}
     <button
       type="button"
       class={`swatch note-color-${color.key}`}
       class:active={current === color.key}
-      title={color.label}
-      aria-label={color.label}
+      title={colorLabel(color)}
+      aria-label={colorLabel(color)}
       aria-pressed={current === color.key}
       onclick={() => onpick(color.key)}
     >

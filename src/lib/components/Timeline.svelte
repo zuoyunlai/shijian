@@ -4,6 +4,7 @@
   import { formatCardTime, previewText } from "$lib/format";
   import { colorFor } from "$lib/colors";
   import { store } from "$lib/stores.svelte";
+  import { t } from "$lib/i18n.svelte";
 
   let {
     notes,
@@ -35,11 +36,11 @@
                   >{formatCardTime(record.note.updated, now)}</span
                 >
                 {#if store.duplicatePaths.has(record.relPath)}
-                  <span class="dup">重复</span>
+                  <span class="dup">{t("timeline.duplicate")}</span>
                 {/if}
               </span>
               <span class="text"
-                >{previewText(record.body, 70) || "（空便签）"}</span
+                >{previewText(record.body, 70) || t("timeline.emptyNote")}</span
               >
             </button>
           </li>

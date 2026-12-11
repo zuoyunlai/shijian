@@ -15,6 +15,7 @@
     renderMarkdown,
   } from "$lib/editor";
   import { formatCardTime } from "$lib/format";
+  import { t } from "$lib/i18n.svelte";
 
   let { record }: { record: NoteRecord } = $props();
 
@@ -266,16 +267,16 @@
 <div class="editor">
   <div class="bar">
     <button type="button" class="back" onclick={() => void goBack()}>
-      ‹ 返回
+      ‹ {t("noteEditor.back")}
     </button>
     <div class="bar-right">
-      <span class="state">{saving ? "保存中…" : "自动保存"}</span>
+      <span class="state">{saving ? t("noteEditor.saving") : t("noteEditor.autoSave")}</span>
       <button
         type="button"
         class="preview-toggle"
         onclick={() => void togglePreview()}
       >
-        {previewing ? "编辑" : "预览"}
+        {previewing ? t("noteEditor.edit") : t("noteEditor.preview")}
       </button>
     </div>
   </div>
@@ -292,15 +293,15 @@
       <button
         type="button"
         class="icon"
-        title="编辑来源"
-        aria-label="编辑来源"
+        title={t("noteEditor.editSource")}
+        aria-label={t("noteEditor.editSource")}
         onclick={beginEditSource}>✎</button
       >
       <button
         type="button"
         class="icon"
-        title="清除来源"
-        aria-label="清除来源"
+        title={t("noteEditor.clearSource")}
+        aria-label={t("noteEditor.clearSource")}
         onclick={clearSource}>✕</button
       >
     </div>
@@ -312,26 +313,26 @@
         class="source-input"
         type="text"
         bind:value={draftTitle}
-        placeholder="来源标题"
+        placeholder={t("noteEditor.sourceTitle")}
         spellcheck="false"
       />
       <input
         class="source-input"
         type="text"
         bind:value={draftUrl}
-        placeholder="来源链接 https://…"
+        placeholder={t("noteEditor.sourceUrl")}
         spellcheck="false"
       />
       <div class="source-actions">
         <button type="button" class="source-save" onclick={applySourceEdit}>
-          保存来源
+          {t("noteEditor.saveSource")}
         </button>
         <button
           type="button"
           class="source-cancel"
           onclick={() => (editingSource = false)}
         >
-          取消
+          {t("noteEditor.cancel")}
         </button>
       </div>
     </div>
@@ -343,7 +344,7 @@
     bind:this={textarea}
     bind:value={body}
     onpaste={onPaste}
-    placeholder="记点什么…"
+    placeholder={t("noteEditor.bodyPlaceholder")}
     spellcheck="false"
   ></textarea>
 
@@ -351,7 +352,7 @@
     <div class="preview" use:previewLinks>{@html previewHtml}</div>
   {/if}
 
-  <div class="foot">更新于 {formatCardTime(record.note.updated, new Date())}</div>
+  <div class="foot">{t("noteEditor.updated")} {formatCardTime(record.note.updated, new Date())}</div>
 </div>
 
 <style>

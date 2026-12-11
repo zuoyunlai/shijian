@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ackDuplicate, openNote, store } from "$lib/stores.svelte";
   import { formatCardTime } from "$lib/format";
+  import { t } from "$lib/i18n.svelte";
 
   let acking = $state(false);
 
@@ -32,12 +33,12 @@
 {#if banner}
   <div class="banner" role="status">
     <span class="text">
-      这条 {savedAt} 已存过{source ? `（${source}）` : ""}
+      {t("duplicateBanner.alreadySaved", savedAt, source)}
     </span>
     <span class="actions">
-      <button type="button" class="jump" onclick={jump}>跳转</button>
+      <button type="button" class="jump" onclick={jump}>{t("duplicateBanner.jump")}</button>
       <button type="button" class="keep" onclick={() => void keep()} disabled={acking}>
-        {acking ? "处理中…" : "仍然保留"}
+        {acking ? t("duplicateBanner.processing") : t("duplicateBanner.keep")}
       </button>
     </span>
   </div>

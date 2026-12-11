@@ -1,12 +1,13 @@
 <script lang="ts">
   import { expandPanel } from "$lib/stores.svelte";
+  import { t } from "$lib/i18n.svelte";
 </script>
 
 <button
   type="button"
   class="handle"
-  title="展开拾笺"
-  aria-label="展开拾笺"
+  title={t("handle.expand")}
+  aria-label={t("handle.expand")}
   onclick={() => void expandPanel()}
 >
   <span class="dots" aria-hidden="true">

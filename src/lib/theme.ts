@@ -3,25 +3,36 @@
 // to the document root as CSS attributes and keeps "system" live.
 
 import type { PaletteId, ThemeMode } from "./ipc";
+import { t } from "./i18n.svelte";
 
 export interface PaletteDefinition {
   id: PaletteId;
-  label: string;
+  labelKey: string;
 }
 
 export const PALETTES: readonly PaletteDefinition[] = [
-  { id: "ink", label: "墨白" },
-  { id: "amber", label: "琥珀" },
-  { id: "forest", label: "苔绿" },
-  { id: "indigo", label: "靛蓝" },
-  { id: "violet", label: "青莲" },
+  { id: "ink", labelKey: "theme.ink" },
+  { id: "amber", labelKey: "theme.amber" },
+  { id: "forest", labelKey: "theme.forest" },
+  { id: "indigo", labelKey: "theme.indigo" },
+  { id: "violet", labelKey: "theme.violet" },
 ];
 
-export const THEME_MODES: readonly { id: ThemeMode; label: string }[] = [
-  { id: "light", label: "浅色" },
-  { id: "dark", label: "深色" },
-  { id: "system", label: "跟随系统" },
+export const THEME_MODES: readonly { id: ThemeMode; labelKey: string }[] = [
+  { id: "light", labelKey: "theme.light" },
+  { id: "dark", labelKey: "theme.dark" },
+  { id: "system", labelKey: "theme.system" },
 ];
+
+/** Palette label resolved through the current locale. */
+export function paletteLabel(palette: PaletteDefinition): string {
+  return t(palette.labelKey);
+}
+
+/** Theme-mode label resolved through the current locale. */
+export function themeModeLabel(mode: { id: ThemeMode; labelKey: string }): string {
+  return t(mode.labelKey);
+}
 
 /** A representative accent for each palette, used by the settings swatches. */
 export function paletteAccent(id: PaletteId): string {

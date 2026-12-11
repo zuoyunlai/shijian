@@ -29,6 +29,37 @@ const MENU_SETTINGS: &str = "open-settings";
 const MENU_AUTOSTART: &str = "autostart";
 const MENU_QUIT: &str = "quit";
 
+/// Tray menu strings for each supported locale.
+struct TrayStrings {
+    toggle: &'static str,
+    new_note: &'static str,
+    settings: &'static str,
+    autostart: &'static str,
+    quit: &'static str,
+    tooltip: &'static str,
+}
+
+fn tray_strings(locale: &str) -> TrayStrings {
+    match locale {
+        "en" => TrayStrings {
+            toggle: "Show/Hide",
+            new_note: "New Note",
+            settings: "Settings",
+            autostart: "Launch at login",
+            quit: "Quit",
+            tooltip: "Shijian",
+        },
+        _ => TrayStrings {
+            toggle: "展开/收起",
+            new_note: "新建便签",
+            settings: "设置",
+            autostart: "开机启动",
+            quit: "退出",
+            tooltip: "拾笺",
+        },
+    }
+}
+
 /// Shared application state: settings, the core service, and the data root
 /// (kept separately so directory migration can swap it in a later task).
 pub struct AppState {
@@ -160,20 +191,21 @@ fn toggle_autostart_from_tray(app: &AppHandle) {
 }
 
 /// Build the tray icon with its five-item menu.
-fn create_tray(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
-    let toggle = MenuItem::with_id(app, MENU_TOGGLE, "展开/收起", true, None::<&str>)?;
-    let new_note = MenuItem::with_id(app, MENU_NEW, "新建便签", true, None::<&str>)?;
-    let settings_item = MenuItem::with_id(app, MENU_SETTINGS, "设置", true, None::<&str>)?;
+fn create_tray(app: &AppHandle, autostart: bool, locale: &str) -> tauri::Result<()> {
+    let s = tray_strings(locale);
+    let toggle = MenuItem::with_id(app, MENU_TOGGLE, s.toggle, true, None::<&str>)?;
+    let new_note = MenuItem::with_id(app, MENU_NEW, s.new_note, true, None::<&str>)?;
+    let settings_item = MenuItem::with_id(app, MENU_SETTINGS, s.settings, true, None::<&str>)?;
     let autostart_item = CheckMenuItem::with_id(
         app,
         MENU_AUTOSTART,
-        "开机启动",
+        s.autostart,
         true,
         autostart,
         None::<&str>,
     )?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, MENU_QUIT, "退出", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, MENU_QUIT, s.quit, true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -193,7 +225,7 @@ fn create_tray(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("拾笺")
+        .tooltip(s.tooltip)
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_TOGGLE => show_and_emit(app, "toggle-panel-requested"),
             MENU_NEW => show_and_emit(app, "new-note-requested"),
@@ -307,7 +339,7 @@ pub fn run() {
             } else {
                 eprintln!("全局热键无效：{}", settings.hotkey);
             }
-            create_tray(&handle, settings.autostart)?;
+            create_tray(&handle, settings.autostart, &settings.locale)?;
 
             app.manage(AppState {
                 settings: Mutex::new(settings),

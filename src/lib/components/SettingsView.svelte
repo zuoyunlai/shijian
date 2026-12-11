@@ -9,12 +9,13 @@
     store,
     switchDataDir,
   } from "$lib/stores.svelte";
-  import { PALETTES, paletteAccent, THEME_MODES } from "$lib/theme";
+  import { PALETTES, paletteAccent, THEME_MODES, paletteLabel, themeModeLabel } from "$lib/theme";
+  import { t, locale, setLocale, type Locale } from "$lib/i18n.svelte";
 
   const dataDir = $derived(
     store.settings
-      ? store.settings.dataDir?.trim() || "未设置"
-      : "读取中…",
+      ? store.settings.dataDir?.trim() || t("settings.notSet")
+      : t("settings.loading"),
   );
 
   let hotkey = $state("");
@@ -56,7 +57,7 @@
       changingDir = true;
       await scanPicked();
     } catch (error) {
-      dirError = `打开文件夹选择器失败：${describeError(error)}`;
+      dirError = t("settings.openPickerFailed", describeError(error));
     } finally {
       pickingDir = false;
     }
@@ -70,7 +71,7 @@
     try {
       dirScan = await scanDataDir(pickedPath);
     } catch (error) {
-      dirError = `扫描失败：${describeError(error)}`;
+      dirError = t("settings.scanFailed", describeError(error));
     } finally {
       scanningDir = false;
     }
@@ -84,12 +85,12 @@
     switchingDir = false;
     if (result) {
       dirMessage =
-        mode === "migrate" ? "已迁移并切换到新目录" : "已切换到新目录";
+        mode === "migrate" ? t("settings.migrated") : t("settings.switched");
       cancelChange();
     } else {
       // The failure detail lives in the panel-level error banner; repeat it
       // here so it is visible next to the buttons that triggered it.
-      dirError = store.error ?? "切换数据目录失败";
+      dirError = store.error ?? t("settings.switchFailed");
     }
   }
 
@@ -110,6 +111,9 @@
       edge = settings.edge;
       collapseOnBlur = settings.collapseOnBlur;
       alwaysOnTop = settings.alwaysOnTop;
+      if (settings.locale) {
+        setLocale(settings.locale);
+      }
       initialized = true;
     }
   });
@@ -145,6 +149,7 @@
       edge,
       collapseOnBlur,
       alwaysOnTop,
+      locale: locale.current,
     });
     saving = false;
     saved = ok;
@@ -160,6 +165,11 @@
     if (!store.settings) return;
     await setAppearance(store.settings.theme, palette);
   }
+
+  function changeLocale(next: Locale): void {
+    setLocale(next);
+    saved = false;
+  }
 </script>
 
 {#if showCleanup}
@@ -168,13 +178,30 @@
 <div class="settings">
   <div class="bar">
     <button type="button" class="back" onclick={() => closeSettings()}>
-      ‹ 返回
+      ‹ {t("settings.back")}
     </button>
-    <h2>设置</h2>
+    <h2>{t("settings.title")}</h2>
   </div>
 
   <section class="field">
-    <span class="label">数据目录</span>
+    <span class="label">{t("settings.language")}</span>
+    <div class="segmented" role="group" aria-label={t("settings.language")}>
+      {#each ["zh", "en"] as lang}
+        <button
+          type="button"
+          class="segment"
+          class:active={locale.current === lang}
+          aria-pressed={locale.current === lang}
+          onclick={() => changeLocale(lang as Locale)}
+        >
+          {t(`locale.${lang}`)}
+        </button>
+      {/each}
+    </div>
+  </section>
+
+  <section class="field">
+    <span class="label">{t("settings.dataDir")}</span>
     <span class="value">{dataDir}</span>
     {#if dirMessage}
       <span class="hint success">{dirMessage}</span>
@@ -186,7 +213,7 @@
         onclick={() => void startChangeDir()}
         disabled={pickingDir}
       >
-        更换数据目录 ›
+        {t("settings.changeDir")}
       </button>
       {#if dirError}
         <span class="hint error">{dirError}</span>
@@ -195,12 +222,12 @@
       <div class="dirdialog">
         <p class="value picked">{pickedPath}</p>
         {#if scanningDir}
-          <span class="hint">正在扫描…</span>
+          <span class="hint">{t("settings.scanning")}</span>
         {:else if dirScan}
-          <span class="hint">新目录找到 {dirScan.noteCount} 条便签</span>
+          <span class="hint">{t("settings.noteCount", dirScan.noteCount)}</span>
         {/if}
         <span class="hint warn">
-          迁移会把当前的便签和附件复制到新目录，不会删除旧目录。
+          {t("settings.migrateWarn")}
         </span>
         {#if dirError}
           <span class="hint error">{dirError}</span>
@@ -212,7 +239,7 @@
             onclick={() => void applyChange("migrate")}
             disabled={scanningDir || switchingDir}
           >
-            {switchingDir ? "处理中…" : "迁移到新目录"}
+            {switchingDir ? t("settings.migrating") : t("settings.migrate")}
           </button>
           <button
             type="button"
@@ -220,7 +247,7 @@
             onclick={() => void applyChange("use")}
             disabled={scanningDir || switchingDir}
           >
-            仅切换
+            {t("settings.switchOnly")}
           </button>
           <button
             type="button"
@@ -228,7 +255,7 @@
             onclick={cancelChange}
             disabled={switchingDir}
           >
-            取消
+            {t("settings.cancel")}
           </button>
         </div>
       </div>
@@ -236,8 +263,8 @@
   </section>
 
   <section class="field">
-    <span class="label">外观</span>
-    <div class="segmented" role="group" aria-label="外观模式">
+    <span class="label">{t("settings.appearance")}</span>
+    <div class="segmented" role="group" aria-label={t("settings.appearanceGroup")}>
       {#each THEME_MODES as mode (mode.id)}
         <button
           type="button"
@@ -246,11 +273,11 @@
           aria-pressed={(store.settings?.theme ?? "system") === mode.id}
           onclick={() => void chooseTheme(mode.id)}
         >
-          {mode.label}
+          {themeModeLabel(mode)}
         </button>
       {/each}
     </div>
-    <div class="palettes" role="group" aria-label="主题色">
+    <div class="palettes" role="group" aria-label={t("settings.paletteGroup")}>
       {#each PALETTES as palette (palette.id)}
         <button
           type="button"
@@ -264,15 +291,15 @@
             style:background={paletteAccent(palette.id)}
             aria-hidden="true"
           ></span>
-          {palette.label}
+          {paletteLabel(palette)}
         </button>
       {/each}
     </div>
-    <span class="hint">主题色应用于按钮、选中态和侧边把手</span>
+    <span class="hint">{t("settings.paletteHint")}</span>
   </section>
 
   <section class="field">
-    <label class="label" for="hotkey-input">全局热键</label>
+    <label class="label" for="hotkey-input">{t("settings.hotkey")}</label>
     <input
       id="hotkey-input"
       class="input"
@@ -285,25 +312,25 @@
     />
     {#if hotkey.trim() && !hotkeyValid}
       <span class="hint error">
-        需包含修饰键（Ctrl/Alt/Shift/Super）和至少一个按键
+        {t("settings.hotkeyError")}
       </span>
     {:else}
-      <span class="hint">唤起面板并新建便签，例如 Ctrl+Alt+N</span>
+      <span class="hint">{t("settings.hotkeyHint")}</span>
     {/if}
   </section>
 
   <section class="field">
-    <label class="label" for="edge-select">贴边方向</label>
+    <label class="label" for="edge-select">{t("settings.edge")}</label>
     <select
       id="edge-select"
       class="input"
       bind:value={edge}
       onchange={() => (saved = false)}
     >
-      <option value="Right">右侧</option>
-      <option value="Left">左侧</option>
+      <option value="Right">{t("settings.edgeRight")}</option>
+      <option value="Left">{t("settings.edgeLeft")}</option>
     </select>
-    <span class="hint">收起后侧板停靠在屏幕的这一侧</span>
+    <span class="hint">{t("settings.edgeHint")}</span>
   </section>
 
   <section class="field">
@@ -313,9 +340,9 @@
         bind:checked={collapseOnBlur}
         onchange={() => (saved = false)}
       />
-      <span>失焦自动收起</span>
+      <span>{t("settings.collapseOnBlur")}</span>
     </label>
-    <span class="hint">点击其他窗口时自动收起为侧边把手</span>
+    <span class="hint">{t("settings.collapseOnBlurHint")}</span>
   </section>
 
   <section class="field">
@@ -325,9 +352,9 @@
         bind:checked={alwaysOnTop}
         onchange={() => (saved = false)}
       />
-      <span>始终置顶</span>
+      <span>{t("settings.alwaysOnTop")}</span>
     </label>
-    <span class="hint">侧板始终显示在其他窗口上方</span>
+    <span class="hint">{t("settings.alwaysOnTopHint")}</span>
   </section>
 
   <section class="field">
@@ -337,9 +364,9 @@
         bind:checked={autostart}
         onchange={() => (saved = false)}
       />
-      <span>开机启动</span>
+      <span>{t("settings.autostart")}</span>
     </label>
-    <span class="hint">登录系统后自动运行拾笺</span>
+    <span class="hint">{t("settings.autostartHint")}</span>
   </section>
 
   <section class="field">
@@ -349,24 +376,24 @@
         bind:checked={captureSource}
         onchange={() => (saved = false)}
       />
-      <span>捕获来源</span>
+      <span>{t("settings.captureSource")}</span>
     </label>
     <span class="hint">
-      新建便签时记录当前窗口与应用，并从剪贴板记住网页链接
+      {t("settings.captureSourceHint")}
     </span>
   </section>
 
   <section class="field">
-    <span class="label">清理重复</span>
+    <span class="label">{t("settings.cleanup")}</span>
     <button
       type="button"
       class="link"
       onclick={() => (showCleanup = true)}
     >
-      查找并清理重复便签 ›
+      {t("settings.cleanupAction")}
     </button>
     <span class="hint">
-      内容相同或同步冲突的副本可批量清理，删除的便签进入回收站
+      {t("settings.cleanupHint")}
     </span>
   </section>
 
@@ -377,10 +404,10 @@
       onclick={() => void save()}
       disabled={!hotkeyValid || saving || !store.settings}
     >
-      {saving ? "保存中…" : "保存"}
+      {saving ? t("settings.saving") : t("settings.save")}
     </button>
     {#if saved}
-      <span class="hint success">已保存</span>
+      <span class="hint success">{t("settings.saved")}</span>
     {/if}
   </div>
 </div>

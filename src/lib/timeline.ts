@@ -1,10 +1,11 @@
 /** Relative-day grouping for the timeline view. */
 
 import type { NoteRecord } from "./ipc";
+import { t } from "./i18n.svelte";
 
 export type DayBucket = { label: string; notes: NoteRecord[] };
 
-const LABELS = ["今天", "昨天", "本周", "本月", "更早"] as const;
+const LABEL_KEYS = ["timeline.today", "timeline.yesterday", "timeline.thisWeek", "timeline.thisMonth", "timeline.earlier"] as const;
 
 function startOfDay(date: Date): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -18,7 +19,7 @@ function startOfWeek(date: Date): Date {
 
 /** Bucket index (0…4); future/invalid dates fall back to "更早". */
 function bucketIndex(updated: number, thresholds: Date[]): number {
-  if (Number.isNaN(updated)) return LABELS.length - 1;
+  if (Number.isNaN(updated)) return LABEL_KEYS.length - 1;
   const [today, yesterday, weekStart, monthStart] = thresholds;
   if (updated >= today.getTime()) return 0;
   if (updated >= yesterday.getTime()) return 1;
@@ -42,7 +43,7 @@ export function bucketByDay(notes: NoteRecord[], now: Date): DayBucket[] {
   const weekStart = startOfWeek(today);
   const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
 
-  const groups: NoteRecord[][] = LABELS.map(() => []);
+  const groups: NoteRecord[][] = LABEL_KEYS.map(() => []);
   for (const record of notes) {
     const updated = Date.parse(record.note.updated);
     groups[bucketIndex(updated, [today, yesterday, weekStart, monthStart])].push(
@@ -54,7 +55,7 @@ export function bucketByDay(notes: NoteRecord[], now: Date): DayBucket[] {
   groups.forEach((group, index) => {
     if (group.length === 0) return;
     group.sort((a, b) => Date.parse(b.note.updated) - Date.parse(a.note.updated));
-    buckets.push({ label: LABELS[index], notes: group });
+    buckets.push({ label: t(LABEL_KEYS[index]), notes: group });
   });
   return buckets;
 }

@@ -225,10 +225,14 @@ pub fn save_settings(
 /// Async so Tauri runs it off the main thread: the dialog plugin's blocking
 /// picker must not be called on the main thread.
 #[tauri::command]
-pub async fn pick_directory(app: tauri::AppHandle) -> Option<String> {
+pub async fn pick_directory(app: tauri::AppHandle, locale: Option<String>) -> Option<String> {
+    let title = match locale.as_deref() {
+        Some("en") => "Choose data directory",
+        _ => "选择数据目录",
+    };
     app.dialog()
         .file()
-        .set_title("选择数据目录")
+        .set_title(title)
         .blocking_pick_folder()
         .and_then(|path| path.into_path().ok())
         .map(|path| path.to_string_lossy().into_owned())

@@ -1,23 +1,24 @@
 <script lang="ts">
   import { collapsePanel, createNote, openSettings } from "$lib/stores.svelte";
   import SearchBar from "./SearchBar.svelte";
+  import { t } from "$lib/i18n.svelte";
 </script>
 
 <header class="header">
   <button
     type="button"
     class="new"
-    title="新建便签"
+    title={t("header.newNote")}
     onclick={() => void createNote()}
   >
-    <span class="plus" aria-hidden="true">+</span> 新建
+    <span class="plus" aria-hidden="true">+</span> {t("header.new")}
   </button>
   <SearchBar />
   <button
     type="button"
     class="collapse"
-    title="收起"
-    aria-label="收起侧板"
+    title={t("header.collapse")}
+    aria-label={t("header.collapseAria")}
     onclick={() => void collapsePanel()}
   >
     <svg
@@ -37,8 +38,8 @@
   <button
     type="button"
     class="gear"
-    title="设置"
-    aria-label="设置"
+    title={t("header.settings")}
+    aria-label={t("header.settings")}
     onclick={() => void openSettings()}
   >
     <svg

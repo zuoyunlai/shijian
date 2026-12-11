@@ -4,6 +4,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { t } from "./i18n.svelte";
 
 /** Serialized as `"Right"` / `"Left"`: the Rust enum has no serde rename. */
 export type Edge = "Right" | "Left";
@@ -89,6 +90,7 @@ export interface AppSettings {
   alwaysOnTop: boolean;
   theme: ThemeMode;
   palette: PaletteId;
+  locale: "zh" | "en";
 }
 
 /** Number of `notes/*.md` files found in a candidate data directory. */
@@ -184,11 +186,10 @@ export async function pickDirectory(): Promise<string | null> {
   const picked = await open({
     directory: true,
     multiple: false,
-    title: "选择数据目录",
+    title: t("ipc.pickDirTitle"),
   });
   return typeof picked === "string" ? picked : null;
 }
-
 /** Suggested first-run directory: `文档/StickyNotes`, or `null` if unknown. */
 export function defaultDataDir(): Promise<string | null> {
   return invoke<string | null>("default_data_dir");

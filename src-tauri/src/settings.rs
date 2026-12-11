@@ -23,6 +23,8 @@ pub struct AppSettings {
     pub theme: String,
     /// "ink" | "amber" | "forest" | "indigo" | "violet".
     pub palette: String,
+    /// "zh" | "en".
+    pub locale: String,
 }
 
 impl Default for AppSettings {
@@ -38,6 +40,7 @@ impl Default for AppSettings {
             always_on_top: true,
             theme: "system".into(),
             palette: "ink".into(),
+            locale: "zh".into(),
         }
     }
 }

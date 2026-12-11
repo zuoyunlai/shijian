@@ -3,6 +3,7 @@
   import { colorFor } from "$lib/colors";
   import { deleteNote, duplicateNote, saveNote } from "$lib/stores.svelte";
   import ColorPalette from "./ColorPalette.svelte";
+  import { t } from "$lib/i18n.svelte";
 
   let { record }: { record: NoteRecord } = $props();
 
@@ -61,8 +62,8 @@
   <button
     type="button"
     class="trigger"
-    title="更多"
-    aria-label="更多操作"
+    title={t("cardMenu.more")}
+    aria-label={t("cardMenu.moreAria")}
     aria-haspopup="menu"
     aria-expanded={open}
     onclick={() => (open = !open)}
@@ -83,7 +84,7 @@
         disabled={busy}
         onclick={() => void duplicate()}
       >
-        复制便签
+        {t("cardMenu.duplicateNote")}
       </button>
       <button
         type="button"
@@ -92,7 +93,7 @@
         disabled={busy}
         onclick={() => void remove()}
       >
-        删除
+        {t("cardMenu.delete")}
       </button>
     </div>
   {/if}

@@ -21,6 +21,7 @@
     store,
   } from "$lib/stores.svelte";
   import { applyAppearance } from "$lib/theme";
+  import { t, setLocale } from "$lib/i18n.svelte";
 
   const editing = $derived(editingNote());
   /** First run (or settings reset): show the data-directory wizard. */
@@ -30,6 +31,9 @@
   // load, so a `null` settings object means "still loading", not "no dataDir".
   async function initialize(): Promise<void> {
     await loadSettings();
+    if (store.settings?.locale) {
+      setLocale(store.settings.locale);
+    }
     if (needsOnboarding()) {
       // The window starts as the collapsed edge handle; surface the wizard.
       await expandPanel();
@@ -94,7 +98,7 @@
 {:else}
   <main class="panel">
     {#if store.settings === null}
-      <p class="loading">加载中…</p>
+      <p class="loading">{t("page.loading")}</p>
     {:else if onboarding}
       <OnboardingView />
     {:else if store.screen === "settings"}
