@@ -120,7 +120,8 @@
     display: block;
     box-sizing: border-box;
     width: 100%;
-    padding: 10px 92px 10px 12px;
+    /* No reserved strip on the right: the hover actions float above the card. */
+    padding: 10px 12px;
     border: none;
     border-radius: 12px;
     background: transparent;
@@ -203,11 +204,15 @@
 
   .actions {
     position: absolute;
-    top: 8px;
-    right: 8px;
+    top: 6px;
+    right: 6px;
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 9px;
+    background: color-mix(in oklab, currentColor 10%, transparent);
+    backdrop-filter: blur(6px);
     opacity: 0;
     transition: opacity 0.12s ease;
   }
