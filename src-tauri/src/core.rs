@@ -16,6 +16,21 @@ use crate::store::{NoteStore, TrashEntry};
 
 const LIST_LIMIT: usize = 10_000;
 
+/// Result of scanning a candidate data directory: how many notes it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanResult {
+    pub note_count: usize,
+}
+
+/// Counts `notes/*.md` files under `root` without parsing them. Used by the
+/// first-run wizard and the "change data directory" flow to preview a folder.
+pub fn scan(root: &Path) -> ScanResult {
+    ScanResult {
+        note_count: NoteStore::new(root.to_path_buf()).count_notes(),
+    }
+}
+
 /// A note as the IPC/UI layer sees it. `Note`'s serde skips the body because the
 /// file format keeps it after the front matter, so the body is carried explicitly.
 #[derive(Clone, Debug, Serialize)]
@@ -101,6 +116,29 @@ impl Core {
             core.rebuild_index();
         }
         Ok(core)
+    }
+
+    /// Re-points the service at `root`, reopens `index_path` and rebuilds the
+    /// index from the new store. The rebuild drops any rows left over from the
+    /// previous root, since the index file is shared across data directories.
+    pub fn switch_root(&mut self, root: &Path, index_path: &Path) -> Result<()> {
+        if let Some(parent) = index_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create index directory {}", parent.display()))?;
+        }
+        // Build the new store/index before assigning so a failure leaves the
+        // current root and index untouched.
+        let store = NoteStore::new(root.to_path_buf());
+        let index = Index::open(index_path)
+            .with_context(|| format!("open index at {}", index_path.display()))?;
+
+        self.store = store;
+        self.index = index;
+        self.acked.clear();
+        self.rebuild_index();
+        Ok(())
     }
 
     pub fn list(&self) -> Vec<NoteRecord> {
@@ -528,6 +566,55 @@ mod tests {
         let rec = c.create(None, None).unwrap();
         assert!(c.save_image(&rec.rel_path, vec![1], "svg").is_err());
         assert!(!d.path().join("attachments").exists());
+    }
+
+    #[test]
+    fn scan_counts_markdown_files_only() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("notes")).unwrap();
+        std::fs::write(d.path().join("notes/a.md"), "x").unwrap();
+        std::fs::write(d.path().join("notes/b.md"), "x").unwrap();
+        std::fs::write(d.path().join("notes/ignore.txt"), "x").unwrap();
+        std::fs::create_dir_all(d.path().join("notes/sub")).unwrap();
+        assert_eq!(scan(d.path()).note_count, 2);
+        // A missing directory scans as empty rather than failing.
+        assert_eq!(scan(&d.path().join("missing")).note_count, 0);
+    }
+
+    #[test]
+    fn switch_root_rebuilds_index_from_new_store() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let index = first.path().join("index.sqlite");
+        let mut c = Core::open(first.path(), &index).unwrap();
+        let rec = c.create(None, None).unwrap();
+        c.save(
+            &rec.rel_path,
+            NotePatch {
+                body: "old root".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(c.list().len(), 1);
+
+        // The new root already has a note, as after a 网盘 sync or a migration.
+        let store = NoteStore::new(second.path().to_path_buf());
+        let n = Note {
+            id: "02J".into(),
+            created: "t".into(),
+            updated: "t".into(),
+            body: "new root".into(),
+            ..Default::default()
+        };
+        store.save("notes/02J.md", &n).unwrap();
+
+        c.switch_root(second.path(), &index).unwrap();
+        let listed = c.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].body, "new root");
+        assert_eq!(c.search("new").len(), 1); // index rebuilt, not stale
+        assert!(c.search("old").is_empty());
     }
 
     #[test]

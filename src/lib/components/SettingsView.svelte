@@ -1,6 +1,13 @@
 <script lang="ts">
   import CleanupView from "./CleanupView.svelte";
-  import { closeSettings, saveSettings, store } from "$lib/stores.svelte";
+  import { pickDirectory, scanDataDir } from "$lib/ipc";
+  import type { ScanResult } from "$lib/ipc";
+  import {
+    closeSettings,
+    saveSettings,
+    store,
+    switchDataDir,
+  } from "$lib/stores.svelte";
 
   const dataDir = $derived(
     store.settings
@@ -16,6 +23,67 @@
   let saved = $state(false);
   /** The cleanup screen replaces the settings form until "返回" is pressed. */
   let showCleanup = $state(false);
+
+  /** Change-data-directory flow: pick → scan → migrate/switch. */
+  let changingDir = $state(false);
+  let pickedPath = $state<string | null>(null);
+  let dirScan = $state<ScanResult | null>(null);
+  let scanningDir = $state(false);
+  let switchingDir = $state(false);
+  let dirError = $state<string | null>(null);
+  let dirMessage = $state<string | null>(null);
+
+  function describeError(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  async function startChangeDir(): Promise<void> {
+    dirError = null;
+    dirMessage = null;
+    try {
+      const path = await pickDirectory();
+      if (!path) return;
+      pickedPath = path;
+      changingDir = true;
+      await scanPicked();
+    } catch (error) {
+      dirError = `打开文件夹选择器失败：${describeError(error)}`;
+    }
+  }
+
+  async function scanPicked(): Promise<void> {
+    if (!pickedPath) return;
+    scanningDir = true;
+    dirScan = null;
+    dirError = null;
+    try {
+      dirScan = await scanDataDir(pickedPath);
+    } catch (error) {
+      dirError = `扫描失败：${describeError(error)}`;
+    } finally {
+      scanningDir = false;
+    }
+  }
+
+  async function applyChange(mode: "use" | "migrate"): Promise<void> {
+    if (!pickedPath || switchingDir) return;
+    switchingDir = true;
+    dirError = null;
+    const result = await switchDataDir(pickedPath, mode);
+    switchingDir = false;
+    if (result) {
+      dirMessage =
+        mode === "migrate" ? "已迁移并切换到新目录" : "已切换到新目录";
+      cancelChange();
+    }
+  }
+
+  function cancelChange(): void {
+    changingDir = false;
+    pickedPath = null;
+    dirScan = null;
+    dirError = null;
+  }
 
   // `store.settings` arrives asynchronously after the settings screen mounts.
   $effect(() => {
@@ -76,6 +144,59 @@
   <section class="field">
     <span class="label">数据目录</span>
     <span class="value">{dataDir}</span>
+    {#if dirMessage}
+      <span class="hint success">{dirMessage}</span>
+    {/if}
+    {#if !changingDir}
+      <button
+        type="button"
+        class="link"
+        onclick={() => void startChangeDir()}
+      >
+        更换数据目录 ›
+      </button>
+    {:else}
+      <div class="dirdialog">
+        <p class="value picked">{pickedPath}</p>
+        {#if scanningDir}
+          <span class="hint">正在扫描…</span>
+        {:else if dirScan}
+          <span class="hint">新目录找到 {dirScan.noteCount} 条便签</span>
+        {/if}
+        <span class="hint warn">
+          迁移会把当前的便签和附件复制到新目录，不会删除旧目录。
+        </span>
+        {#if dirError}
+          <span class="hint error">{dirError}</span>
+        {/if}
+        <div class="actions">
+          <button
+            type="button"
+            class="save"
+            onclick={() => void applyChange("migrate")}
+            disabled={scanningDir || switchingDir}
+          >
+            {switchingDir ? "处理中…" : "迁移到新目录"}
+          </button>
+          <button
+            type="button"
+            class="secondary"
+            onclick={() => void applyChange("use")}
+            disabled={scanningDir || switchingDir}
+          >
+            仅切换
+          </button>
+          <button
+            type="button"
+            class="ghost"
+            onclick={cancelChange}
+            disabled={switchingDir}
+          >
+            取消
+          </button>
+        </div>
+      </div>
+    {/if}
   </section>
 
   <section class="field">
@@ -257,6 +378,58 @@
 
   .hint.success {
     color: #3c8a5d;
+  }
+
+  .hint.warn {
+    color: #9a6b1f;
+  }
+
+  .dirdialog {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 6px;
+  }
+
+  .picked {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: #f7f4fc;
+  }
+
+  .secondary {
+    padding: 7px 16px;
+    border: 1px solid #d9cfea;
+    border-radius: 9px;
+    background: #fdfbff;
+    color: #594291;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .secondary:hover:not(:disabled) {
+    background: #f1ebfa;
+  }
+
+  .ghost {
+    padding: 7px 10px;
+    border: none;
+    background: transparent;
+    color: #6f5aa8;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .ghost:hover:not(:disabled) {
+    text-decoration: underline;
+  }
+
+  .secondary:disabled,
+  .ghost:disabled {
+    opacity: 0.6;
+    cursor: default;
   }
 
   .link {

@@ -623,6 +623,50 @@ mod tests {
     }
 
     #[test]
+    fn migrate_copies_notes_and_attachments_without_overwrite() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(src.path().to_path_buf());
+        let n = Note {
+            id: "01J1".into(),
+            created: "t".into(),
+            updated: "t".into(),
+            ..Default::default()
+        };
+        s.save("notes/01J1.md", &n).unwrap();
+        std::fs::create_dir_all(src.path().join("attachments/01J1")).unwrap();
+        std::fs::write(src.path().join("attachments/01J1/a.png"), b"x").unwrap();
+        let copied = s.copy_store_to(dst.path()).unwrap();
+        assert_eq!(copied, 2);
+        assert!(dst.path().join("notes/01J1.md").exists());
+        assert!(dst.path().join("attachments/01J1/a.png").exists());
+    }
+
+    #[test]
+    fn migrate_skips_existing_target_files() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(src.path().to_path_buf());
+        let n = Note {
+            id: "01J1".into(),
+            created: "t".into(),
+            updated: "t".into(),
+            body: "source".into(),
+            ..Default::default()
+        };
+        s.save("notes/01J1.md", &n).unwrap();
+        // The target already holds a same-named file: it must not be overwritten.
+        std::fs::create_dir_all(dst.path().join("notes")).unwrap();
+        std::fs::write(dst.path().join("notes/01J1.md"), "keep me").unwrap();
+        let copied = s.copy_store_to(dst.path()).unwrap();
+        assert_eq!(copied, 0);
+        assert_eq!(
+            std::fs::read_to_string(dst.path().join("notes/01J1.md")).unwrap(),
+            "keep me"
+        );
+    }
+
+    #[test]
     fn restore_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let s = NoteStore::new(dir.path().to_path_buf());

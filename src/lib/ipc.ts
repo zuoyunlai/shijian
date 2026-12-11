@@ -82,6 +82,14 @@ export interface AppSettings {
   alwaysOnTop: boolean;
 }
 
+/** Number of `notes/*.md` files found in a candidate data directory. */
+export interface ScanResult {
+  noteCount: number;
+}
+
+/** `"use"` switches to the directory as-is; `"migrate"` copies first. */
+export type DataDirMode = "use" | "migrate";
+
 export function listNotes(): Promise<NoteRecord[]> {
   return invoke<NoteRecord[]>("list_notes");
 }
@@ -150,6 +158,33 @@ export function getSettings(): Promise<AppSettings> {
 
 export function saveSettings(settings: AppSettings): Promise<void> {
   return invoke<void>("save_settings", { settings });
+}
+
+/** Native folder picker; `null` when the user cancels. */
+export function pickDirectory(): Promise<string | null> {
+  return invoke<string | null>("pick_directory");
+}
+
+/** Suggested first-run directory: `文档/StickyNotes`, or `null` if unknown. */
+export function defaultDataDir(): Promise<string | null> {
+  return invoke<string | null>("default_data_dir");
+}
+
+/** Counts `notes/*.md` under `path` without parsing them. */
+export function scanDataDir(path: string): Promise<ScanResult> {
+  return invoke<ScanResult>("scan_data_dir", { path });
+}
+
+/**
+ * Switches the live data directory. `"use"` points the app at `path`;
+ * `"migrate"` copies the current notes/attachments there first (the old
+ * directory is not deleted). Returns a fresh scan of the target.
+ */
+export function initDataDir(
+  path: string,
+  mode: DataDirMode,
+): Promise<ScanResult> {
+  return invoke<ScanResult>("init_data_dir", { path, mode });
 }
 
 /** Resize the window into the expanded panel or the collapsed edge handle. */

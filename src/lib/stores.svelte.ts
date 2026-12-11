@@ -6,10 +6,12 @@ import * as ipc from "./ipc";
 import { SvelteSet } from "svelte/reactivity";
 import type {
   AppSettings,
+  DataDirMode,
   DuplicateInfo,
   NotePatch,
   NoteRecord,
   SaveResult,
+  ScanResult,
 } from "./ipc";
 
 export type PanelView = "list" | "timeline";
@@ -243,6 +245,51 @@ export async function openSettings(): Promise<void> {
     store.settings = await ipc.getSettings();
   } catch (error) {
     store.error = describeError(error);
+  }
+}
+
+/**
+ * Load settings at startup. `store.settings === null` means "not loaded yet"
+ * (the first-run wizard is gated on a loaded settings object with no dataDir).
+ */
+export async function loadSettings(): Promise<void> {
+  store.error = null;
+  try {
+    store.settings = await ipc.getSettings();
+  } catch (error) {
+    store.error = describeError(error);
+  }
+}
+
+/** Whether the first-run wizard should replace the normal note view. */
+export function needsOnboarding(): boolean {
+  return store.settings !== null && !store.settings.dataDir?.trim();
+}
+
+/**
+ * Switch the data directory (`"use"`) or copy the notes there first
+ * (`"migrate"`). The backend persists the setting and reopens its store; here
+ * we mirror it, drop the open note (it belongs to the old root) and reload.
+ */
+export async function switchDataDir(
+  path: string,
+  mode: DataDirMode,
+): Promise<ScanResult | null> {
+  store.error = null;
+  try {
+    const result = await ipc.initDataDir(path, mode);
+    if (store.settings) {
+      store.settings = { ...store.settings, dataDir: path };
+    }
+    // Badges and the banner pointed at notes in the old root.
+    store.editingPath = null;
+    store.duplicatePaths.clear();
+    store.duplicateBanner = null;
+    await refreshNotes();
+    return result;
+  } catch (error) {
+    store.error = describeError(error);
+    return null;
   }
 }
 

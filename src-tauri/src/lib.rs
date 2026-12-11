@@ -35,6 +35,9 @@ pub struct AppState {
     pub settings: Mutex<AppSettings>,
     pub core: Mutex<Core>,
     pub root: Mutex<PathBuf>,
+    /// Handle to the watcher for the current root; replaced on a data-directory
+    /// switch so external changes under the new root are still picked up.
+    pub watcher: Mutex<Option<watcher::WatcherHandle>>,
     /// Whether the side panel is currently expanded (vs. collapsed to the handle).
     pub expanded: AtomicBool,
 }
@@ -65,6 +68,26 @@ fn index_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("suishouji")
         .join("index.sqlite")
+}
+
+/// (Re)start the filesystem watcher for `root`, stopping the previous one.
+/// The watcher rebuilds the index and tells the frontend to reload whenever the
+/// data folder changes outside this app (sync, another editor).
+pub(crate) fn watch_root(app: &AppHandle, root: PathBuf) {
+    let handle = app.clone();
+    let watcher = watcher::start_watcher(root, move || {
+        if let Some(state) = handle.try_state::<AppState>() {
+            if let Ok(mut core) = state.core.lock() {
+                core.rebuild_index();
+            }
+        }
+        let _ = handle.emit("notes-changed", ());
+    });
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Some(previous) = state.watcher.lock().unwrap().replace(watcher) {
+            previous.stop();
+        }
+    }
 }
 
 /// Show, unminimize and focus the main panel window.
@@ -235,22 +258,15 @@ pub fn run() {
                 settings: Mutex::new(settings),
                 core: Mutex::new(core),
                 root: Mutex::new(root),
+                watcher: Mutex::new(None),
                 expanded: AtomicBool::new(false),
             });
 
             // External edits (another device syncing the folder, an outside
             // editor) invalidate the in-memory index. Rebuild it from disk and
             // tell the frontend to reload. The watcher thread outlives setup.
-            let watch_root = app.state::<AppState>().root.lock().unwrap().clone();
-            let watch_handle = handle.clone();
-            watcher::start_watcher(watch_root, move || {
-                if let Some(state) = watch_handle.try_state::<AppState>() {
-                    if let Ok(mut core) = state.core.lock() {
-                        core.rebuild_index();
-                    }
-                }
-                let _ = watch_handle.emit("notes-changed", ());
-            });
+            let watch_path = app.state::<AppState>().root.lock().unwrap().clone();
+            watch_root(&handle, watch_path);
 
             // The window starts hidden; park it on its edge as a collapsed
             // handle before showing it.
@@ -296,6 +312,10 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::clipboard_source,
+            commands::pick_directory,
+            commands::default_data_dir,
+            commands::scan_data_dir,
+            commands::init_data_dir,
             window::set_panel_expanded,
         ])
         .run(tauri::generate_context!())

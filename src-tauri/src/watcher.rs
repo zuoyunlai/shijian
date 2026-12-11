@@ -2,6 +2,8 @@
 // "something changed" signal. The full index rebuild happens in the caller.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -10,15 +12,31 @@ use notify::{Event, EventKind, RecursiveMode, Watcher};
 /// How long the watcher waits for quiet before reporting a change batch.
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
+/// How often the background thread wakes up to notice a stop request.
+const POLL: Duration = Duration::from_millis(250);
+
+/// Handle to a running watcher. Dropping it does not stop the thread; call
+/// [`WatcherHandle::stop`] when the watched root is about to be replaced.
+pub struct WatcherHandle {
+    stop: Arc<AtomicBool>,
+}
+
+impl WatcherHandle {
+    /// Asks the background thread to exit. It wakes up within [`POLL`].
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Watches `<root>/notes` and `<root>/attachments` recursively and calls
 /// `on_change` once after a burst of relevant events goes quiet for
-/// [`DEBOUNCE`]. The watcher keeps itself alive on a background thread for the
-/// rest of the process; the caller does not need to hold a handle.
+/// [`DEBOUNCE`]. The watcher keeps itself alive on a background thread until
+/// [`WatcherHandle::stop`] is called.
 ///
 /// Events for paths whose file name ends in `.tmp` are ignored: note writes are
 /// atomic (temp file + rename), so the rename already reports the real file and
 /// reaction to the half-written temporary would be wasteful.
-pub fn start_watcher(root: PathBuf, on_change: impl Fn() + Send + 'static) {
+pub fn start_watcher(root: PathBuf, on_change: impl Fn() + Send + 'static) -> WatcherHandle {
     let dirs = [root.join("notes"), root.join("attachments")];
     for dir in &dirs {
         if let Err(err) = std::fs::create_dir_all(dir) {
@@ -33,7 +51,9 @@ pub fn start_watcher(root: PathBuf, on_change: impl Fn() + Send + 'static) {
         Ok(watcher) => watcher,
         Err(err) => {
             eprintln!("创建文件监听失败：{err}");
-            return;
+            return WatcherHandle {
+                stop: Arc::new(AtomicBool::new(true)),
+            };
         }
     };
     for dir in &dirs {
@@ -42,14 +62,20 @@ pub fn start_watcher(root: PathBuf, on_change: impl Fn() + Send + 'static) {
         }
     }
 
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = stop.clone();
     std::thread::spawn(move || {
         // Keeping the watcher in scope keeps the background watch alive; when
         // this thread ends, dropping it stops the events.
         let _watcher = watcher;
 
         loop {
-            // Block until a change we care about arrives.
-            match event_rx.recv() {
+            if stop_thread.load(Ordering::Relaxed) {
+                return;
+            }
+            // Block until a change we care about arrives (or a stop request
+            // turns the next timeout into an exit).
+            match event_rx.recv_timeout(POLL) {
                 Ok(Ok(event)) => {
                     if !is_relevant(&event) {
                         continue;
@@ -59,31 +85,37 @@ pub fn start_watcher(root: PathBuf, on_change: impl Fn() + Send + 'static) {
                     eprintln!("文件监听错误：{err}");
                     continue;
                 }
-                Err(_) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
 
             // Coalesce the burst: wait until no relevant event has arrived for
             // `DEBOUNCE` before reporting the batch once.
             let mut deadline = Instant::now() + DEBOUNCE;
             loop {
+                if stop_thread.load(Ordering::Relaxed) {
+                    return;
+                }
                 let now = Instant::now();
                 if now >= deadline {
                     break;
                 }
-                match event_rx.recv_timeout(deadline - now) {
+                match event_rx.recv_timeout((deadline - now).min(POLL)) {
                     Ok(Ok(event)) => {
                         if is_relevant(&event) {
                             deadline = Instant::now() + DEBOUNCE;
                         }
                     }
                     Ok(Err(err)) => eprintln!("文件监听错误：{err}"),
-                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
             }
             on_change();
         }
     });
+
+    WatcherHandle { stop }
 }
 
 /// Whether an event should extend the debounce window and trigger a refresh.

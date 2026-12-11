@@ -1,10 +1,13 @@
 // Thin Tauri command wrappers: lock the app state, delegate to `Core`, and
 // surface errors to the frontend as strings.
 
-use tauri::State;
+use std::path::PathBuf;
+
+use tauri::{Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::AppState;
-use crate::core::{NotePatch, NoteRecord, SaveResult, TrashEntryDto};
+use crate::core::{NotePatch, NoteRecord, SaveResult, ScanResult, TrashEntryDto};
 use crate::index::DuplicateGroup;
 use crate::settings::{self, AppSettings};
 
@@ -187,4 +190,127 @@ pub fn save_settings(
     }
     *state.settings.lock().unwrap() = settings;
     Ok(())
+}
+
+/// Opens the native folder picker. `None` when the user cancels.
+///
+/// Async so Tauri runs it off the main thread: the dialog plugin's blocking
+/// picker must not be called on the main thread.
+#[tauri::command]
+pub async fn pick_directory(app: tauri::AppHandle) -> Option<String> {
+    app.dialog()
+        .file()
+        .set_title("选择数据目录")
+        .blocking_pick_folder()
+        .and_then(|path| path.into_path().ok())
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// The suggested first-run data directory: `文档/StickyNotes`.
+#[tauri::command]
+pub fn default_data_dir() -> Option<String> {
+    dirs::document_dir().map(|dir| dir.join("StickyNotes").to_string_lossy().into_owned())
+}
+
+/// Counts `notes/*.md` under `path` without parsing them.
+#[tauri::command]
+pub fn scan_data_dir(path: String) -> ScanResult {
+    crate::core::scan(std::path::Path::new(&path))
+}
+
+/// Switches the live data directory.
+///
+/// `mode` is `"use"` (point the app at `path` as-is) or `"migrate"` (copy the
+/// current notes and attachments into `path` first; the old directory is kept).
+/// The settings file, the open `Core`, the root watched for external changes
+/// and the asset-protocol scope all follow the new directory.
+///
+/// Async so a large migration copy runs off the main thread.
+#[tauri::command]
+pub async fn init_data_dir(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    mode: String,
+) -> Result<ScanResult, String> {
+    let raw = path.trim();
+    if raw.is_empty() {
+        return Err("数据目录不能为空".into());
+    }
+    let target = PathBuf::from(raw);
+    std::fs::create_dir_all(&target).map_err(|err| format!("创建数据目录失败：{err}"))?;
+
+    match mode.as_str() {
+        "use" => {}
+        "migrate" => {
+            state
+                .core
+                .lock()
+                .unwrap()
+                .store
+                .copy_store_to(&target)
+                .map_err(|err| format!("迁移便签失败：{err}"))?;
+        }
+        other => return Err(format!("未知的数据目录模式：{other}")),
+    }
+
+    // Persist first, then switch. If the switch fails, restore the old
+    // settings so the next launch does not point at a directory the core never
+    // managed to open.
+    let old = state.settings.lock().unwrap().clone();
+    let mut next = old.clone();
+    next.data_dir = Some(target.to_string_lossy().into_owned());
+    settings::save(&settings::settings_path(), &next).map_err(|err| err.to_string())?;
+
+    if let Err(err) = state
+        .core
+        .lock()
+        .unwrap()
+        .switch_root(&target, &crate::index_path())
+    {
+        let _ = settings::save(&settings::settings_path(), &old);
+        return Err(to_message(err));
+    }
+
+    *state.settings.lock().unwrap() = next;
+    *state.root.lock().unwrap() = target.clone();
+
+    // `attachments/...` under the new root must be readable by the asset
+    // protocol, like the original root was in setup.
+    if let Err(err) = app.asset_protocol_scope().allow_directory(&target, true) {
+        eprintln!("允许附件目录访问失败：{err}");
+    }
+
+    crate::watch_root(&app, target.clone());
+    let _ = app.emit("notes-changed", ());
+
+    Ok(crate::core::scan(&target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_data_dir_counts_markdown_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("notes")).unwrap();
+        std::fs::write(dir.path().join("notes/a.md"), "x").unwrap();
+        std::fs::write(dir.path().join("notes/b.md"), "x").unwrap();
+        std::fs::write(dir.path().join("notes/c.txt"), "x").unwrap();
+        std::fs::write(dir.path().join("notes/broken.md"), b"\xff").unwrap();
+        let result = scan_data_dir(dir.path().to_string_lossy().into_owned());
+        // Counts files, not parseable notes: the broken file still counts.
+        assert_eq!(result.note_count, 3);
+    }
+
+    #[test]
+    fn scan_data_dir_missing_directory_is_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("not-there");
+        assert_eq!(
+            scan_data_dir(missing.to_string_lossy().into_owned()).note_count,
+            0
+        );
+    }
 }

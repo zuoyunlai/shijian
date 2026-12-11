@@ -6,6 +6,7 @@
   import DuplicateBanner from "$lib/components/DuplicateBanner.svelte";
   import NoteList from "$lib/components/NoteList.svelte";
   import NoteEditor from "$lib/components/NoteEditor.svelte";
+  import OnboardingView from "$lib/components/OnboardingView.svelte";
   import SettingsView from "$lib/components/SettingsView.svelte";
   import {
     collapsePanel,
@@ -13,12 +14,27 @@
     editingNote,
     expandPanel,
     loadNotes,
+    loadSettings,
+    needsOnboarding,
     openSettings,
     refreshNotes,
     store,
   } from "$lib/stores.svelte";
 
   const editing = $derived(editingNote());
+  /** First run (or settings reset): show the data-directory wizard. */
+  const onboarding = $derived(needsOnboarding());
+
+  // Settings arrive asynchronously; the wizard must be decided only after they
+  // load, so a `null` settings object means "still loading", not "no dataDir".
+  async function initialize(): Promise<void> {
+    await loadSettings();
+    if (needsOnboarding()) {
+      // The window starts as the collapsed edge handle; surface the wizard.
+      await expandPanel();
+    }
+    await loadNotes();
+  }
 
   // Backend requests can arrive while the panel is collapsed to the 12px
   // handle; expand first so the user actually sees the result.
@@ -33,7 +49,7 @@
   }
 
   onMount(() => {
-    void loadNotes();
+    void initialize();
 
     // Tray menu, single-instance and global hotkey requests from the backend.
     const listeners = Promise.all([
@@ -70,7 +86,11 @@
   <Handle />
 {:else}
   <main class="panel">
-    {#if store.screen === "settings"}
+    {#if store.settings === null}
+      <p class="loading">加载中…</p>
+    {:else if onboarding}
+      <OnboardingView />
+    {:else if store.screen === "settings"}
       <SettingsView />
     {:else}
       <Header />
@@ -124,5 +144,12 @@
     background: #fbeaea;
     color: #b23b3b;
     font-size: 12px;
+  }
+
+  .loading {
+    margin: 24px 0;
+    color: #8a819d;
+    font-size: 13px;
+    text-align: center;
   }
 </style>
