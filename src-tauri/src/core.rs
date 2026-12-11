@@ -10,13 +10,15 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::classify::classify;
 use crate::dedup::{content_hash, normalize_body};
 use crate::index::{DuplicateGroup, Index};
 use crate::note::{Note, NoteCrypto};
-use crate::store::{NoteStore, TrashEntry};
+use crate::store::{LoadedNote, NoteStore, TrashEntry};
 use crate::vault::Vault;
+use crate::vault::crypto::VaultError;
 
 const LIST_LIMIT: usize = 10_000;
 
@@ -115,6 +117,10 @@ pub struct Core {
     /// Insurance-box runtime state for the current data root. Always starts
     /// locked; the VMK is never persisted.
     pub vault: Vault,
+    /// Plaintext of every encrypted note while the vault is unlocked, used by
+    /// search and duplicate detection (the SQLite index never holds it).
+    /// Cleared on lock.
+    decrypted: HashMap<String, Zeroizing<String>>,
     pub acked: HashSet<String>,
     /// Absolute paths this process wrote recently, used to ignore the watcher
     /// events our own saves generate.
@@ -139,6 +145,7 @@ impl Core {
             store,
             index,
             vault: Vault::new(root.to_path_buf()),
+            decrypted: HashMap::new(),
             acked: HashSet::new(),
             self_writes: HashMap::new(),
         };
@@ -169,6 +176,7 @@ impl Core {
         // R9: a Vault is bound to one data root. Switching directories replaces
         // it with a locked instance for the new root, dropping the old VMK.
         self.vault = Vault::new(root.to_path_buf());
+        self.decrypted.clear();
         self.acked.clear();
         // Paths under the previous root must not suppress events under the new one.
         self.self_writes.clear();
@@ -177,13 +185,18 @@ impl Core {
     }
 
     pub fn list(&self) -> Vec<NoteRecord> {
-        // The index orders notes and survives deletions, but it does not carry
-        // `encrypted`/`crypto` (Task 7 adds the column). Load each note from
-        // disk so the vault lock rules apply to the list payload.
         self.index
             .list(LIST_LIMIT)
             .into_iter()
-            .filter_map(|indexed| self.record_from_disk(&indexed.rel_path).ok())
+            .filter_map(|indexed| {
+                if indexed.note.encrypted {
+                    // The index never stores `crypto.nonce`; encrypted rows are
+                    // completed from their file.
+                    self.record_from_disk(&indexed.rel_path).ok()
+                } else {
+                    self.record(indexed.rel_path, indexed.note).ok()
+                }
+            })
             .collect()
     }
 
@@ -393,18 +406,13 @@ impl Core {
         let written = self.store.abs_path(rel);
         self.record_write(written);
         self.upsert(rel, &note);
+        self.cache_decrypted(rel, &note);
 
         let duplicate = if body_empty || self.acked.contains(rel) {
             None
         } else {
             let hash = content_hash(plaintext.as_deref().unwrap_or(&note.body));
-            self.index
-                .find_by_hash(&hash, rel)
-                .map(|other| DuplicateInfo {
-                    rel_path: other.rel_path,
-                    updated: other.note.updated,
-                    source_title: other.note.source_title,
-                })
+            self.find_duplicate(rel, &hash)
         };
 
         Ok(SaveResult {
@@ -433,6 +441,7 @@ impl Core {
         self.record_write(written);
         self.index.remove(rel);
         self.acked.remove(rel);
+        self.decrypted.remove(rel);
         Ok(())
     }
 
@@ -466,6 +475,7 @@ impl Core {
         self.record_write(written);
         self.index.remove(rel);
         self.acked.remove(rel);
+        self.decrypted.remove(rel);
         Ok(true)
     }
 
@@ -493,6 +503,7 @@ impl Core {
         let written = self.store.abs_path(&rel_path);
         self.record_write(written);
         self.upsert(&rel_path, &note);
+        self.cache_decrypted(&rel_path, &note);
         self.record(rel_path, note)
     }
 
@@ -505,13 +516,58 @@ impl Core {
 
     pub fn search(&self, q: &str) -> Vec<NoteRecord> {
         // Matching comes from the index (encrypted bodies are masked there, so
-        // locked notes never match); the payload follows the same lock rules
-        // as `list`.
-        self.index
+        // locked notes never match) plus, while unlocked, an in-memory scan of
+        // the decrypted bodies. The payload follows the same lock rules as
+        // `list`.
+        let mut records: Vec<NoteRecord> = self
+            .index
             .search(q, LIST_LIMIT)
             .into_iter()
-            .filter_map(|indexed| self.record_from_disk(&indexed.rel_path).ok())
-            .collect()
+            .filter_map(|indexed| {
+                if indexed.note.encrypted {
+                    self.record_from_disk(&indexed.rel_path).ok()
+                } else {
+                    self.record(indexed.rel_path, indexed.note).ok()
+                }
+            })
+            .collect();
+
+        let needle = q.to_lowercase();
+        if !needle.is_empty() && !self.decrypted.is_empty() {
+            for (rel, body) in &self.decrypted {
+                if records.iter().any(|record| &record.rel_path == rel) {
+                    continue;
+                }
+                if body.to_lowercase().contains(&needle)
+                    && let Ok(record) = self.record_from_disk(rel)
+                {
+                    records.push(record);
+                }
+            }
+        }
+
+        records.sort_by(|a, b| {
+            b.note
+                .updated
+                .cmp(&a.note.updated)
+                .then_with(|| a.rel_path.cmp(&b.rel_path))
+        });
+        records.truncate(LIST_LIMIT);
+        records
+    }
+
+    /// Unlocks the vault and fills the in-memory plaintext cache that search
+    /// and duplicate detection use.
+    pub fn unlock(&mut self, password: &str) -> Result<(), VaultError> {
+        self.vault.unlock(password)?;
+        self.populate_decrypted();
+        Ok(())
+    }
+
+    /// Locks the vault and drops every decrypted body from memory.
+    pub fn lock(&mut self) {
+        self.vault.lock();
+        self.decrypted.clear();
     }
 
     /// Encrypts one note's body with the vault key. The file keeps its `.md`
@@ -543,6 +599,7 @@ impl Core {
         let written = self.store.abs_path(rel);
         self.record_write(written);
         self.upsert(rel, &note);
+        self.cache_decrypted(rel, &note);
         self.record(rel.to_owned(), note)
     }
 
@@ -576,6 +633,7 @@ impl Core {
         let written = self.store.abs_path(rel);
         self.record_write(written);
         self.upsert(rel, &note);
+        self.cache_decrypted(rel, &note);
         self.record(rel.to_owned(), note)
     }
 
@@ -596,20 +654,13 @@ impl Core {
 
     /// Re-derives category, normalized body and content hash for every file.
     pub fn rebuild_index(&mut self) {
-        self.index.rebuild(
-            &self.store,
-            &|body: &str| classify(body).as_str(),
-            &|body: &str| normalize_body(body),
-            &|body: &str| content_hash(body),
-        );
-        // The generic rebuild sees encrypted files as opaque ciphertext; mask
-        // those rows again so no ciphertext body or hash reaches SQLite (R11).
-        let (loaded, _) = self.store.load_all();
+        self.index.clear();
+        let (loaded, _skipped) = self.store.load_all();
         for loaded_note in loaded {
-            if loaded_note.note.encrypted {
-                self.upsert(&loaded_note.rel_path, &loaded_note.note);
-            }
+            self.upsert(&loaded_note.rel_path, &loaded_note.note);
         }
+        // The unlocked search cache must match what is on disk.
+        self.populate_decrypted();
     }
 
     /// Remembers an absolute path this process just wrote or moved, dropping
@@ -657,12 +708,12 @@ impl Core {
             let mut masked = note.clone();
             masked.body.clear();
             let sentinel = format!("encrypted:{rel}");
-            self.index.upsert(rel, &masked, "secret", "", &sentinel);
+            self.index.upsert(rel, &masked, "secret", "", &sentinel, true);
         } else {
             let category = classify(&note.body).as_str();
             let norm_body = normalize_body(&note.body);
             let hash = content_hash(&note.body);
-            self.index.upsert(rel, note, category, &norm_body, &hash);
+            self.index.upsert(rel, note, category, &norm_body, &hash, false);
         }
     }
 
@@ -682,15 +733,19 @@ impl Core {
         let mut locked = false;
         let body = if encrypted {
             if self.vault.is_unlocked() {
-                let nonce = note
-                    .crypto
-                    .as_ref()
-                    .map(|crypto| crypto.nonce.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("加密便签缺少 crypto 参数"))?;
-                self.vault
-                    .decrypt_text(note.id.as_bytes(), nonce, &note.body)
-                    .map_err(|err| anyhow::anyhow!("解密便签失败：{err}"))?
-                    .to_string()
+                if let Some(cached) = self.decrypted.get(&rel_path) {
+                    cached.to_string()
+                } else {
+                    let nonce = note
+                        .crypto
+                        .as_ref()
+                        .map(|crypto| crypto.nonce.as_str())
+                        .ok_or_else(|| anyhow::anyhow!("加密便签缺少 crypto 参数"))?;
+                    self.vault
+                        .decrypt_text(note.id.as_bytes(), nonce, &note.body)
+                        .map_err(|err| anyhow::anyhow!("解密便签失败：{err}"))?
+                        .to_string()
+                }
             } else {
                 locked = true;
                 String::new()
@@ -711,6 +766,65 @@ impl Core {
             encrypted,
             locked,
         })
+    }
+
+    /// Keeps the unlocked plaintext cache in step with one note on disk.
+    fn cache_decrypted(&mut self, rel: &str, note: &Note) {
+        if !note.encrypted {
+            self.decrypted.remove(rel);
+            return;
+        }
+        let Some(nonce) = note.crypto.as_ref().map(|crypto| crypto.nonce.as_str()) else {
+            self.decrypted.remove(rel);
+            return;
+        };
+        match self.vault.decrypt_text(note.id.as_bytes(), nonce, &note.body) {
+            Ok(text) => {
+                self.decrypted.insert(rel.to_owned(), text);
+            }
+            Err(_) => {
+                self.decrypted.remove(rel);
+            }
+        }
+    }
+
+    /// Rebuilds the unlocked plaintext cache from disk; empty while locked.
+    fn populate_decrypted(&mut self) {
+        self.decrypted.clear();
+        if !self.vault.is_unlocked() {
+            return;
+        }
+        let (loaded, _skipped) = self.store.load_all();
+        for LoadedNote { rel_path, note } in loaded {
+            if note.encrypted {
+                self.cache_decrypted(&rel_path, &note);
+            }
+        }
+    }
+
+    /// First stored note with the same content hash. Plain notes come from the
+    /// SQLite index; encrypted notes (unlocked) from the in-memory plaintext.
+    fn find_duplicate(&self, rel: &str, hash: &str) -> Option<DuplicateInfo> {
+        if let Some(other) = self.index.find_by_hash(hash, rel) {
+            return Some(DuplicateInfo {
+                rel_path: other.rel_path,
+                updated: other.note.updated,
+                source_title: other.note.source_title,
+            });
+        }
+        for (other_rel, body) in &self.decrypted {
+            if other_rel == rel || content_hash(body) != hash {
+                continue;
+            }
+            if let Ok(other) = self.store.load(other_rel) {
+                return Some(DuplicateInfo {
+                    rel_path: other_rel.clone(),
+                    updated: other.updated,
+                    source_title: other.source_title,
+                });
+            }
+        }
+        None
     }
 }
 
@@ -1299,5 +1413,73 @@ mod tests {
             b"png-bytes"
         );
         assert!(c.read_attachment(&rec.rel_path, "../evil.png").is_err());
+    }
+
+    #[test]
+    fn encrypted_bodies_never_reach_sqlite_and_search_after_unlock() {
+        let d = tempfile::tempdir().unwrap();
+        let idx_path = d.path().join("index.sqlite");
+        let mut c = Core::open(d.path(), &idx_path).unwrap();
+        let rec = c.create(Some("keyboard zebra".into()), None).unwrap();
+        c.vault.configure("pw").unwrap();
+        c.encrypt_note(&rec.rel_path).unwrap();
+
+        c.lock();
+        assert_eq!(c.search("zebra").len(), 0);
+        c.unlock("pw").unwrap();
+        assert_eq!(c.search("zebra").len(), 1);
+        // Short queries also reach decrypted bodies via the memory scan.
+        assert_eq!(c.search("ze").len(), 1);
+
+        c.lock();
+        let conn = rusqlite::Connection::open(&idx_path).unwrap();
+        let body: String = conn
+            .query_row("SELECT body FROM notes WHERE path=?1", [&rec.rel_path], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(body, "");
+    }
+
+    #[test]
+    fn dedup_compares_plain_and_encrypted_notes_when_unlocked() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let secret = c.create(Some("same secret body".into()), None).unwrap();
+        c.vault.configure("pw").unwrap();
+        c.encrypt_note(&secret.rel_path).unwrap();
+
+        // A plain note with the encrypted note's plaintext is a duplicate.
+        let plain = c.create(None, None).unwrap();
+        let saved = c
+            .save(
+                &plain.rel_path,
+                NotePatch {
+                    body: "same secret body".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            saved.duplicate.as_ref().map(|dup| dup.rel_path.clone()),
+            Some(secret.rel_path.clone())
+        );
+
+        // And an encrypted note matching a plain note is flagged too.
+        let another = c.create(Some("other secret".into()), None).unwrap();
+        c.encrypt_note(&another.rel_path).unwrap();
+        let saved = c
+            .save(
+                &another.rel_path,
+                NotePatch {
+                    body: "same secret body".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            saved.duplicate.as_ref().map(|dup| dup.rel_path.clone()),
+            Some(plain.rel_path.clone())
+        );
     }
 }

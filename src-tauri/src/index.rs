@@ -4,7 +4,6 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
 use crate::note::Note;
-use crate::store::{LoadedNote, NoteStore};
 
 /// Schema is fixed by the plan; `notes_fts` uses the trigram tokenizer so that
 /// substring search works for both CJK and Latin text.
@@ -13,7 +12,8 @@ CREATE TABLE IF NOT EXISTS notes(
   path TEXT PRIMARY KEY, id TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL,
   source_url TEXT, source_title TEXT, source_app TEXT, color TEXT,
   pinned INTEGER NOT NULL DEFAULT 0, secret INTEGER NOT NULL DEFAULT 0,
-  body TEXT NOT NULL, norm_body TEXT NOT NULL, content_hash TEXT NOT NULL, category TEXT NOT NULL);
+  body TEXT NOT NULL, norm_body TEXT NOT NULL, content_hash TEXT NOT NULL, category TEXT NOT NULL,
+  encrypted INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_hash ON notes(content_hash);
 CREATE INDEX IF NOT EXISTS idx_notes_id ON notes(id);
@@ -23,7 +23,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(path UNINDEXED, body, so
 /// Columns selected for every `IndexedNote` query; `n` is the `notes` alias.
 const SELECT_COLUMNS: &str = "n.path, n.id, n.created, n.updated, n.source_url, \
      n.source_title, n.source_app, n.color, n.pinned, n.secret, n.body, n.norm_body, \
-     n.content_hash, n.category";
+     n.content_hash, n.category, n.encrypted";
 
 /// A note row as stored in the index, tagged with its derived category and
 /// content hash. Crosses the IPC boundary in Task 8, hence `Serialize`.
@@ -64,12 +64,36 @@ impl Index {
 
     fn init(conn: Connection) -> rusqlite::Result<Index> {
         conn.execute_batch(SCHEMA)?;
+        Self::migrate(&conn)?;
         Ok(Index { conn })
+    }
+
+    /// Databases created by v0.1.x lack the `encrypted` column. Add it in
+    /// place so an upgrade keeps the existing index rows.
+    fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+        let mut has_encrypted = false;
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(notes)")?;
+            let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            for column in columns {
+                if column? == "encrypted" {
+                    has_encrypted = true;
+                }
+            }
+        }
+        if !has_encrypted {
+            conn.execute(
+                "ALTER TABLE notes ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        Ok(())
     }
 
     /// Inserts or replaces one note and its FTS row in a single transaction.
     /// Failures are logged and ignored: the index is rebuildable from the note
     /// files, and no note content depends on it (the file is written first).
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert(
         &self,
         rel: &str,
@@ -77,8 +101,9 @@ impl Index {
         category: &str,
         norm_body: &str,
         content_hash: &str,
+        encrypted: bool,
     ) {
-        if let Err(e) = self.try_upsert(rel, note, category, norm_body, content_hash) {
+        if let Err(e) = self.try_upsert(rel, note, category, norm_body, content_hash, encrypted) {
             eprintln!("索引写入失败: {e}");
         }
     }
@@ -90,6 +115,7 @@ impl Index {
         category: &str,
         norm_body: &str,
         content_hash: &str,
+        encrypted: bool,
     ) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM notes_fts WHERE path = ?1", params![rel])?;
@@ -99,8 +125,8 @@ impl Index {
         )?;
         tx.execute(
             "INSERT OR REPLACE INTO notes(path, id, created, updated, source_url, source_title, \
-             source_app, color, pinned, secret, body, norm_body, content_hash, category) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+             source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 rel,
                 note.id,
@@ -115,7 +141,8 @@ impl Index {
                 note.body,
                 norm_body,
                 content_hash,
-                category
+                category,
+                encrypted
             ],
         )?;
         tx.commit()
@@ -136,25 +163,11 @@ impl Index {
         tx.commit()
     }
 
-    /// Empties the index and re-scans `store`, deriving category, normalized body
-    /// and content hash through the supplied closures. Unreadable files are skipped.
-    pub fn rebuild(
-        &self,
-        store: &NoteStore,
-        classify: &dyn Fn(&str) -> &'static str,
-        normalize: &dyn Fn(&str) -> String,
-        hash: &dyn Fn(&str) -> String,
-    ) {
+    /// Empties the index. `Core` repopulates it from disk with the vault lock
+    /// rules applied (encrypted bodies masked).
+    pub fn clear(&self) {
         if let Err(e) = self.try_clear() {
             eprintln!("索引写入失败: {e}");
-            return;
-        }
-        let (loaded, _skipped) = store.load_all();
-        for LoadedNote { rel_path, note } in loaded {
-            let category = classify(&note.body);
-            let norm_body = normalize(&note.body);
-            let content_hash = hash(&note.body);
-            self.upsert(&rel_path, &note, category, &norm_body, &content_hash);
         }
     }
 
@@ -265,21 +278,23 @@ impl Index {
 }
 
 fn row_to_indexed(row: &Row<'_>) -> rusqlite::Result<IndexedNote> {
+    let mut note: Note = Note {
+        id: row.get(1)?,
+        created: row.get(2)?,
+        updated: row.get(3)?,
+        source_url: row.get(4)?,
+        source_title: row.get(5)?,
+        source_app: row.get(6)?,
+        color: row.get(7)?,
+        pinned: row.get(8)?,
+        secret: row.get(9)?,
+        body: row.get(10)?,
+        ..Default::default()
+    };
+    note.encrypted = row.get(14)?;
     Ok(IndexedNote {
         rel_path: row.get(0)?,
-        note: Note {
-            id: row.get(1)?,
-            created: row.get(2)?,
-            updated: row.get(3)?,
-            source_url: row.get(4)?,
-            source_title: row.get(5)?,
-            source_app: row.get(6)?,
-            color: row.get(7)?,
-            pinned: row.get(8)?,
-            secret: row.get(9)?,
-            body: row.get(10)?,
-            ..Default::default()
-        },
+        note,
         content_hash: row.get(12)?,
         category: row.get(13)?,
     })
@@ -327,6 +342,7 @@ mod tests {
             "secret",
             "GitHub 密钥 abc",
             "h1",
+            false,
         );
         assert_eq!(idx.search("密钥", 20).len(), 1); // 2 字符 → LIKE
     }
@@ -345,6 +361,7 @@ mod tests {
             "note",
             "Sticky 便签内容 stickynotes",
             "h2",
+            false,
         );
         assert_eq!(idx.search("便签内", 20).len(), 1); // 3 字符 → FTS
         assert_eq!(idx.search("STICKY", 20).len(), 1); // 大小写不敏感
@@ -359,6 +376,7 @@ mod tests {
             "note",
             "100% done_ok",
             "h3",
+            false,
         );
         assert_eq!(idx.search("%", 20).len(), 1);
         assert_eq!(idx.search("_", 20).len(), 1);
@@ -374,6 +392,7 @@ mod tests {
             "note",
             "same",
             "hh",
+            false,
         );
         idx.upsert(
             "notes/x (1).md",
@@ -381,6 +400,7 @@ mod tests {
             "note",
             "same",
             "hh",
+            false,
         );
         idx.upsert(
             "notes/y.md",
@@ -388,11 +408,67 @@ mod tests {
             "note",
             "other",
             "h9",
+            false,
         );
         let conflict = idx.find_conflicts_by_id();
         assert_eq!(conflict.len(), 1);
         assert_eq!(conflict[0].notes.len(), 2);
         let content = idx.find_content_duplicates();
         assert_eq!(content.len(), 1);
+    }
+
+    #[test]
+    fn encrypted_flag_roundtrips_through_the_index() {
+        let idx = Index::open_in_memory().unwrap();
+        idx.upsert(
+            "notes/e.md",
+            &mk("notes/e.md", "01JE", "t", ""),
+            "secret",
+            "",
+            "encrypted:notes/e.md",
+            true,
+        );
+        let listed = idx.list(10);
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].note.encrypted);
+    }
+
+    #[test]
+    fn old_schema_gains_the_encrypted_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE notes(
+                   path TEXT PRIMARY KEY, id TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL,
+                   source_url TEXT, source_title TEXT, source_app TEXT, color TEXT,
+                   pinned INTEGER NOT NULL DEFAULT 0, secret INTEGER NOT NULL DEFAULT 0,
+                   body TEXT NOT NULL, norm_body TEXT NOT NULL, content_hash TEXT NOT NULL, category TEXT NOT NULL);
+                 CREATE VIRTUAL TABLE notes_fts USING fts5(path UNINDEXED, body, source_title, tokenize='trigram');",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO notes(path, id, created, updated, body, norm_body, content_hash, category) \
+                 VALUES ('notes/old.md', '01JOLD', 't', 't', 'old body', 'old body', 'h', 'note')",
+                [],
+            )
+            .unwrap();
+        }
+
+        // Opening the legacy database migrates it in place.
+        let idx = Index::open(&path).unwrap();
+        let listed = idx.list(10);
+        assert_eq!(listed.len(), 1);
+        assert!(!listed[0].note.encrypted);
+        idx.upsert(
+            "notes/new.md",
+            &mk("notes/new.md", "01JNEW", "t2", "fresh content"),
+            "note",
+            "fresh content",
+            "h2",
+            false,
+        );
+        assert_eq!(idx.search("fresh content", 10).len(), 1);
     }
 }

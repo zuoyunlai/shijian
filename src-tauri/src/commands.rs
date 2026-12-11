@@ -183,14 +183,13 @@ pub fn vault_unlock(state: State<'_, AppState>, password: String) -> Result<(), 
         .core
         .lock()
         .unwrap()
-        .vault
         .unlock(&password)
         .map_err(vault_message)
 }
 
 #[tauri::command]
 pub fn vault_lock(state: State<'_, AppState>) {
-    state.core.lock().unwrap().vault.lock();
+    state.core.lock().unwrap().lock();
 }
 
 /// 修改主密码：只重新包裹 VMK，不重加密任何便签。
