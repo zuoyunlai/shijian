@@ -6,6 +6,19 @@
 数据以 Markdown 文件保存在本地（可放入 OneDrive / 坚果云等网盘目录实现多设备同步）。
 支持搜索、时间线浏览与重复内容清理。
 
+## 下载
+
+在 [Releases](https://github.com/zuoyunlai/shijian/releases/latest) 页面下载对应平台的安装包：
+
+| 平台 | 安装包 |
+|------|--------|
+| Windows 10/11（x64） | `shijian_0.1.1_x64-setup.exe` |
+| macOS（Intel 与 Apple Silicon 通用） | `shijian_0.1.1_universal.dmg` |
+| Linux（amd64） | `shijian_0.1.1_amd64.deb` / `shijian_0.1.1_amd64.AppImage` |
+
+- macOS 安装包未签名，首次打开需右键 → 打开
+- Linux 建议 X11 会话（Wayland 下贴边与全局热键受限）
+
 ## 平台支持
 
 | 平台 | 状态 | 安装包 |
