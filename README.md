@@ -13,3 +13,8 @@ npm install          # 安装前端依赖
 npm run tauri dev    # 开发模式启动
 npm run tauri build  # 构建 NSIS 安装包（输出到 src-tauri/target/release/bundle/nsis/）
 ```
+
+## 许可证
+
+MIT
+
