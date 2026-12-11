@@ -40,7 +40,9 @@
                 {/if}
               </span>
               <span class="text"
-                >{previewText(record.body, 70) || t("timeline.emptyNote")}</span
+                >{record.locked
+                  ? t("vault.masked")
+                  : previewText(record.body, 70) || t("timeline.emptyNote")}</span
               >
             </button>
           </li>

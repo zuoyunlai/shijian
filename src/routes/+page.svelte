@@ -8,6 +8,7 @@
   import NoteEditor from "$lib/components/NoteEditor.svelte";
   import OnboardingView from "$lib/components/OnboardingView.svelte";
   import SettingsView from "$lib/components/SettingsView.svelte";
+  import UnlockDialog from "$lib/components/UnlockDialog.svelte";
   import {
     collapsePanel,
     createNote,
@@ -16,8 +17,10 @@
     loadNotes,
     loadSettings,
     needsOnboarding,
+    onVaultAutoLocked,
     openSettings,
     refreshNotes,
+    refreshVaultStatus,
     store,
   } from "$lib/stores.svelte";
   import { applyAppearance } from "$lib/theme";
@@ -34,6 +37,7 @@
     if (store.settings?.locale) {
       setLocale(store.settings.locale);
     }
+    await refreshVaultStatus();
     if (needsOnboarding()) {
       // The window starts as the collapsed edge handle; surface the wizard.
       await expandPanel();
@@ -83,6 +87,10 @@
       listen("notes-changed", () => {
         void refreshNotes();
       }),
+      // Auto-lock fired: drop decrypted state, close the editor and refresh.
+      listen("vault-locked", () => {
+        void onVaultAutoLocked();
+      }),
     ]);
 
     return () => {
@@ -106,7 +114,7 @@
     {:else}
       <Header />
       <DuplicateBanner />
-      {#if editing}
+      {#if editing && !editing.locked}
         {#key editing.relPath}
           <NoteEditor record={editing} />
         {/key}
@@ -114,6 +122,8 @@
         <NoteList />
       {/if}
     {/if}
+
+    <UnlockDialog />
 
     {#if store.error}
       <p class="error" role="alert">{store.error}</p>

@@ -124,16 +124,57 @@ markdownRenderer.use({
  * cannot inject markup into the webview.
  */
 export function renderMarkdown(markdown: string, root: string): string {
+  return renderMarkdownWith(markdown, (href) =>
+    convertFileSrc(joinPath(root, href)),
+  );
+}
+
+/**
+ * Renders the note body with a caller-supplied resolver for attachment image
+ * paths (used to swap in decrypted `data:` URLs for encrypted notes).
+ */
+export function renderMarkdownWith(
+  markdown: string,
+  resolve: (href: string) => string,
+): string {
   return markdownRenderer.parse(markdown, {
     async: false,
     gfm: true,
     walkTokens(token) {
       if (token.type === "image" && isAttachmentPath(token.href)) {
-        token.href = convertFileSrc(joinPath(root, token.href));
+        token.href = resolve(token.href);
       }
       if (token.type === "link" && /^\s*javascript:/i.test(token.href)) {
         token.href = "#";
       }
     },
   });
+}
+
+/** Attachment image paths referenced by `markdown`, in document order. */
+export function attachmentImageRefs(markdown: string): string[] {
+  const refs = new Set<string>();
+  const pattern = /!\[[^\]]*\]\((attachments[\\/][^)\s]+)\)/g;
+  for (const match of markdown.matchAll(pattern)) {
+    refs.add(match[1]);
+  }
+  return [...refs];
+}
+
+/** MIME type for a stored image attachment, by extension. */
+export function imageMime(name: string): string {
+  const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+  switch (ext) {
+    case "png":
+      return "image/png";
+    case "jpg":
+    case "jpeg":
+      return "image/jpeg";
+    case "gif":
+      return "image/gif";
+    case "webp":
+      return "image/webp";
+    default:
+      return "application/octet-stream";
+  }
 }

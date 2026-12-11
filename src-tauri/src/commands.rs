@@ -124,6 +124,22 @@ pub fn save_pasted_image(
         .map_err(to_message)
 }
 
+/// 附件的 base64 `data:` URL。加密便签的附件在内存中解密，不落盘。
+#[tauri::command]
+pub fn attachment_data_url(
+    state: State<'_, AppState>,
+    rel_path: String,
+    name: String,
+    mime: String,
+) -> Result<String, String> {
+    state
+        .core
+        .lock()
+        .unwrap()
+        .attachment_data_url(&rel_path, &name, &mime)
+        .map_err(to_message)
+}
+
 #[tauri::command]
 pub fn ack_duplicate(state: State<'_, AppState>, rel_path: String) {
     state.core.lock().unwrap().ack(&rel_path);

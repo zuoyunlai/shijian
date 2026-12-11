@@ -1,5 +1,12 @@
 <script lang="ts">
-  import { collapsePanel, createNote, openSettings } from "$lib/stores.svelte";
+  import {
+    collapsePanel,
+    createNote,
+    lockVault,
+    openSettings,
+    requestUnlock,
+    store,
+  } from "$lib/stores.svelte";
   import SearchBar from "./SearchBar.svelte";
   import { t } from "$lib/i18n.svelte";
 </script>
@@ -35,6 +42,41 @@
       <path d="M9 6l6 6-6 6" />
     </svg>
   </button>
+  {#if store.vaultStatus?.configured}
+    <button
+      type="button"
+      class="lock"
+      class:open={store.vaultStatus.unlocked}
+      title={store.vaultStatus.unlocked
+        ? t("vault.lockAction")
+        : t("vault.unlockAction")}
+      aria-label={store.vaultStatus.unlocked
+        ? t("vault.lockAction")
+        : t("vault.unlockAction")}
+      onclick={() =>
+        store.vaultStatus?.unlocked ? void lockVault() : requestUnlock()}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        width="18"
+        height="18"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        {#if store.vaultStatus.unlocked}
+          <rect x="5" y="11" width="14" height="10" rx="2" />
+          <path d="M8 11V7a4 4 0 0 1 7.6-2" />
+        {:else}
+          <rect x="5" y="11" width="14" height="10" rx="2" />
+          <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+        {/if}
+      </svg>
+    </button>
+  {/if}
   <button
     type="button"
     class="gear"
@@ -96,6 +138,7 @@
   }
 
   .collapse,
+  .lock,
   .gear {
     display: inline-flex;
     flex: none;
@@ -108,8 +151,13 @@
   }
 
   .collapse:hover,
+  .lock:hover,
   .gear:hover {
     background: var(--accent);
     color: var(--accent-foreground);
+  }
+
+  .lock.open {
+    color: var(--primary);
   }
 </style>

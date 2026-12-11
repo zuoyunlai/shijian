@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-  import type { Note, NoteRecord } from "$lib/ipc";
+  import { copySensitive, type Note, type NoteRecord } from "$lib/ipc";
+  import { requestUnlock } from "$lib/stores.svelte";
   import { colorFor } from "$lib/colors";
   import { formatCardTime, previewText } from "$lib/format";
   import CardMenu from "./CardMenu.svelte";
@@ -37,7 +38,25 @@
     source ? (Array.from(source)[0] ?? "").toUpperCase() : "",
   );
   const time = $derived(formatCardTime(record.note.updated, new Date()));
-  const preview = $derived(previewText(record.body, 90) || t("noteCard.emptyNote"));
+  const locked = $derived(record.locked);
+  /** Secret content schedules a clipboard auto-clear after copying. */
+  const sensitive = $derived(
+    record.note.secret || record.encrypted || record.category === "secret",
+  );
+  const preview = $derived(
+    locked
+      ? t("vault.masked")
+      : previewText(record.body, 90) || t("noteCard.emptyNote"),
+  );
+
+  /** A locked note asks for the master password before opening. */
+  function open(): void {
+    if (locked) {
+      requestUnlock(() => onopen());
+    } else {
+      onopen();
+    }
+  }
 
   // Copy the plain body (never the rendered preview) and confirm with a toast.
   let toast = $state("");
@@ -53,8 +72,13 @@
   }
 
   async function copyBody(): Promise<void> {
+    if (locked) return;
     try {
-      await writeText(record.body);
+      if (sensitive) {
+        await copySensitive(record.body);
+      } else {
+        await writeText(record.body);
+      }
       showToast(t("noteCard.copied"));
     } catch {
       showToast(t("noteCard.copyFailed"));
@@ -66,12 +90,38 @@
   });
 </script>
 
-<div class={`card note-color-${color.key}`}>
-  <button type="button" class="open" onclick={() => onopen()}>
+<div class={`card note-color-${color.key}`} class:locked>
+  <button type="button" class="open" onclick={() => open()}>
     <span class="meta">
       {#if source}
         <span class="badge" aria-hidden="true">{initial}</span>
         <span class="source" title={source}>{source}</span>
+      {/if}
+      {#if record.encrypted}
+        <span
+          class="lock"
+          title={locked ? t("vault.lockedHint") : t("vault.statusUnlocked")}
+          aria-label={locked ? t("vault.lockedHint") : t("vault.statusUnlocked")}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="13"
+            height="13"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="5" y="11" width="14" height="10" rx="2" />
+            {#if locked}
+              <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+            {:else}
+              <path d="M8 11V7a4 4 0 0 1 7.6-2" />
+            {/if}
+          </svg>
+        </span>
       {/if}
       <time class="time" datetime={record.note.updated}>{time}</time>
       {#if duplicate}
@@ -82,15 +132,17 @@
   </button>
 
   <div class="actions">
-    <button
-      type="button"
-      class="action"
-      title={t("noteCard.copyBody")}
-      aria-label={t("noteCard.copyBody")}
-      onclick={() => void copyBody()}
-    >
-      {t("noteCard.copy")}
-    </button>
+    {#if !locked}
+      <button
+        type="button"
+        class="action"
+        title={t("noteCard.copyBody")}
+        aria-label={t("noteCard.copyBody")}
+        onclick={() => void copyBody()}
+      >
+        {t("noteCard.copy")}
+      </button>
+    {/if}
     <CardMenu {record} />
   </div>
 
@@ -184,6 +236,12 @@
     color: color-mix(in oklab, currentColor 55%, transparent);
     font-size: 12px;
     font-variant-numeric: tabular-nums;
+  }
+
+  .lock {
+    display: inline-flex;
+    flex: none;
+    color: color-mix(in oklab, currentColor 60%, transparent);
   }
 
   .dup {

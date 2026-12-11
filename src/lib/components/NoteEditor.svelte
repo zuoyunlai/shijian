@@ -7,12 +7,15 @@
     registerEditorFlush,
     saveNote,
   } from "$lib/stores.svelte";
-  import { clipboardSource } from "$lib/ipc";
+  import { clipboardSource, attachmentDataUrl } from "$lib/ipc";
   import type { NotePatch, NoteRecord } from "$lib/ipc";
   import {
     attachPasteHandler,
+    attachmentImageRefs,
     attachmentsRoot,
+    imageMime,
     renderMarkdown,
+    renderMarkdownWith,
   } from "$lib/editor";
   import { formatCardTime } from "$lib/format";
   import { t } from "$lib/i18n.svelte";
@@ -60,6 +63,27 @@
     if (previewing) {
       previewing = false;
       textarea?.focus();
+      return;
+    }
+    if (record.encrypted) {
+      // Encrypted attachments exist on disk only as ciphertext: fetch each
+      // referenced image as an in-memory data URL.
+      const urls = new Map<string, string>();
+      await Promise.all(
+        attachmentImageRefs(body).map(async (href) => {
+          const name = href.replaceAll("\\", "/").split("/").pop() ?? "";
+          try {
+            urls.set(
+              href,
+              await attachmentDataUrl(record.relPath, name, imageMime(name)),
+            );
+          } catch {
+            // Missing attachment: leave the image unresolved.
+          }
+        }),
+      );
+      previewHtml = renderMarkdownWith(body, (href) => urls.get(href) ?? "");
+      previewing = true;
       return;
     }
     if (previewRoot === null) {

@@ -167,6 +167,18 @@ export function savePastedImage(
   return invoke<string>("save_pasted_image", { relPath, data, ext });
 }
 
+/**
+ * Inline `data:` URL for one attachment. Encrypted notes are decrypted in
+ * memory by the backend, so previews never write plaintext to disk.
+ */
+export function attachmentDataUrl(
+  relPath: string,
+  name: string,
+  mime: string,
+): Promise<string> {
+  return invoke<string>("attachment_data_url", { relPath, name, mime });
+}
+
 export function ackDuplicate(relPath: string): Promise<void> {
   return invoke<void>("ack_duplicate", { relPath });
 }

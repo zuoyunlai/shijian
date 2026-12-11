@@ -1,11 +1,21 @@
 <script lang="ts">
   import type { NoteRecord } from "$lib/ipc";
   import { colorFor } from "$lib/colors";
-  import { deleteNote, duplicateNote, saveNote } from "$lib/stores.svelte";
+  import {
+    decryptNoteRecord,
+    deleteNote,
+    duplicateNote,
+    encryptNoteRecord,
+    saveNote,
+    store,
+  } from "$lib/stores.svelte";
   import ColorPalette from "./ColorPalette.svelte";
   import { t } from "$lib/i18n.svelte";
 
   let { record }: { record: NoteRecord } = $props();
+
+  const locked = $derived(record.locked);
+  const unlocked = $derived(store.vaultStatus?.unlocked === true);
 
   let open = $state(false);
   let busy = $state(false);
@@ -56,6 +66,22 @@
       busy = false;
     }
   }
+
+  /** Encrypt or decrypt this note (requires an unlocked vault). */
+  async function toggleEncryption(): Promise<void> {
+    if (busy) return;
+    busy = true;
+    open = false;
+    try {
+      if (record.encrypted) {
+        await decryptNoteRecord(record.relPath);
+      } else {
+        await encryptNoteRecord(record.relPath);
+      }
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
 <div class="menu" bind:this={root}>
@@ -73,19 +99,36 @@
 
   {#if open}
     <div class="popover" role="menu">
-      <ColorPalette
-        current={colorFor(record).key}
-        onpick={(color) => void pickColor(color)}
-      />
-      <button
-        type="button"
-        class="item"
-        role="menuitem"
-        disabled={busy}
-        onclick={() => void duplicate()}
-      >
-        {t("cardMenu.duplicateNote")}
-      </button>
+      {#if !locked}
+        <ColorPalette
+          current={colorFor(record).key}
+          onpick={(color) => void pickColor(color)}
+        />
+      {/if}
+      {#if !locked}
+        <button
+          type="button"
+          class="item"
+          role="menuitem"
+          disabled={busy}
+          onclick={() => void duplicate()}
+        >
+          {t("cardMenu.duplicateNote")}
+        </button>
+      {/if}
+      {#if unlocked}
+        <button
+          type="button"
+          class="item"
+          role="menuitem"
+          disabled={busy}
+          onclick={() => void toggleEncryption()}
+        >
+          {record.encrypted
+            ? t("vault.decryptNote")
+            : t("vault.encryptNote")}
+        </button>
+      {/if}
       <button
         type="button"
         class="item danger"
