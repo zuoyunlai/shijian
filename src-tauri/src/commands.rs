@@ -7,7 +7,9 @@ use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::AppState;
-use crate::core::{NotePatch, NoteRecord, SaveResult, ScanResult, TrashEntryDto, VaultStatus};
+use crate::core::{
+    BatchResult, NotePatch, NoteRecord, SaveResult, ScanResult, TrashEntryDto, VaultStatus,
+};
 use crate::index::DuplicateGroup;
 use crate::settings::{self, AppSettings};
 use crate::vault::crypto::VaultError;
@@ -229,6 +231,18 @@ pub fn decrypt_note(state: State<'_, AppState>, rel_path: String) -> Result<Note
         .unwrap()
         .decrypt_note(&rel_path)
         .map_err(to_message)
+}
+
+/// 批量加密密钥类便签（需解锁）。
+#[tauri::command]
+pub fn batch_encrypt(state: State<'_, AppState>) -> Result<BatchResult, String> {
+    state.core.lock().unwrap().batch_encrypt().map_err(to_message)
+}
+
+/// 批量解密（需解锁）。
+#[tauri::command]
+pub fn batch_decrypt(state: State<'_, AppState>) -> Result<BatchResult, String> {
+    state.core.lock().unwrap().batch_decrypt().map_err(to_message)
 }
 
 #[tauri::command]

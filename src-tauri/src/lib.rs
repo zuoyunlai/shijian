@@ -407,6 +407,8 @@ pub fn run() {
             commands::vault_change_password,
             commands::encrypt_note,
             commands::decrypt_note,
+            commands::batch_encrypt,
+            commands::batch_decrypt,
             commands::get_settings,
             commands::save_settings,
             commands::clipboard_source,

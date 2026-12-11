@@ -226,6 +226,24 @@ export function decryptNote(relPath: string): Promise<NoteRecord> {
   return invoke<NoteRecord>("decrypt_note", { relPath });
 }
 
+/** Outcome of a batch encrypt/decrypt run. */
+export interface BatchResult {
+  /** Notes processed successfully (both directions). */
+  encrypted: number;
+  /** Notes that failed individually. */
+  skipped: number;
+}
+
+/** Encrypts every note classified or marked as secret that is not encrypted. */
+export function batchEncrypt(): Promise<BatchResult> {
+  return invoke<BatchResult>("batch_encrypt");
+}
+
+/** Decrypts every encrypted note back to plain Markdown. */
+export function batchDecrypt(): Promise<BatchResult> {
+  return invoke<BatchResult>("batch_decrypt");
+}
+
 export function getSettings(): Promise<AppSettings> {
   return invoke<AppSettings>("get_settings");
 }

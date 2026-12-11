@@ -66,6 +66,16 @@ pub struct VaultStatus {
     pub unlocked: bool,
 }
 
+/// Outcome of a batch encryption or decryption run. `encrypted` counts the
+/// notes processed successfully in either direction; `skipped` those that
+/// failed individually.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchResult {
+    pub encrypted: usize,
+    pub skipped: usize,
+}
+
 /// Editable fields of a note. `None` leaves the stored value unchanged; `Some`
 /// replaces it (`Some("")` clears a source field).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -273,12 +283,8 @@ impl Core {
                 .vault
                 .encrypt_bytes(aad.as_bytes(), &bytes)
                 .map_err(|err| anyhow::anyhow!("加密附件失败：{err}"))?;
-            let mut payload = Vec::with_capacity(nonce.len() + 1 + ciphertext.len());
-            payload.extend_from_slice(nonce.as_bytes());
-            payload.push(b'\n');
-            payload.extend_from_slice(&ciphertext);
             let path = dir.join(format!("{file_name}.enc"));
-            std::fs::write(&path, payload)
+            std::fs::write(&path, encrypted_payload(&nonce, &ciphertext))
                 .with_context(|| format!("write attachment {}", path.display()))?;
             self.record_write(path);
         } else {
@@ -316,14 +322,12 @@ impl Core {
             .ok_or_else(|| anyhow::anyhow!("附件路径不安全：{name}"))?;
         let raw = std::fs::read(&path)
             .with_context(|| format!("read attachment {}", path.display()))?;
-        let Some(split) = raw.iter().position(|byte| *byte == b'\n') else {
+        let Some((nonce, ciphertext)) = split_encrypted(&raw) else {
             anyhow::bail!("附件密文格式无效：{name}");
         };
-        let nonce = std::str::from_utf8(&raw[..split])
-            .map_err(|_| anyhow::anyhow!("附件密文格式无效：{name}"))?;
         let aad = attachment_aad(&note.id, name);
         self.vault
-            .decrypt_bytes(aad.as_bytes(), nonce, &raw[split + 1..])
+            .decrypt_bytes(aad.as_bytes(), nonce, ciphertext)
             .map(|plaintext| plaintext.to_vec())
             .map_err(|err| anyhow::anyhow!("解密附件失败：{err}"))
     }
@@ -578,8 +582,13 @@ impl Core {
             .load(rel)
             .with_context(|| format!("load note {rel}"))?;
         if note.encrypted {
+            // Retry path: finish any attachment conversion a previous run left.
+            self.encrypt_attachments(&note.id)?;
             return self.record(rel.to_owned(), note);
         }
+        // Convert attachments before the body: if one fails, the note is still
+        // plaintext and a retry continues with the remaining files.
+        self.encrypt_attachments(&note.id)?;
         let (nonce, ciphertext) = self
             .vault
             .encrypt_text(note.id.as_bytes(), &note.body)
@@ -611,6 +620,8 @@ impl Core {
             .load(rel)
             .with_context(|| format!("load note {rel}"))?;
         if !note.encrypted {
+            // Retry path: finish any attachment decryption left from before.
+            self.decrypt_attachments(&note.id)?;
             return self.record(rel.to_owned(), note);
         }
         let nonce = note
@@ -634,7 +645,151 @@ impl Core {
         self.record_write(written);
         self.upsert(rel, &note);
         self.cache_decrypted(rel, &note);
+        // The note is plaintext from here on, so converting attachments now
+        // can only ever fail towards "still encrypted" (the safe side).
+        self.decrypt_attachments(&note.id)?;
         self.record(rel.to_owned(), note)
+    }
+
+    /// Encrypts every note the classifier or the user marked as secret that is
+    /// not encrypted yet.
+    pub fn batch_encrypt(&mut self) -> Result<BatchResult> {
+        if !self.vault.is_unlocked() {
+            anyhow::bail!("保险箱已锁定");
+        }
+        let candidates: Vec<String> = self
+            .index
+            .list(LIST_LIMIT)
+            .into_iter()
+            .filter(|indexed| {
+                !indexed.note.encrypted
+                    && (indexed.category == "secret" || indexed.note.secret)
+            })
+            .map(|indexed| indexed.rel_path)
+            .collect();
+        let mut result = BatchResult {
+            encrypted: 0,
+            skipped: 0,
+        };
+        for rel in candidates {
+            match self.encrypt_note(&rel) {
+                Ok(_) => result.encrypted += 1,
+                Err(err) => {
+                    eprintln!("加密便签 {rel} 失败：{err}");
+                    result.skipped += 1;
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Decrypts every encrypted note back to plain Markdown.
+    pub fn batch_decrypt(&mut self) -> Result<BatchResult> {
+        if !self.vault.is_unlocked() {
+            anyhow::bail!("保险箱已锁定");
+        }
+        let candidates: Vec<String> = self
+            .index
+            .list(LIST_LIMIT)
+            .into_iter()
+            .filter(|indexed| indexed.note.encrypted)
+            .map(|indexed| indexed.rel_path)
+            .collect();
+        let mut result = BatchResult {
+            encrypted: 0,
+            skipped: 0,
+        };
+        for rel in candidates {
+            match self.decrypt_note(&rel) {
+                Ok(_) => result.encrypted += 1,
+                Err(err) => {
+                    eprintln!("解密便签 {rel} 失败：{err}");
+                    result.skipped += 1;
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Encrypts every plaintext file in the note's attachment directory in
+    /// place: writes `{name}.enc` (nonce line + ciphertext) then removes the
+    /// plaintext file.
+    fn encrypt_attachments(&mut self, id: &str) -> Result<()> {
+        let Some(dir) = self.store.attachments_dir(id) else {
+            return Ok(());
+        };
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        let entries = std::fs::read_dir(&dir)
+            .with_context(|| format!("read attachment directory {}", dir.display()))?;
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".enc") {
+                continue;
+            }
+            let path = entry.path();
+            let bytes = std::fs::read(&path)
+                .with_context(|| format!("read attachment {}", path.display()))?;
+            let aad = attachment_aad(id, &name);
+            let (nonce, ciphertext) = self
+                .vault
+                .encrypt_bytes(aad.as_bytes(), &bytes)
+                .map_err(|err| anyhow::anyhow!("加密附件失败：{err}"))?;
+            let enc_path = dir.join(format!("{name}.enc"));
+            std::fs::write(&enc_path, encrypted_payload(&nonce, &ciphertext))
+                .with_context(|| format!("write attachment {}", enc_path.display()))?;
+            std::fs::remove_file(&path)
+                .with_context(|| format!("remove plaintext attachment {}", path.display()))?;
+            self.record_write(enc_path);
+            self.record_write(path);
+        }
+        Ok(())
+    }
+
+    /// Converts every `.enc` attachment back to its plain file name.
+    fn decrypt_attachments(&mut self, id: &str) -> Result<()> {
+        let Some(dir) = self.store.attachments_dir(id) else {
+            return Ok(());
+        };
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        let entries = std::fs::read_dir(&dir)
+            .with_context(|| format!("read attachment directory {}", dir.display()))?;
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(original) = name.strip_suffix(".enc") else {
+                continue;
+            };
+            let path = entry.path();
+            let raw = std::fs::read(&path)
+                .with_context(|| format!("read attachment {}", path.display()))?;
+            let Some((nonce, ciphertext)) = split_encrypted(&raw) else {
+                anyhow::bail!("附件密文格式无效：{name}");
+            };
+            let aad = attachment_aad(id, original);
+            let plaintext = self
+                .vault
+                .decrypt_bytes(aad.as_bytes(), nonce, ciphertext)
+                .map_err(|err| anyhow::anyhow!("解密附件失败：{err}"))?;
+            let out_path = dir.join(original);
+            std::fs::write(&out_path, &*plaintext)
+                .with_context(|| format!("write attachment {}", out_path.display()))?;
+            std::fs::remove_file(&path)
+                .with_context(|| format!("remove attachment ciphertext {}", path.display()))?;
+            self.record_write(out_path);
+            self.record_write(path);
+        }
+        Ok(())
     }
 
     pub fn vault_status(&self) -> VaultStatus {
@@ -859,6 +1014,21 @@ fn now_rfc3339() -> String {
 /// AAD for an attachment: its path relative to the data root.
 fn attachment_aad(id: &str, name: &str) -> String {
     format!("attachments/{id}/{name}")
+}
+
+/// On-disk form of an encrypted attachment: base64 nonce, newline, ciphertext.
+fn encrypted_payload(nonce: &str, ciphertext: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(nonce.len() + 1 + ciphertext.len());
+    payload.extend_from_slice(nonce.as_bytes());
+    payload.push(b'\n');
+    payload.extend_from_slice(ciphertext);
+    payload
+}
+
+fn split_encrypted(raw: &[u8]) -> Option<(&str, &[u8])> {
+    let split = raw.iter().position(|byte| *byte == b'\n')?;
+    let nonce = std::str::from_utf8(&raw[..split]).ok()?;
+    Some((nonce, &raw[split + 1..]))
 }
 
 #[cfg(test)]
@@ -1481,5 +1651,66 @@ mod tests {
             saved.duplicate.as_ref().map(|dup| dup.rel_path.clone()),
             Some(plain.rel_path.clone())
         );
+    }
+
+    #[test]
+    fn batch_encrypts_secret_category_and_restores() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c
+            .create(Some("ghp_abcdefghijklmnopqrstuvwx1234567890".into()), None)
+            .unwrap();
+        c.vault.configure("pw").unwrap();
+
+        let res = c.batch_encrypt().unwrap();
+        assert_eq!(res.encrypted, 1);
+        assert_eq!(res.skipped, 0);
+        let raw = std::fs::read_to_string(d.path().join(&rec.rel_path)).unwrap();
+        assert!(!raw.contains("ghp_abcdefghijklmnopqrstuvwx1234567890"));
+        assert!(raw.contains("encrypted: true"));
+
+        let res = c.batch_decrypt().unwrap();
+        assert_eq!(res.encrypted, 1);
+        let raw = std::fs::read_to_string(d.path().join(&rec.rel_path)).unwrap();
+        assert!(raw.contains("ghp_abcdefghijklmnopqrstuvwx1234567890"));
+        assert!(!raw.contains("encrypted"));
+    }
+
+    #[test]
+    fn encrypt_note_converts_existing_attachments() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(None, None).unwrap();
+        c.save_image(&rec.rel_path, b"image-bytes".to_vec(), "png")
+            .unwrap();
+        let dir = d.path().join("attachments").join(&rec.note.id);
+        assert!(dir.join("img-1.png").exists());
+
+        c.vault.configure("pw").unwrap();
+        c.encrypt_note(&rec.rel_path).unwrap();
+        assert!(!dir.join("img-1.png").exists());
+        assert!(dir.join("img-1.png.enc").exists());
+        assert_eq!(
+            c.read_attachment(&rec.rel_path, "img-1.png").unwrap(),
+            b"image-bytes"
+        );
+
+        c.decrypt_note(&rec.rel_path).unwrap();
+        assert!(dir.join("img-1.png").exists());
+        assert!(!dir.join("img-1.png.enc").exists());
+        assert_eq!(
+            c.read_attachment(&rec.rel_path, "img-1.png").unwrap(),
+            b"image-bytes"
+        );
+    }
+
+    #[test]
+    fn batch_operations_require_an_unlocked_vault() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        c.vault.configure("pw").unwrap();
+        c.lock();
+        assert!(c.batch_encrypt().is_err());
+        assert!(c.batch_decrypt().is_err());
     }
 }
