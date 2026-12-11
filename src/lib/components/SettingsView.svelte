@@ -175,6 +175,9 @@
       >
         更换数据目录 ›
       </button>
+      {#if dirError}
+        <span class="hint error">{dirError}</span>
+      {/if}
     {:else}
       <div class="dirdialog">
         <p class="value picked">{pickedPath}</p>

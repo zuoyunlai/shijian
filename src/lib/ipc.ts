@@ -3,6 +3,7 @@
 // registered yet (they arrive in later tasks).
 
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 
 /** Serialized as `"Right"` / `"Left"`: the Rust enum has no serde rename. */
 export type Edge = "Right" | "Left";
@@ -169,8 +170,15 @@ export function saveSettings(settings: AppSettings): Promise<void> {
 }
 
 /** Native folder picker; `null` when the user cancels. */
-export function pickDirectory(): Promise<string | null> {
-  return invoke<string | null>("pick_directory");
+export async function pickDirectory(): Promise<string | null> {
+  // Use the plugin's async API rather than a blocking Rust command: on
+  // Windows the blocking picker can resolve to `None` after the user confirms.
+  const picked = await open({
+    directory: true,
+    multiple: false,
+    title: "选择数据目录",
+  });
+  return typeof picked === "string" ? picked : null;
 }
 
 /** Suggested first-run directory: `文档/StickyNotes`, or `null` if unknown. */
