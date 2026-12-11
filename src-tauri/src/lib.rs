@@ -13,7 +13,7 @@ mod window;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use core::Core;
 use settings::AppSettings;
@@ -209,7 +209,14 @@ fn create_tray(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
                 ..
             } = event
             {
-                show_main_window(tray.app_handle());
+                let app = tray.app_handle();
+                // Collapsed means only the 12px handle is on screen; a plain
+                // "show" would look like nothing happened, so expand instead.
+                if app.state::<AppState>().expanded.load(Ordering::SeqCst) {
+                    show_main_window(app);
+                } else {
+                    show_and_emit(app, "toggle-panel-requested");
+                }
             }
         });
 
