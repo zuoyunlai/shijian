@@ -8,6 +8,7 @@ mod index;
 mod note;
 mod settings;
 mod store;
+mod watcher;
 mod window;
 
 use std::path::PathBuf;
@@ -235,6 +236,20 @@ pub fn run() {
                 core: Mutex::new(core),
                 root: Mutex::new(root),
                 expanded: AtomicBool::new(false),
+            });
+
+            // External edits (another device syncing the folder, an outside
+            // editor) invalidate the in-memory index. Rebuild it from disk and
+            // tell the frontend to reload. The watcher thread outlives setup.
+            let watch_root = app.state::<AppState>().root.lock().unwrap().clone();
+            let watch_handle = handle.clone();
+            watcher::start_watcher(watch_root, move || {
+                if let Some(state) = watch_handle.try_state::<AppState>() {
+                    if let Ok(mut core) = state.core.lock() {
+                        core.rebuild_index();
+                    }
+                }
+                let _ = watch_handle.emit("notes-changed", ());
             });
 
             // The window starts hidden; park it on its edge as a collapsed

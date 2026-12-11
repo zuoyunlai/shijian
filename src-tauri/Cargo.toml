@@ -43,6 +43,7 @@ windows = { version = "0.62", features = [
     "Win32_System_ProcessStatus",
 ] }
 clipboard-win = "5"
+notify = "8"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

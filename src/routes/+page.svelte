@@ -14,6 +14,7 @@
     expandPanel,
     loadNotes,
     openSettings,
+    refreshNotes,
     store,
   } from "$lib/stores.svelte";
 
@@ -49,6 +50,11 @@
       // Focus was lost and `collapse_on_blur` is on: flush edits, then collapse.
       listen("collapse-requested", () => {
         void collapsePanel();
+      }),
+      // The data folder changed outside this app (sync, another editor): reload
+      // the list, keeping an active search fresh.
+      listen("notes-changed", () => {
+        void refreshNotes();
       }),
     ]);
 

@@ -101,6 +101,15 @@ export async function loadNotes(): Promise<void> {
   }
 }
 
+/**
+ * Reload after the backend reports an external change (`notes-changed`).
+ * Keeps an active search result set in sync with the refreshed list.
+ */
+export async function refreshNotes(): Promise<void> {
+  await loadNotes();
+  if (store.query.trim()) await search(store.query);
+}
+
 export async function createNote(body?: string): Promise<NoteRecord | null> {
   store.error = null;
   try {
