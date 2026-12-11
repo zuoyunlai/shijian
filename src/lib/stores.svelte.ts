@@ -296,8 +296,14 @@ export async function switchDataDir(
   store.error = null;
   try {
     const result = await ipc.initDataDir(path, mode);
-    if (store.settings) {
-      store.settings = { ...store.settings, dataDir: path };
+    // Reflect the backend's persisted settings; the local mirror could drift
+    // if the switch normalized the path.
+    try {
+      store.settings = await ipc.getSettings();
+    } catch {
+      if (store.settings) {
+        store.settings = { ...store.settings, dataDir: path };
+      }
     }
     // Badges and the banner pointed at notes in the old root.
     store.editingPath = null;

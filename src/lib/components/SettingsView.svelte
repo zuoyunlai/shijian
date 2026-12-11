@@ -33,6 +33,8 @@
   let dirScan = $state<ScanResult | null>(null);
   let scanningDir = $state(false);
   let switchingDir = $state(false);
+  /** A folder picker is already open; guards against stacking dialogs. */
+  let pickingDir = $state(false);
   let dirError = $state<string | null>(null);
   let dirMessage = $state<string | null>(null);
 
@@ -41,6 +43,8 @@
   }
 
   async function startChangeDir(): Promise<void> {
+    if (pickingDir) return;
+    pickingDir = true;
     dirError = null;
     dirMessage = null;
     try {
@@ -51,6 +55,8 @@
       await scanPicked();
     } catch (error) {
       dirError = `打开文件夹选择器失败：${describeError(error)}`;
+    } finally {
+      pickingDir = false;
     }
   }
 
@@ -78,6 +84,10 @@
       dirMessage =
         mode === "migrate" ? "已迁移并切换到新目录" : "已切换到新目录";
       cancelChange();
+    } else {
+      // The failure detail lives in the panel-level error banner; repeat it
+      // here so it is visible next to the buttons that triggered it.
+      dirError = store.error ?? "切换数据目录失败";
     }
   }
 
@@ -161,6 +171,7 @@
         type="button"
         class="link"
         onclick={() => void startChangeDir()}
+        disabled={pickingDir}
       >
         更换数据目录 ›
       </button>
