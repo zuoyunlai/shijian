@@ -14,11 +14,17 @@ import type {
 
 export type PanelView = "list" | "timeline";
 export type PanelScreen = "notes" | "settings";
+/** Category filter for the note list (`record.category`). */
+export type CategoryFilter = "all" | "secret" | "link" | "note";
 
 export const store = $state({
   notes: [] as NoteRecord[],
   settings: null as AppSettings | null,
   query: "",
+  /** Search hits, or `null` when the list shows every note (empty query). */
+  searchResults: null as NoteRecord[] | null,
+  /** Active category chip; `all` disables filtering. */
+  filter: "all" as CategoryFilter,
   view: "list" as PanelView,
   /** `relPath` of the note being edited; `null` shows the list. */
   editingPath: null as string | null,
@@ -52,6 +58,37 @@ export function editingNote(): NoteRecord | null {
   return store.notes.find((n) => n.relPath === store.editingPath) ?? null;
 }
 
+/** Notes currently shown: search hits (when searching) narrowed by the chip. */
+export function visibleNotes(): NoteRecord[] {
+  const base = store.searchResults ?? store.notes;
+  return store.filter === "all"
+    ? base
+    : base.filter((record) => record.category === store.filter);
+}
+
+// Later searches win: an in-flight response is dropped when a newer query or
+// an emptied box has superseded it.
+let searchSeq = 0;
+
+/** Run `search_notes`; an empty query returns to the full list. */
+export async function search(query: string): Promise<void> {
+  const q = query.trim();
+  store.error = null;
+  if (!q) {
+    searchSeq++;
+    store.searchResults = null;
+    return;
+  }
+
+  const seq = ++searchSeq;
+  try {
+    const results = await ipc.searchNotes(q);
+    if (seq === searchSeq) store.searchResults = results;
+  } catch (error) {
+    if (seq === searchSeq) store.error = describeError(error);
+  }
+}
+
 export async function loadNotes(): Promise<void> {
   store.loading = true;
   store.error = null;
@@ -78,6 +115,37 @@ export async function createNote(body?: string): Promise<NoteRecord | null> {
   }
 }
 
+/**
+ * Copy a note: creates a new note with the same body, source and color, then
+ * patches the captured/empty source fields to match the original exactly.
+ * The copy stays in the list (no editor navigation).
+ */
+export async function duplicateNote(
+  record: NoteRecord,
+): Promise<NoteRecord | null> {
+  store.error = null;
+  try {
+    const created = await ipc.createNote(record.body);
+    store.notes.unshift(created);
+    const patch: NotePatch = {
+      body: record.body,
+      // Empty strings clear any source the create call captured; they match
+      // how the editor clears source fields.
+      sourceTitle: record.note.sourceTitle ?? "",
+      sourceUrl: record.note.sourceUrl ?? "",
+      sourceApp: record.note.sourceApp ?? "",
+    };
+    if (record.note.color) patch.color = record.note.color;
+    const result = await saveNote(created.relPath, patch);
+    // Refresh an active search so the copy is matched against the query too.
+    if (store.searchResults) await search(store.query);
+    return result?.record ?? created;
+  } catch (error) {
+    store.error = describeError(error);
+    return null;
+  }
+}
+
 export async function saveNote(
   relPath: string,
   patch: NotePatch,
@@ -89,6 +157,11 @@ export async function saveNote(
     if (index !== -1) {
       store.notes[index] = result.record;
       sortByUpdated(store.notes);
+    }
+    // Keep an active search view in sync with the edit (color, source, body).
+    if (store.searchResults) {
+      const hit = store.searchResults.findIndex((n) => n.relPath === relPath);
+      if (hit !== -1) store.searchResults[hit] = result.record;
     }
     // Track the unresolved duplicate: the edited note gets a card badge and
     // the banner until the user acks it (or edits the content to be unique).
@@ -113,6 +186,11 @@ export async function deleteNote(relPath: string): Promise<boolean> {
   try {
     await ipc.deleteNote(relPath);
     store.notes = store.notes.filter((n) => n.relPath !== relPath);
+    if (store.searchResults) {
+      store.searchResults = store.searchResults.filter(
+        (n) => n.relPath !== relPath,
+      );
+    }
     if (store.editingPath === relPath) store.editingPath = null;
     store.duplicatePaths.delete(relPath);
     // Dropping either side of a duplicate pair resolves the banner.

@@ -1,7 +1,10 @@
 <script lang="ts">
-  import type { Note } from "$lib/ipc";
-  import type { NoteRecord } from "$lib/ipc";
+  import { onDestroy } from "svelte";
+  import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+  import type { Note, NoteRecord } from "$lib/ipc";
+  import { colorFor } from "$lib/colors";
   import { formatCardTime, previewText } from "$lib/format";
+  import CardMenu from "./CardMenu.svelte";
 
   let {
     record,
@@ -44,58 +47,115 @@
     return BADGE_COLORS[hash % BADGE_COLORS.length];
   }
 
+  const color = $derived(colorFor(record));
   const source = $derived(displaySource(record.note));
   const initial = $derived(
     source ? (Array.from(source)[0] ?? "").toUpperCase() : "",
   );
   const time = $derived(formatCardTime(record.note.updated, new Date()));
   const preview = $derived(previewText(record.body, 90) || "（空便签）");
+
+  // Copy the plain body (never the rendered preview) and confirm with a toast.
+  let toast = $state("");
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function showToast(text: string): void {
+    toast = text;
+    if (toastTimer !== null) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toast = "";
+      toastTimer = null;
+    }, 1500);
+  }
+
+  async function copyBody(): Promise<void> {
+    try {
+      await writeText(record.body);
+      showToast("已复制");
+    } catch {
+      showToast("复制失败");
+    }
+  }
+
+  onDestroy(() => {
+    if (toastTimer !== null) clearTimeout(toastTimer);
+  });
 </script>
 
-<button type="button" class="card" onclick={() => onopen()}>
-  <span class="meta">
-    {#if source}
-      <span
-        class="badge"
-        style:background={badgeColor(source)}
-        aria-hidden="true">{initial}</span
-      >
-      <span class="source" title={source}>{source}</span>
-    {/if}
-    <time class="time" datetime={record.note.updated}>{time}</time>
-    {#if duplicate}
-      <span class="dup" title="与其他便签内容重复">重复</span>
-    {/if}
-  </span>
-  <span class="preview">{preview}</span>
-</button>
+<div
+  class="card"
+  class:dark={color.dark}
+  style:background={color.hex}
+  style:color={color.dark ? "#f2f0f4" : "#322c40"}
+>
+  <button type="button" class="open" onclick={() => onopen()}>
+    <span class="meta">
+      {#if source}
+        <span
+          class="badge"
+          style:background={badgeColor(source)}
+          aria-hidden="true">{initial}</span
+        >
+        <span class="source" title={source}>{source}</span>
+      {/if}
+      <time class="time" datetime={record.note.updated}>{time}</time>
+      {#if duplicate}
+        <span class="dup" title="与其他便签内容重复">重复</span>
+      {/if}
+    </span>
+    <span class="preview">{preview}</span>
+  </button>
+
+  <div class="actions">
+    <button
+      type="button"
+      class="action"
+      title="复制正文"
+      aria-label="复制正文"
+      onclick={() => void copyBody()}
+    >
+      复制
+    </button>
+    <CardMenu {record} dark={color.dark} />
+  </div>
+
+  {#if toast}
+    <span class="toast" role="status">{toast}</span>
+  {/if}
+</div>
 
 <style>
   .card {
-    display: block;
-    width: 100%;
-    box-sizing: border-box;
+    position: relative;
     margin-bottom: 8px;
-    padding: 10px 12px;
-    border: none;
     border-radius: 12px;
-    background: #efe4fb;
-    color: #322c40;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
     box-shadow: 0 1px 2px rgba(60, 40, 100, 0.06);
-    transition:
-      background-color 0.15s ease,
-      box-shadow 0.15s ease;
+    transition: box-shadow 0.15s ease;
   }
 
   .card:hover {
-    background: #e8d8f8;
-    box-shadow: 0 2px 6px rgba(60, 40, 100, 0.1);
+    box-shadow: 0 2px 6px rgba(60, 40, 100, 0.12);
   }
 
-  .card:focus-visible {
+  .open {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 10px 96px 10px 12px;
+    border: none;
+    border-radius: 12px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .open:hover {
+    background: rgba(255, 255, 255, 0.2);
+  }
+
+  .open:focus-visible {
     outline: 2px solid #8b6ed6;
     outline-offset: 1px;
   }
@@ -155,5 +215,63 @@
     line-height: 1.45;
     white-space: normal;
     word-break: break-word;
+  }
+
+  .actions {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .action {
+    padding: 2px 8px;
+    border: none;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.35);
+    color: #41325e;
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .action:hover {
+    background: rgba(255, 255, 255, 0.65);
+  }
+
+  .toast {
+    position: absolute;
+    right: 10px;
+    bottom: 8px;
+    padding: 2px 8px;
+    border-radius: 7px;
+    background: rgba(50, 44, 64, 0.88);
+    color: #fff;
+    font-size: 11px;
+    pointer-events: none;
+  }
+
+  /* Charcoal: light text across the card. */
+  .card.dark .source {
+    color: #f2f0f4;
+  }
+
+  .card.dark .time {
+    color: #c9c7cc;
+  }
+
+  .card.dark .preview {
+    color: #dcdade;
+  }
+
+  .card.dark .action {
+    background: rgba(255, 255, 255, 0.18);
+    color: #f2f0f4;
+  }
+
+  .card.dark .action:hover {
+    background: rgba(255, 255, 255, 0.3);
   }
 </style>

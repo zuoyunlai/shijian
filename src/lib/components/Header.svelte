@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { collapsePanel, createNote, openSettings, store } from "$lib/stores.svelte";
+  import { collapsePanel, createNote, openSettings } from "$lib/stores.svelte";
+  import SearchBar from "./SearchBar.svelte";
 </script>
 
 <header class="header">
@@ -11,12 +12,7 @@
   >
     <span class="plus" aria-hidden="true">+</span> 新建
   </button>
-  <input
-    class="search"
-    type="search"
-    placeholder="搜索…"
-    bind:value={store.query}
-  />
+  <SearchBar />
   <button
     type="button"
     class="collapse"
@@ -94,27 +90,6 @@
   .plus {
     font-size: 15px;
     line-height: 1;
-  }
-
-  .search {
-    flex: 1;
-    min-width: 0;
-    padding: 6px 12px;
-    border: 1px solid #e3dcf0;
-    border-radius: 999px;
-    background: #fff;
-    font: inherit;
-    font-size: 13px;
-    color: #322c40;
-    outline: none;
-  }
-
-  .search::placeholder {
-    color: #a49ab8;
-  }
-
-  .search:focus {
-    border-color: #b9a5e6;
   }
 
   .collapse {

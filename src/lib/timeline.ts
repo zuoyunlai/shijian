@@ -1,0 +1,60 @@
+/** Relative-day grouping for the timeline view. */
+
+import type { NoteRecord } from "./ipc";
+
+export type DayBucket = { label: string; notes: NoteRecord[] };
+
+const LABELS = ["今天", "昨天", "本周", "本月", "更早"] as const;
+
+function startOfDay(date: Date): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+/** Monday 00:00 of the week containing `date` (Chinese weeks start on Monday). */
+function startOfWeek(date: Date): Date {
+  const mondayOffset = (date.getDay() + 6) % 7;
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() - mondayOffset);
+}
+
+/** Bucket index (0…4); future/invalid dates fall back to "更早". */
+function bucketIndex(updated: number, thresholds: Date[]): number {
+  if (Number.isNaN(updated)) return LABELS.length - 1;
+  const [today, yesterday, weekStart, monthStart] = thresholds;
+  if (updated >= today.getTime()) return 0;
+  if (updated >= yesterday.getTime()) return 1;
+  if (updated >= weekStart.getTime()) return 2;
+  if (updated >= monthStart.getTime()) return 3;
+  return 4;
+}
+
+/**
+ * Groups notes into 今天 / 昨天 / 本周 / 本月 / 更早, keyed by `note.updated`.
+ * Buckets keep the fixed label order, notes inside each bucket are newest
+ * first, and empty buckets are omitted.
+ */
+export function bucketByDay(notes: NoteRecord[], now: Date): DayBucket[] {
+  const today = startOfDay(now);
+  const yesterday = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() - 1,
+  );
+  const weekStart = startOfWeek(today);
+  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+
+  const groups: NoteRecord[][] = LABELS.map(() => []);
+  for (const record of notes) {
+    const updated = Date.parse(record.note.updated);
+    groups[bucketIndex(updated, [today, yesterday, weekStart, monthStart])].push(
+      record,
+    );
+  }
+
+  const buckets: DayBucket[] = [];
+  groups.forEach((group, index) => {
+    if (group.length === 0) return;
+    group.sort((a, b) => Date.parse(b.note.updated) - Date.parse(a.note.updated));
+    buckets.push({ label: LABELS[index], notes: group });
+  });
+  return buckets;
+}
