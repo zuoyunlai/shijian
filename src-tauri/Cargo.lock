@@ -3625,6 +3625,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "shijian"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clipboard-win",
+ "dirs 7.0.0",
+ "filetime",
+ "notify",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-dialog",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tempfile",
+ "ulid",
+ "windows",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4221,35 +4250,6 @@ dependencies = [
  "webview2-com",
  "windows",
  "wry",
-]
-
-[[package]]
-name = "tauri-scaffold"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "clipboard-win",
- "dirs 7.0.0",
- "filetime",
- "notify",
- "regex",
- "rusqlite",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "sha2 0.10.9",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-dialog",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tempfile",
- "ulid",
- "windows",
 ]
 
 [[package]]
