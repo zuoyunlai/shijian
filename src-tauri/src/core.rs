@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
@@ -222,7 +224,10 @@ impl Core {
 
     /// Stores a pasted image under `attachments/{id}/` as the next free
     /// `img-{n}.{ext}` and returns the Markdown snippet that references it.
-    /// `ext` is whitelisted (lowercase); anything else is rejected.
+    /// `ext` is whitelisted (lowercase); anything else is rejected. For an
+    /// encrypted note the bytes are written as `img-{n}.{ext}.enc` (base64
+    /// nonce line + ciphertext) while the Markdown still references the plain
+    /// name.
     pub fn save_image(&mut self, rel: &str, bytes: Vec<u8>, ext: &str) -> Result<String> {
         let ext = ext.trim().to_ascii_lowercase();
         if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
@@ -242,14 +247,79 @@ impl Core {
 
         let file_name = (1u64..)
             .map(|n| format!("img-{n}.{ext}"))
-            .find(|name| !dir.join(name).exists())
+            .find(|name| {
+                // Both layouts count as taken so encrypted and plain notes
+                // sharing an id can never overwrite each other.
+                !dir.join(name).exists() && !dir.join(format!("{name}.enc")).exists()
+            })
             .expect("an unbounded sequence always has a free name");
 
-        let path = dir.join(&file_name);
-        std::fs::write(&path, bytes)
-            .with_context(|| format!("write attachment {}", path.display()))?;
-        self.record_write(path);
+        if note.encrypted {
+            let aad = attachment_aad(&note.id, &file_name);
+            let (nonce, ciphertext) = self
+                .vault
+                .encrypt_bytes(aad.as_bytes(), &bytes)
+                .map_err(|err| anyhow::anyhow!("加密附件失败：{err}"))?;
+            let mut payload = Vec::with_capacity(nonce.len() + 1 + ciphertext.len());
+            payload.extend_from_slice(nonce.as_bytes());
+            payload.push(b'\n');
+            payload.extend_from_slice(&ciphertext);
+            let path = dir.join(format!("{file_name}.enc"));
+            std::fs::write(&path, payload)
+                .with_context(|| format!("write attachment {}", path.display()))?;
+            self.record_write(path);
+        } else {
+            let path = dir.join(&file_name);
+            std::fs::write(&path, bytes)
+                .with_context(|| format!("write attachment {}", path.display()))?;
+            self.record_write(path);
+        }
         Ok(format!("![图片](attachments/{}/{file_name})", note.id))
+    }
+
+    /// Reads one attachment, decrypting it when the note is encrypted. Fails
+    /// while the vault is locked (the plaintext is only ever held in memory).
+    pub fn read_attachment(&self, rel: &str, name: &str) -> Result<Vec<u8>> {
+        let note = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        if self.store.attachment_file(&note.id, name).is_none() {
+            anyhow::bail!("附件路径不安全：{name}");
+        }
+        if !note.encrypted {
+            let path = self
+                .store
+                .attachment_file(&note.id, name)
+                .expect("validated above");
+            return std::fs::read(&path)
+                .with_context(|| format!("read attachment {}", path.display()));
+        }
+
+        let enc_name = format!("{name}.enc");
+        let path = self
+            .store
+            .attachment_file(&note.id, &enc_name)
+            .ok_or_else(|| anyhow::anyhow!("附件路径不安全：{name}"))?;
+        let raw = std::fs::read(&path)
+            .with_context(|| format!("read attachment {}", path.display()))?;
+        let Some(split) = raw.iter().position(|byte| *byte == b'\n') else {
+            anyhow::bail!("附件密文格式无效：{name}");
+        };
+        let nonce = std::str::from_utf8(&raw[..split])
+            .map_err(|_| anyhow::anyhow!("附件密文格式无效：{name}"))?;
+        let aad = attachment_aad(&note.id, name);
+        self.vault
+            .decrypt_bytes(aad.as_bytes(), nonce, &raw[split + 1..])
+            .map(|plaintext| plaintext.to_vec())
+            .map_err(|err| anyhow::anyhow!("解密附件失败：{err}"))
+    }
+
+    /// Base64 `data:` URL of an attachment, for previewing images that are
+    /// encrypted at rest (the plaintext never touches disk).
+    pub fn attachment_data_url(&self, rel: &str, name: &str, mime: &str) -> Result<String> {
+        let bytes = self.read_attachment(rel, name)?;
+        Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
     }
 
     pub fn get(&self, rel: &str) -> Result<NoteRecord> {
@@ -670,6 +740,11 @@ impl NoteRecord {
 
 fn now_rfc3339() -> String {
     Local::now().to_rfc3339()
+}
+
+/// AAD for an attachment: its path relative to the data root.
+fn attachment_aad(id: &str, name: &str) -> String {
+    format!("attachments/{id}/{name}")
 }
 
 #[cfg(test)]
@@ -1177,5 +1252,52 @@ mod tests {
         c.encrypt_note(&a.rel_path).unwrap();
         c.encrypt_note(&b.rel_path).unwrap();
         assert!(c.duplicates().is_empty());
+    }
+
+    #[test]
+    fn encrypted_image_roundtrip() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        c.vault.configure("pw").unwrap();
+        let rec = c.create(None, None).unwrap();
+        c.encrypt_note(&rec.rel_path).unwrap();
+
+        let payload = b"SECRET-IMAGE-DATA".to_vec();
+        let snippet = c.save_image(&rec.rel_path, payload.clone(), "png").unwrap();
+        assert!(snippet.contains("img-1.png"));
+
+        let dir = d.path().join("attachments").join(&rec.note.id);
+        assert!(dir.join("img-1.png.enc").exists());
+        assert!(!dir.join("img-1.png").exists());
+        // The ciphertext file must not contain the plaintext.
+        let raw = std::fs::read(dir.join("img-1.png.enc")).unwrap();
+        assert!(!raw.windows(payload.len()).any(|w| w == payload));
+
+        assert_eq!(
+            c.read_attachment(&rec.rel_path, "img-1.png").unwrap(),
+            payload
+        );
+        let url = c
+            .attachment_data_url(&rec.rel_path, "img-1.png", "image/png")
+            .unwrap();
+        assert!(url.starts_with("data:image/png;base64,"));
+
+        c.vault.lock();
+        assert!(c.read_attachment(&rec.rel_path, "img-1.png").is_err());
+    }
+
+    #[test]
+    fn plain_attachment_read_and_unsafe_names() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(None, None).unwrap();
+        c.save_image(&rec.rel_path, b"png-bytes".to_vec(), "png")
+            .unwrap();
+
+        assert_eq!(
+            c.read_attachment(&rec.rel_path, "img-1.png").unwrap(),
+            b"png-bytes"
+        );
+        assert!(c.read_attachment(&rec.rel_path, "../evil.png").is_err());
     }
 }

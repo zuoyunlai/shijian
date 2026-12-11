@@ -23,6 +23,20 @@ pub fn is_safe_id(id: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
 }
 
+/// Whether `name` is safe as a single file name under an attachment directory.
+/// Rejects empty names, `.`/`..`, path separators and Windows drive/stream
+/// separators; other characters are allowed (files can be synced from other
+/// devices).
+fn is_safe_attachment_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|ch| matches!(ch, '/' | '\\' | ':' | '\0') || ch.is_control())
+}
+
 /// A note read from disk together with its store-relative path.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadedNote {
@@ -108,6 +122,16 @@ impl NoteStore {
     /// treat an untrusted id as "no attachment action" rather than join it.
     pub fn attachments_dir(&self, id: &str) -> Option<PathBuf> {
         is_safe_id(id).then(|| self.attachments_root().join(id))
+    }
+
+    /// Path of one attachment inside `attachments/{id}/`. `name` is untrusted
+    /// (it comes from note Markdown), so only a single safe path component is
+    /// accepted; anything with separators or `..` yields `None`.
+    pub fn attachment_file(&self, id: &str, name: &str) -> Option<PathBuf> {
+        if !is_safe_attachment_name(name) {
+            return None;
+        }
+        self.attachments_dir(id).map(|dir| dir.join(name))
     }
 
     /// Absolute path of a store-relative note path.
@@ -588,6 +612,24 @@ mod tests {
         for bad in ["", ".", "..", "../x", r"C:\x", "a/b", "a b", "a.b", "é"] {
             assert!(!is_safe_id(bad), "expected {bad:?} to be rejected");
         }
+    }
+
+    #[test]
+    fn attachment_file_rejects_traversal_names() {
+        let store = NoteStore::new(std::path::PathBuf::from("root"));
+        let expected = std::path::Path::new("root").join("attachments/01J1/img-1.png");
+        assert_eq!(store.attachment_file("01J1", "img-1.png"), Some(expected));
+        // Synced names may contain non-ASCII; only separators and dot names are
+        // dangerous.
+        assert!(store.attachment_file("01J1", "图 1.png").is_some());
+        for bad in ["", ".", "..", "../x.png", r"..\x.png", "a/b.png", "C:x"] {
+            assert!(
+                store.attachment_file("01J1", bad).is_none(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+        // An unsafe note id yields no path even with a safe name.
+        assert!(store.attachment_file("..", "img-1.png").is_none());
     }
 
     #[test]
