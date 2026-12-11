@@ -99,6 +99,17 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: Normalize asset names
+        run: |
+          mkdir -p dist
+          find artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' \) | while read -r f; do
+            base=$(basename "$f")
+            # GitHub strips non-ASCII characters from release asset names;
+            # rename to shijian_<version>_<arch>.<ext> before uploading.
+            stripped=$(printf '%s' "$base" | sed 's/^[^A-Za-z0-9]*//')
+            cp "$f" "dist/shijian_$stripped"
+          done
+          ls -l dist
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -121,9 +132,5 @@ jobs:
 
             ## 说明
             macOS / Linux 暂不含「记住源」，便签其余功能完整。
-          files: |
-            artifacts/windows-installer/*.exe
-            artifacts/linux-packages/*.deb
-            artifacts/linux-packages/*.AppImage
-            artifacts/macos-dmg/*.dmg
+          files: dist/*
 
