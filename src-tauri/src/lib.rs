@@ -1,3 +1,4 @@
+mod capture;
 mod classify;
 mod commands;
 mod core;
@@ -247,6 +248,10 @@ pub fn run() {
                 window::toggle(&toggle_handle);
             });
 
+            // Track the foreground window so new notes remember where they
+            // came from. The thread outlives setup.
+            capture::start_tracker();
+
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -268,6 +273,7 @@ pub fn run() {
             commands::duplicate_groups,
             commands::get_settings,
             commands::save_settings,
+            commands::clipboard_source,
             window::set_panel_expanded,
         ])
         .run(tauri::generate_context!())

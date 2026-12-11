@@ -5,7 +5,8 @@
     registerEditorFlush,
     saveNote,
   } from "$lib/stores.svelte";
-  import type { NoteRecord } from "$lib/ipc";
+  import { clipboardSource } from "$lib/ipc";
+  import type { NotePatch, NoteRecord } from "$lib/ipc";
   import { formatCardTime } from "$lib/format";
 
   let { record }: { record: NoteRecord } = $props();
@@ -13,12 +14,29 @@
   // The editor is recreated per note (keyed in the page), so a one-time
   // snapshot is what we want here.
   const initialBody = untrack(() => record.body);
+  const initialNote = untrack(() => record.note);
   let body = $state(initialBody);
   let saved = initialBody;
   let saving = $state(false);
   let timer: ReturnType<typeof setTimeout> | null = null;
   // Serialize saves so a slow earlier request can never overwrite a newer body.
   let queue: Promise<void> = Promise.resolve();
+
+  // Source display + edits. The source fields are written through the same
+  // debounced save queue as the body, so ordering is preserved.
+  let sourceTitle = $state(initialNote.sourceTitle?.trim() ?? "");
+  let sourceUrl = $state(initialNote.sourceUrl?.trim() ?? "");
+  let sourceApp = $state(initialNote.sourceApp?.trim() ?? "");
+  let editingSource = $state(false);
+  let draftTitle = $state("");
+  let draftUrl = $state("");
+  // Source fields waiting to be written by the next save; `undefined` means
+  // "leave the stored value alone".
+  let pendingSource: { title?: string; url?: string } = {};
+  // The clipboard source is captured once per note, and never after the user
+  // explicitly cleared it.
+  let clipboardChecked = false;
+  let sourceCleared = false;
 
   let textarea: HTMLTextAreaElement | undefined;
 
@@ -31,14 +49,35 @@
 
   function flush(): Promise<void> {
     clearTimer();
-    const pending = body;
-    if (pending === saved) return queue;
+    // Snapshot before queueing so later edits schedule their own save.
+    const pendingBody = body;
+    const pendingTitle = pendingSource.title;
+    const pendingUrl = pendingSource.url;
+    if (
+      pendingBody === saved &&
+      pendingTitle === undefined &&
+      pendingUrl === undefined
+    ) {
+      return queue;
+    }
+
     queue = queue.then(async () => {
-      if (pending === saved) return;
       saving = true;
       try {
-        const result = await saveNote(record.relPath, { body: pending });
-        if (result) saved = pending;
+        const patch: NotePatch = { body: pendingBody };
+        if (pendingTitle !== undefined) patch.sourceTitle = pendingTitle;
+        if (pendingUrl !== undefined) patch.sourceUrl = pendingUrl;
+        const result = await saveNote(record.relPath, patch);
+        if (!result) return;
+        saved = pendingBody;
+        if (pendingTitle !== undefined) {
+          if (pendingSource.title === pendingTitle) delete pendingSource.title;
+          sourceTitle = pendingTitle;
+        }
+        if (pendingUrl !== undefined) {
+          if (pendingSource.url === pendingUrl) delete pendingSource.url;
+          sourceUrl = pendingUrl;
+        }
       } finally {
         saving = false;
       }
@@ -60,6 +99,64 @@
     // The panel hides (collapses) by hiding the window; flush before that.
     if (document.visibilityState === "hidden") void flush();
   }
+
+  function onPaste(): void {
+    // First paste is the moment the browser's HTML payload (with SourceURL)
+    // is still on the clipboard. Best effort: failure keeps the note sourceless.
+    if (clipboardChecked || sourceCleared) return;
+    clipboardChecked = true;
+    void clipboardSource()
+      .then((url) => {
+        if (!url || sourceUrl || pendingSource.url !== undefined) return;
+        pendingSource.url = url;
+        sourceUrl = url;
+        void flush();
+      })
+      .catch(() => {
+        // Ignore: the paste itself already happened.
+      });
+  }
+
+  function beginEditSource(): void {
+    draftTitle = sourceTitle;
+    draftUrl = sourceUrl;
+    editingSource = true;
+  }
+
+  function applySourceEdit(): void {
+    pendingSource.title = draftTitle.trim();
+    pendingSource.url = draftUrl.trim();
+    sourceTitle = pendingSource.title;
+    sourceUrl = pendingSource.url;
+    sourceCleared = !(sourceTitle || sourceUrl);
+    editingSource = false;
+    void flush();
+  }
+
+  function clearSource(): void {
+    sourceCleared = true;
+    pendingSource.title = "";
+    pendingSource.url = "";
+    sourceTitle = "";
+    sourceUrl = "";
+    editingSource = false;
+    void flush();
+  }
+
+  function hostOf(url: string): string {
+    if (!url) return "";
+    try {
+      return new URL(url).hostname.replace(/^www\./, "");
+    } catch {
+      return url;
+    }
+  }
+
+  const showSource = $derived(sourceTitle.length > 0 || sourceUrl.length > 0);
+  const sourceLabel = $derived(sourceTitle || hostOf(sourceUrl) || sourceApp);
+  const sourceInitial = $derived(
+    sourceLabel ? (Array.from(sourceLabel)[0] ?? "").toUpperCase() : "",
+  );
 
   onMount(() => {
     // Collapsing from the backend awaits this so the debounced save lands
@@ -89,10 +186,68 @@
     <span class="state">{saving ? "保存中…" : "自动保存"}</span>
   </div>
 
+  {#if showSource}
+    <div class="source-row">
+      <span class="badge" aria-hidden="true">{sourceInitial}</span>
+      <span class="source-text">
+        <span class="source-title" title={sourceLabel}>{sourceLabel}</span>
+        {#if sourceApp}
+          <span class="source-app">{sourceApp}</span>
+        {/if}
+      </span>
+      <button
+        type="button"
+        class="icon"
+        title="编辑来源"
+        aria-label="编辑来源"
+        onclick={beginEditSource}>✎</button
+      >
+      <button
+        type="button"
+        class="icon"
+        title="清除来源"
+        aria-label="清除来源"
+        onclick={clearSource}>✕</button
+      >
+    </div>
+  {/if}
+
+  {#if editingSource}
+    <div class="source-edit">
+      <input
+        class="source-input"
+        type="text"
+        bind:value={draftTitle}
+        placeholder="来源标题"
+        spellcheck="false"
+      />
+      <input
+        class="source-input"
+        type="text"
+        bind:value={draftUrl}
+        placeholder="来源链接 https://…"
+        spellcheck="false"
+      />
+      <div class="source-actions">
+        <button type="button" class="source-save" onclick={applySourceEdit}>
+          保存来源
+        </button>
+        <button
+          type="button"
+          class="source-cancel"
+          onclick={() => (editingSource = false)}
+        >
+          取消
+        </button>
+      </div>
+    </div>
+  {/if}
+
   <textarea
     class="body"
     bind:this={textarea}
     bind:value={body}
+    onpaste={onPaste}
     placeholder="记点什么…"
     spellcheck="false"
   ></textarea>
@@ -133,6 +288,133 @@
   .state {
     color: #8a819d;
     font-size: 12px;
+  }
+
+  .source-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    margin-bottom: 8px;
+    border-radius: 10px;
+    background: #efe4fb;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: #d8c4f2;
+    color: #41325e;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .source-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .source-title {
+    overflow: hidden;
+    color: #41325e;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .source-app {
+    overflow: hidden;
+    color: #857a9c;
+    font-size: 11px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .icon {
+    flex: none;
+    padding: 3px 5px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #6f5aa8;
+    font: inherit;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .icon:hover {
+    background: #e2d4f5;
+  }
+
+  .source-edit {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 8px;
+    padding: 8px;
+    border: 1px solid #e6def2;
+    border-radius: 10px;
+    background: #fdfbff;
+  }
+
+  .source-input {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid #d9cfea;
+    border-radius: 7px;
+    background: #fff;
+    color: #322c40;
+    font: inherit;
+    font-size: 12px;
+  }
+
+  .source-input:focus {
+    border-color: #a58fd8;
+    outline: 2px solid #ded2f3;
+  }
+
+  .source-actions {
+    display: flex;
+    gap: 8px;
+  }
+
+  .source-save,
+  .source-cancel {
+    padding: 4px 10px;
+    border: none;
+    border-radius: 7px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .source-save {
+    background: #7d63b8;
+    color: #fff;
+  }
+
+  .source-save:hover {
+    background: #6b52a3;
+  }
+
+  .source-cancel {
+    background: #ece5f7;
+    color: #5b4a78;
+  }
+
+  .source-cancel:hover {
+    background: #e2d4f5;
   }
 
   .body {

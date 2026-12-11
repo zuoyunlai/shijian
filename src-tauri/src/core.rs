@@ -38,6 +38,14 @@ pub struct NotePatch {
     pub color: Option<String>,
 }
 
+/// Source captured from the foreground window when a note is created, applied
+/// to the new note's front matter.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CapturedSource {
+    pub title: String,
+    pub app: String,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveResult {
@@ -103,14 +111,28 @@ impl Core {
     }
 
     /// Creates a note and persists it immediately (ULID id, local RFC3339 times).
-    pub fn create(&mut self, body: Option<String>) -> Result<NoteRecord> {
+    /// A captured source, when present, becomes the note's source title/app.
+    pub fn create(
+        &mut self,
+        body: Option<String>,
+        source: Option<CapturedSource>,
+    ) -> Result<NoteRecord> {
         let id = ulid::Ulid::new().to_string();
         let now = now_rfc3339();
+        let (source_title, source_app) = match source {
+            Some(source) => (
+                (!source.title.is_empty()).then_some(source.title),
+                (!source.app.is_empty()).then_some(source.app),
+            ),
+            None => (None, None),
+        };
         let note = Note {
             id: id.clone(),
             created: now.clone(),
             updated: now,
             body: body.unwrap_or_default(),
+            source_title,
+            source_app,
             ..Default::default()
         };
         let rel_path = self.store.new_note_path(&id);
@@ -305,7 +327,7 @@ mod tests {
     fn create_save_list_delete_flow() {
         let d = tempfile::tempdir().unwrap();
         let mut c = core(d.path());
-        let rec = c.create(None).unwrap();
+        let rec = c.create(None, None).unwrap();
         let saved = c
             .save(
                 &rec.rel_path,
@@ -324,10 +346,32 @@ mod tests {
     }
 
     #[test]
+    fn create_records_captured_source() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c
+            .create(
+                None,
+                Some(CapturedSource {
+                    title: "GitHub · Settings".into(),
+                    app: "chrome.exe".into(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(rec.note.source_title.as_deref(), Some("GitHub · Settings"));
+        assert_eq!(rec.note.source_app.as_deref(), Some("chrome.exe"));
+
+        // Empty captured fields are dropped rather than stored as "".
+        let plain = c.create(None, Some(CapturedSource::default())).unwrap();
+        assert_eq!(plain.note.source_title, None);
+        assert_eq!(plain.note.source_app, None);
+    }
+
+    #[test]
     fn duplicate_prompt_once_then_ack_silences() {
         let d = tempfile::tempdir().unwrap();
         let mut c = core(d.path());
-        let a = c.create(None).unwrap();
+        let a = c.create(None, None).unwrap();
         c.save(
             &a.rel_path,
             NotePatch {
@@ -336,7 +380,7 @@ mod tests {
             },
         )
         .unwrap();
-        let b = c.create(None).unwrap();
+        let b = c.create(None, None).unwrap();
         let first = c
             .save(
                 &b.rel_path,
@@ -364,7 +408,7 @@ mod tests {
     fn empty_body_is_not_persisted() {
         let d = tempfile::tempdir().unwrap();
         let mut c = core(d.path());
-        let rec = c.create(None).unwrap();
+        let rec = c.create(None, None).unwrap();
         let r = c.save(&rec.rel_path, NotePatch::default()).unwrap();
         assert_eq!(r.record.body, "");
         assert_eq!(
@@ -377,7 +421,7 @@ mod tests {
     fn restore_reindexes_and_search_finds_notes() {
         let d = tempfile::tempdir().unwrap();
         let mut c = core(d.path());
-        let rec = c.create(None).unwrap();
+        let rec = c.create(None, None).unwrap();
         c.save(
             &rec.rel_path,
             NotePatch {

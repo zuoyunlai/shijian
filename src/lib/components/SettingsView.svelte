@@ -9,6 +9,7 @@
 
   let hotkey = $state("");
   let autostart = $state(false);
+  let captureSource = $state(true);
   let initialized = $state(false);
   let saving = $state(false);
   let saved = $state(false);
@@ -19,6 +20,7 @@
     if (settings && !initialized) {
       hotkey = settings.hotkey;
       autostart = settings.autostart;
+      captureSource = settings.captureSource;
       initialized = true;
     }
   });
@@ -50,6 +52,7 @@
       ...store.settings,
       hotkey: hotkey.trim(),
       autostart,
+      captureSource,
     });
     saving = false;
     saved = ok;
@@ -100,6 +103,20 @@
       <span>开机启动</span>
     </label>
     <span class="hint">登录系统后自动运行便签侧板</span>
+  </section>
+
+  <section class="field">
+    <label class="toggle">
+      <input
+        type="checkbox"
+        bind:checked={captureSource}
+        onchange={() => (saved = false)}
+      />
+      <span>捕获来源</span>
+    </label>
+    <span class="hint">
+      新建便签时记录当前窗口与应用，并从剪贴板记住网页链接
+    </span>
   </section>
 
   <div class="actions">

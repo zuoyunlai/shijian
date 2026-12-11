@@ -1,0 +1,181 @@
+//! Foreground-window tracker. A background thread installs a WinEvent hook for
+//! `EVENT_SYSTEM_FOREGROUND` with `WINEVENT_OUTOFCONTEXT` and pumps messages on
+//! that thread, which is how the callback is delivered without injecting into
+//! other processes. Each event records the active window's title and the file
+//! name of the owning process, skipping our own window.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW, GetWindowTextW,
+    GetWindowThreadProcessId, MSG, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+};
+
+/// The captured source is only trusted for this long after the window gained
+/// focus; a stale context means "we cannot tell where this came from".
+const MAX_AGE: Duration = Duration::from_secs(300);
+/// Final product executable name; dev builds are matched via `current_exe`.
+const SELF_EXE: &str = "sticky-panel.exe";
+const TITLE_LEN: usize = 512;
+const PATH_LEN: usize = 1024;
+
+/// Where the user was when a note was created.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureContext {
+    pub title: String,
+    pub app: String,
+    pub at: Instant,
+}
+
+/// The most recent foreground window that was not ours.
+static CONTEXT: Mutex<Option<CaptureContext>> = Mutex::new(None);
+
+/// Whether an age is within the capture window (≤ 300 s).
+pub fn is_fresh(age: Duration) -> bool {
+    age <= MAX_AGE
+}
+
+/// Whether `exe` is this application's own process. Matches the product name
+/// and, for dev builds whose binary is named differently, the running file.
+pub fn should_ignore(exe: &str) -> bool {
+    if exe.eq_ignore_ascii_case(SELF_EXE) {
+        return true;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+        .is_some_and(|name| exe.eq_ignore_ascii_case(&name))
+}
+
+/// The last foreground context, if it is both fresh and no older than
+/// `max_age`.
+pub fn recent_context(max_age: Duration) -> Option<CaptureContext> {
+    let guard = CONTEXT.lock().ok()?;
+    guard.as_ref().and_then(|context| {
+        let age = context.at.elapsed();
+        (is_fresh(age) && age <= max_age).then(|| context.clone())
+    })
+}
+
+/// Starts the tracker thread. It outlives the call and exits with the process.
+pub fn start_tracker() {
+    std::thread::spawn(|| unsafe {
+        let hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(on_foreground),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        if hook.is_invalid() {
+            eprintln!("注册前台窗口钩子失败");
+            return;
+        }
+
+        let mut message = MSG::default();
+        // GetMessageW returns >0 for a message, 0 for WM_QUIT, -1 on error.
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+
+        let _ = UnhookWinEvent(hook);
+    });
+}
+
+unsafe extern "system" fn on_foreground(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    window: HWND,
+    _object_id: i32,
+    _child_id: i32,
+    _thread_id: u32,
+    _time: u32,
+) {
+    if window.0.is_null() {
+        return;
+    }
+
+    let title = unsafe { window_title(window) };
+    let app = unsafe { window_app(window) };
+    if should_ignore(&app) {
+        return;
+    }
+
+    let context = CaptureContext {
+        title,
+        app,
+        at: Instant::now(),
+    };
+    if let Ok(mut guard) = CONTEXT.lock() {
+        *guard = Some(context);
+    }
+}
+
+unsafe fn window_title(window: HWND) -> String {
+    let mut buffer = [0u16; TITLE_LEN];
+    let len = unsafe { GetWindowTextW(window, &mut buffer) }.max(0) as usize;
+    String::from_utf16_lossy(&buffer[..len]).trim().to_owned()
+}
+
+unsafe fn window_app(window: HWND) -> String {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid as *mut u32)) };
+    if pid == 0 {
+        return String::new();
+    }
+
+    let Ok(process) =
+        (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+    else {
+        return String::new();
+    };
+    let app = unsafe { process_name(process) };
+    let _ = unsafe { CloseHandle(process) };
+    app
+}
+
+unsafe fn process_name(process: HANDLE) -> String {
+    let mut buffer = [0u16; PATH_LEN];
+    let mut size = buffer.len() as u32;
+    if unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut size,
+        )
+    }
+    .is_err()
+    {
+        return String::new();
+    }
+
+    let path = String::from_utf16_lossy(&buffer[..size as usize]);
+    path.rsplit(|c| c == '\\' || c == '/')
+        .next()
+        .unwrap_or(&path)
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn freshness_and_self_ignore() {
+        assert!(is_fresh(std::time::Duration::from_secs(299)));
+        assert!(!is_fresh(std::time::Duration::from_secs(301)));
+        assert!(should_ignore("sticky-panel.exe"));
+        assert!(!should_ignore("chrome.exe"));
+    }
+}

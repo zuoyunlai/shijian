@@ -19,7 +19,34 @@ pub fn list_notes(state: State<'_, AppState>) -> Vec<NoteRecord> {
 
 #[tauri::command]
 pub fn create_note(state: State<'_, AppState>, body: Option<String>) -> Result<NoteRecord, String> {
-    state.core.lock().unwrap().create(body).map_err(to_message)
+    // Capture the source before the note exists so the foreground window that
+    // was active a moment ago (the browser) still comes back as fresh.
+    let source = if state.settings.lock().unwrap().capture_source {
+        crate::capture::recent_context(std::time::Duration::from_secs(300)).map(|context| {
+            crate::core::CapturedSource {
+                title: context.title,
+                app: context.app,
+            }
+        })
+    } else {
+        None
+    };
+    state
+        .core
+        .lock()
+        .unwrap()
+        .create(body, source)
+        .map_err(to_message)
+}
+
+/// The `SourceURL:` of the current clipboard's `HTML Format` payload, if any.
+/// Returns `None` when source capture is disabled.
+#[tauri::command]
+pub fn clipboard_source(state: State<'_, AppState>) -> Option<String> {
+    if !state.settings.lock().unwrap().capture_source {
+        return None;
+    }
+    crate::capture::read_clipboard_source()
 }
 
 #[tauri::command]

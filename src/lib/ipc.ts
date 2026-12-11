@@ -89,6 +89,11 @@ export function createNote(body?: string): Promise<NoteRecord> {
   return invoke<NoteRecord>("create_note", { body });
 }
 
+/** `SourceURL:` of the clipboard's HTML payload, or `null` when absent. */
+export function clipboardSource(): Promise<string | null> {
+  return invoke<string | null>("clipboard_source");
+}
+
 export function getNote(relPath: string): Promise<NoteRecord> {
   return invoke<NoteRecord>("get_note", { relPath });
 }
