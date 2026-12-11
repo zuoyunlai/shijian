@@ -227,7 +227,6 @@ pub fn run() {
         )
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let settings = settings::load(&settings::settings_path());
             let root = data_root(&settings);

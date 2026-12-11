@@ -1,7 +1,14 @@
-# Tauri + SvelteKit + TypeScript
+# 便签侧板（StickyPanel）
 
-This template should help get you started developing with Tauri, SvelteKit and TypeScript in Vite.
+常驻桌面屏幕边缘的便签工具：托盘常驻、全局热键快速新建，数据以 Markdown 文件保存在本地
+（可放入 OneDrive / 坚果云等网盘目录实现多设备同步）。支持搜索、时间线浏览与重复内容清理。
 
-## Recommended IDE Setup
+## 运行与构建
 
-[VS Code](https://code.visualstudio.com/) + [Svelte](https://marketplace.visualstudio.com/items?itemName=svelte.svelte-vscode) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer).
+需要 Node.js、Rust 及 Tauri 2 的系统依赖。
+
+```bash
+npm install          # 安装前端依赖
+npm run tauri dev    # 开发模式启动
+npm run tauri build  # 构建 NSIS 安装包（输出到 src-tauri/target/release/bundle/nsis/）
+```
