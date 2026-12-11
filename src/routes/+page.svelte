@@ -64,7 +64,10 @@
         store.expanded = event.payload;
       }),
       // Focus was lost and `collapse_on_blur` is on: flush edits, then collapse.
+      // Exception: the settings screen stays expanded because native dialogs
+      // (the folder picker) steal focus, and collapsing would hide the result.
       listen("collapse-requested", () => {
+        if (store.screen === "settings") return;
         void collapsePanel();
       }),
       // The data folder changed outside this app (sync, another editor): reload
