@@ -8,6 +8,7 @@ mod index;
 mod note;
 mod settings;
 mod store;
+mod vault;
 mod watcher;
 mod window;
 

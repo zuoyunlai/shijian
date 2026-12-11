@@ -1,0 +1,192 @@
+//! 保险箱的加密原语：Argon2id 派生 KEK、AES-256-GCM 包裹/加解密。
+//!
+//! 所有密钥材料都装在 [`Zeroizing`] 里，离开作用域时会自动清零。
+
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
+use argon2::{Algorithm, Argon2, Params, Version};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use zeroize::Zeroizing;
+
+/// Argon2id 代价参数。默认 64 MiB / 3 轮 / 1 并行度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KdfParams {
+    pub m_cost: u32,
+    pub t_cost: u32,
+    pub p_cost: u32,
+}
+
+impl Default for KdfParams {
+    fn default() -> Self {
+        Self {
+            m_cost: 65536,
+            t_cost: 3,
+            p_cost: 1,
+        }
+    }
+}
+
+/// 保险箱操作错误。`Display` 为中文，前端横幅直接展示。
+#[derive(Debug, Error)]
+pub enum VaultError {
+    #[error("密码错误")]
+    WrongPassword,
+    #[error("数据已损坏")]
+    Corrupt,
+    #[error("保险箱已锁定")]
+    Locked,
+    #[error("尚未设置保险箱密码")]
+    NotConfigured,
+    #[error("读写失败：{0}")]
+    Io(#[from] std::io::Error),
+}
+
+fn cipher(key: &[u8; 32]) -> Result<Aes256Gcm, VaultError> {
+    // 32 字节恰好是 AES-256 的密钥长度，长度检查不会失败。
+    Aes256Gcm::new_from_slice(key).map_err(|_| VaultError::Corrupt)
+}
+
+fn random_nonce() -> [u8; 12] {
+    let mut nonce = [0u8; 12];
+    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    nonce
+}
+
+/// 用密码与 salt 派生 32 字节的密钥加密密钥（KEK）。
+pub fn derive_kek(
+    password: &str,
+    salt: &[u8; 16],
+    params: &KdfParams,
+) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+    let argon2 = Argon2::new(
+        Algorithm::Argon2id,
+        Version::V0x13,
+        // 参数来自 vault.json，非法只可能是文件损坏。
+        Params::new(params.m_cost, params.t_cost, params.p_cost, Some(32))
+            .map_err(|_| VaultError::Corrupt)?,
+    );
+    let mut kek = Zeroizing::new([0u8; 32]);
+    argon2
+        .hash_password_into(password.as_bytes(), salt, kek.as_mut_slice())
+        .map_err(|_| VaultError::Corrupt)?;
+    Ok(kek)
+}
+
+/// 生成 16 字节随机 salt，用于 Argon2id 派生。
+pub fn random_salt() -> [u8; 16] {
+    let mut salt = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut salt);
+    salt
+}
+
+/// 生成 32 字节随机密钥（保险箱主密钥 VMK 或将来其他用途）。
+pub fn random_key() -> Zeroizing<[u8; 32]> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    rand::rngs::OsRng.fill_bytes(key.as_mut_slice());
+    key
+}
+
+/// 用 KEK 包裹主密钥，返回随机 nonce 与密文（存入 vault.json）。
+pub fn wrap_key(kek: &[u8; 32], key: &[u8; 32]) -> Result<([u8; 12], Vec<u8>), VaultError> {
+    let nonce = random_nonce();
+    let wrapped = cipher(kek)?
+        .encrypt(Nonce::from_slice(&nonce), key.as_slice())
+        // 定长输入下加密不会失败；失败只可能是实现/内存异常。
+        .map_err(|_| VaultError::Corrupt)?;
+    Ok((nonce, wrapped))
+}
+
+/// 用 KEK 解开被包裹的主密钥。GCM 认证失败即密码错误。
+pub fn unwrap_key(
+    kek: &[u8; 32],
+    nonce: &[u8; 12],
+    wrapped: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+    let plaintext = Zeroizing::new(
+        cipher(kek)?
+            .decrypt(Nonce::from_slice(nonce), wrapped)
+            .map_err(|_| VaultError::WrongPassword)?,
+    );
+    if plaintext.len() != 32 {
+        return Err(VaultError::Corrupt);
+    }
+    let mut key = Zeroizing::new([0u8; 32]);
+    key.copy_from_slice(plaintext.as_slice());
+    Ok(key)
+}
+
+/// 用 32 字节密钥以 AES-256-GCM 加密，返回随机 nonce 与密文。
+pub fn encrypt(
+    key: &[u8; 32],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<([u8; 12], Vec<u8>), VaultError> {
+    let nonce = random_nonce();
+    let ciphertext = cipher(key)?
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
+        .map_err(|_| VaultError::Corrupt)?;
+    Ok((nonce, ciphertext))
+}
+
+/// AES-256-GCM 解密；密文被篡改或密钥/AAD 不匹配时返回 [`VaultError::Corrupt`]。
+pub fn decrypt(
+    key: &[u8; 32],
+    aad: &[u8],
+    nonce: &[u8; 12],
+    ciphertext: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    let plaintext = cipher(key)?
+        .decrypt(
+            Nonce::from_slice(nonce),
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
+        .map_err(|_| VaultError::Corrupt)?;
+    Ok(Zeroizing::new(plaintext))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrap_unwrap_roundtrip() {
+        let kek = derive_kek("correct horse", &[7u8; 16], &KdfParams::default()).unwrap();
+        let key = random_key();
+        let (nonce, wrapped) = wrap_key(&kek, &key).unwrap();
+        let back = unwrap_key(&kek, &nonce, &wrapped).unwrap();
+        assert_eq!(back.as_ref(), key.as_ref());
+    }
+
+    #[test]
+    fn wrong_password_and_tampering_fail() {
+        let salt = [1u8; 16];
+        let kek = derive_kek("pw", &salt, &KdfParams::default()).unwrap();
+        let other = derive_kek("pw2", &salt, &KdfParams::default()).unwrap();
+        let key = random_key();
+        let (nonce, wrapped) = wrap_key(&kek, &key).unwrap();
+        assert!(matches!(unwrap_key(&other, &nonce, &wrapped), Err(VaultError::WrongPassword)));
+        let mut bad = wrapped.clone();
+        bad[0] ^= 1;
+        assert!(unwrap_key(&kek, &nonce, &bad).is_err());
+    }
+
+    #[test]
+    fn aad_binds_ciphertext() {
+        let key = random_key();
+        let (n, ct) = encrypt(&key, b"note-a", b"secret").unwrap();
+        assert_eq!(&*decrypt(&key, b"note-a", &n, &ct).unwrap(), b"secret");
+        assert!(matches!(decrypt(&key, b"note-b", &n, &ct), Err(VaultError::Corrupt)));
+    }
+}
