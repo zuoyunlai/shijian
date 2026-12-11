@@ -429,22 +429,26 @@ impl Core {
     }
 
     /// True when every non-empty path was written by this process within
-    /// [`SELF_WRITE_TTL`]. Matched entries are consumed, so a later identical
-    /// (external) event is no longer suppressed.
+    /// [`SELF_WRITE_TTL`]. Duplicate paths count once (an overwrite on Windows
+    /// reports the target both as removed and as modified). Entries are consumed
+    /// only when every unique path matches, so a later identical (external)
+    /// event is no longer suppressed while a partial batch consumes nothing.
     pub fn is_self_write(&mut self, paths: &[PathBuf]) -> bool {
         self.prune_self_writes();
-        let mut saw_path = false;
-        let mut all_own = true;
-        for path in paths {
-            if path.as_os_str().is_empty() {
-                continue;
-            }
-            saw_path = true;
-            if self.self_writes.remove(path).is_none() {
-                all_own = false;
-            }
+        let unique: HashSet<&PathBuf> = paths
+            .iter()
+            .filter(|path| !path.as_os_str().is_empty())
+            .collect();
+        if unique.is_empty() {
+            return false;
         }
-        saw_path && all_own
+        if !unique.iter().all(|path| self.self_writes.contains_key(*path)) {
+            return false;
+        }
+        for path in unique {
+            self.self_writes.remove(path);
+        }
+        true
     }
 
     fn upsert(&mut self, rel: &str, note: &Note) {
@@ -773,6 +777,28 @@ mod tests {
         assert!(c.is_self_write(&[own.clone()]));
         assert!(!c.is_self_write(&[own]));
         assert!(!c.is_self_write(&[d.path().join("notes/foreign.md")]));
+    }
+
+    /// A Windows overwrite (temp file + rename) reports both `Remove(target)`
+    /// and `Modify(Name(To), target)` for the same path, so the watcher batch
+    /// can repeat it. Repeated paths must not consume the record more than once.
+    #[test]
+    fn self_write_dedupes_repeated_paths() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(None, None).unwrap();
+        c.save(
+            &rec.rel_path,
+            NotePatch {
+                body: "own write".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let own = d.path().join(&rec.rel_path);
+        assert!(c.is_self_write(&[own.clone(), own.clone(), own.clone()]));
+        assert!(!c.is_self_write(&[own]));
     }
 
     #[test]

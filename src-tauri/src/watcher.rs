@@ -119,6 +119,10 @@ pub fn start_watcher(
                 }
             }
 
+            // An atomic overwrite on Windows reports the target twice (removed
+            // and modified), so collapse repeated paths before handing them on.
+            changed.sort();
+            changed.dedup();
             let changed: Vec<PathBuf> = changed
                 .into_iter()
                 .filter(|path| !should_ignore(path))

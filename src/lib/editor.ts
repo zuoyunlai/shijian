@@ -6,7 +6,6 @@
 
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { documentDir, join } from "@tauri-apps/api/path";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { Marked } from "marked";
 import { getSettings, savePastedImage } from "./ipc";
 
