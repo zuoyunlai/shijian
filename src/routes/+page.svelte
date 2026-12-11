@@ -10,6 +10,7 @@
     collapsePanel,
     createNote,
     editingNote,
+    expandPanel,
     loadNotes,
     openSettings,
     store,
@@ -17,16 +18,28 @@
 
   const editing = $derived(editingNote());
 
+  // Backend requests can arrive while the panel is collapsed to the 12px
+  // handle; expand first so the user actually sees the result.
+  async function newNoteFromBackend(): Promise<void> {
+    await expandPanel();
+    await createNote();
+  }
+
+  async function openSettingsFromBackend(): Promise<void> {
+    await expandPanel();
+    await openSettings();
+  }
+
   onMount(() => {
     void loadNotes();
 
     // Tray menu, single-instance and global hotkey requests from the backend.
     const listeners = Promise.all([
       listen("new-note-requested", () => {
-        void createNote();
+        void newNoteFromBackend();
       }),
       listen("open-settings-requested", () => {
-        void openSettings();
+        void openSettingsFromBackend();
       }),
       // The backend owns the window geometry; mirror its state here.
       listen<boolean>("panel-expanded-changed", (event) => {
