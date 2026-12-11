@@ -1,25 +1,24 @@
-/** Fixed palette → CSS mapping shared by cards, the timeline dots and the menu. */
+/** Fixed palette → class mapping shared by cards, the timeline dots and the menu.
+ *  The actual tints live as CSS variables in theme.css so light/dark each get
+ *  their own paper. */
 
 import type { NoteRecord } from "./ipc";
 
 export interface NoteColor {
   /** Stored front-matter value (`Note.color`); one of the seven palette keys. */
   key: string;
-  hex: string;
   /** Chinese label used for the swatch tooltip / aria-label. */
   label: string;
-  /** Charcoal needs light text; every other color uses the default dark text. */
-  dark: boolean;
 }
 
 export const NOTE_COLORS: readonly NoteColor[] = [
-  { key: "yellow", hex: "#fdf3c7", label: "黄", dark: false },
-  { key: "green", hex: "#d9f2dc", label: "绿", dark: false },
-  { key: "pink", hex: "#fbdde8", label: "粉", dark: false },
-  { key: "purple", hex: "#efe4fb", label: "紫", dark: false },
-  { key: "blue", hex: "#dcebfb", label: "蓝", dark: false },
-  { key: "gray", hex: "#eceaea", label: "灰", dark: false },
-  { key: "charcoal", hex: "#5a5a5a", label: "深灰", dark: true },
+  { key: "yellow", label: "黄" },
+  { key: "green", label: "绿" },
+  { key: "pink", label: "粉" },
+  { key: "purple", label: "紫" },
+  { key: "blue", label: "蓝" },
+  { key: "gray", label: "灰" },
+  { key: "charcoal", label: "深灰" },
 ];
 
 /** Default color per category when the note has no explicit color. */

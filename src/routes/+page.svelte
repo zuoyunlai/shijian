@@ -20,6 +20,7 @@
     refreshNotes,
     store,
   } from "$lib/stores.svelte";
+  import { applyAppearance } from "$lib/theme";
 
   const editing = $derived(editingNote());
   /** First run (or settings reset): show the data-directory wizard. */
@@ -49,6 +50,9 @@
   }
 
   onMount(() => {
+    // Paint the default appearance immediately so a dark system does not flash
+    // the light palette before settings arrive.
+    applyAppearance("system", "ink");
     void initialize();
 
     // Tray menu, single-instance and global hotkey requests from the backend.
@@ -114,21 +118,6 @@
 {/if}
 
 <style>
-  :global(html, body) {
-    margin: 0;
-    min-height: 100%;
-    background: #f7f4fc;
-  }
-
-  :global(body) {
-    color: #2f2a3a;
-    font-family:
-      -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei",
-      "PingFang SC", "Hiragino Sans GB", sans-serif;
-    font-size: 14px;
-    -webkit-font-smoothing: antialiased;
-  }
-
   .panel {
     display: flex;
     flex-direction: column;
@@ -138,20 +127,22 @@
     min-height: 100vh;
     margin: 0 auto;
     padding: 12px 14px 20px;
+    background: var(--background);
+    color: var(--foreground);
   }
 
   .error {
     margin: 8px 0 0;
-    padding: 6px 10px;
+    padding: 7px 10px;
     border-radius: 8px;
-    background: #fbeaea;
-    color: #b23b3b;
+    background: color-mix(in oklab, var(--destructive) 12%, transparent);
+    color: var(--destructive);
     font-size: 12px;
   }
 
   .loading {
     margin: 24px 0;
-    color: #8a819d;
+    color: var(--muted-foreground);
     font-size: 13px;
     text-align: center;
   }

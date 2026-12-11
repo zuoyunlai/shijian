@@ -4,14 +4,17 @@
 
 import * as ipc from "./ipc";
 import { SvelteSet } from "svelte/reactivity";
+import { applyAppearance } from "./theme";
 import type {
   AppSettings,
   DataDirMode,
   DuplicateInfo,
   NotePatch,
   NoteRecord,
+  PaletteId,
   SaveResult,
   ScanResult,
+  ThemeMode,
 } from "./ipc";
 
 export type PanelView = "list" | "timeline";
@@ -261,6 +264,7 @@ export async function openSettings(): Promise<void> {
   store.screen = "settings";
   try {
     store.settings = await ipc.getSettings();
+    applyAppearance(store.settings.theme, store.settings.palette);
   } catch (error) {
     store.error = describeError(error);
   }
@@ -274,6 +278,22 @@ export async function loadSettings(): Promise<void> {
   store.error = null;
   try {
     store.settings = await ipc.getSettings();
+    applyAppearance(store.settings.theme, store.settings.palette);
+  } catch (error) {
+    store.error = describeError(error);
+  }
+}
+
+/** Appearance choices apply immediately and persist right away. */
+export async function setAppearance(
+  theme: ThemeMode,
+  palette: PaletteId,
+): Promise<void> {
+  if (!store.settings) return;
+  store.settings = { ...store.settings, theme, palette };
+  applyAppearance(theme, palette);
+  try {
+    await ipc.saveSettings(store.settings);
   } catch (error) {
     store.error = describeError(error);
   }

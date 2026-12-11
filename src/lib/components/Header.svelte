@@ -65,7 +65,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding-bottom: 10px;
+    padding-bottom: 12px;
   }
 
   .new {
@@ -73,18 +73,20 @@
     align-items: center;
     gap: 6px;
     flex: none;
-    padding: 6px 14px;
+    padding: 7px 14px;
     border: none;
-    border-radius: 999px;
-    background: #8b6ed6;
-    color: #fff;
+    border-radius: 10px;
+    background: var(--primary);
+    color: var(--primary-foreground);
     font: inherit;
     font-size: 13px;
+    font-weight: 600;
+    box-shadow: var(--shadow-raised);
     cursor: pointer;
   }
 
   .new:hover {
-    background: #7a5cc8;
+    background: color-mix(in oklab, var(--primary) 88%, var(--foreground));
   }
 
   .plus {
@@ -92,33 +94,21 @@
     line-height: 1;
   }
 
-  .collapse {
-    display: inline-flex;
-    flex: none;
-    padding: 6px;
-    border: none;
-    border-radius: 8px;
-    background: transparent;
-    color: #6f6585;
-    cursor: pointer;
-  }
-
-  .collapse:hover {
-    background: #ece5f7;
-  }
-
+  .collapse,
   .gear {
     display: inline-flex;
     flex: none;
     padding: 6px;
     border: none;
-    border-radius: 8px;
+    border-radius: 9px;
     background: transparent;
-    color: #6f6585;
+    color: var(--muted-foreground);
     cursor: pointer;
   }
 
+  .collapse:hover,
   .gear:hover {
-    background: #ece5f7;
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 </style>

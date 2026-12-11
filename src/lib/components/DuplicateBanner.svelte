@@ -50,10 +50,10 @@
     gap: 8px;
     margin-bottom: 10px;
     padding: 8px 10px;
-    border: 1px solid #f0d6a8;
+    border: 1px solid color-mix(in oklab, var(--primary) 18%, transparent);
     border-radius: 10px;
-    background: #fdf3df;
-    color: #7a5a1f;
+    background: var(--primary-surface);
+    color: var(--foreground);
     font-size: 12px;
   }
 
@@ -82,25 +82,26 @@
   }
 
   .jump {
-    background: #f3e3bd;
-    color: #6b4f16;
+    background: transparent;
+    color: var(--foreground);
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 18%, transparent);
   }
 
   .jump:hover {
-    background: #ecd7a5;
+    background: color-mix(in oklab, var(--foreground) 8%, transparent);
   }
 
   .keep {
-    background: #7d63b8;
-    color: #fff;
+    background: var(--primary);
+    color: var(--primary-foreground);
   }
 
   .keep:hover:not(:disabled) {
-    background: #6b52a3;
+    background: color-mix(in oklab, var(--primary) 88%, var(--foreground));
   }
 
   .keep:disabled {
-    background: #cfc5e2;
+    opacity: 0.55;
     cursor: default;
   }
 </style>

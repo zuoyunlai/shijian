@@ -1,0 +1,422 @@
+/*
+ * 拾笺 appearance tokens.
+ *
+ * Surface model borrowed from Zoder's desktop shell, from the desk up:
+ *   canvas  -> --background   the panel's paper
+ *   panel   -> --panel        toolbar / recessed rails
+ *   content -> --card         notes, settings groups
+ *   float   -> --popover      menus, swatches
+ * Each plane carries its own edge so a floating layer reads as "above"
+ * without leaning on one soft shadow.
+ *
+ * Palettes mirror Zoder's built-in set (墨白 / 琥珀 / 苔绿 / 靛蓝) plus 青莲;
+ * the mode class `.dark` is toggled by src/lib/theme.ts.
+ */
+
+:root {
+  --radius: 0.75rem;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-lg: var(--radius);
+
+  /* 墨白 (ink) — default monochrome palette. */
+  --background: #fafafa;
+  --foreground: #18181b;
+
+  --card: #ffffff;
+  --card-foreground: #18181b;
+
+  --popover: #ffffff;
+  --popover-foreground: #18181b;
+  --popover-border: #e4e4e7;
+
+  --primary: #18181b;
+  --primary-foreground: #ffffff;
+  --primary-surface: color-mix(in oklab, var(--primary) 12%, var(--card));
+  --primary-surface-hover: color-mix(in oklab, var(--primary) 18%, var(--card));
+
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+
+  --muted: #f4f4f5;
+  --muted-foreground: #71717a;
+
+  --accent: #f4f4f5;
+  --accent-foreground: #18181b;
+
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+
+  --border: #e4e4e7;
+  --input: #e4e4e7;
+  --ring: #a1a1aa;
+
+  --panel: #f4f4f5;
+  --panel-foreground: #18181b;
+  --panel-border: #e4e4e7;
+
+  --shadow-raised:
+    0 1px 2px oklch(0.2 0.02 260 / 6%),
+    0 4px 14px -6px oklch(0.2 0.02 260 / 10%);
+  --shadow-popover:
+    0 0 0 1px oklch(0.2 0.02 260 / 5%),
+    0 2px 6px oklch(0.2 0.02 260 / 7%),
+    0 16px 40px -12px oklch(0.2 0.02 260 / 22%);
+  --overlay: oklch(0.16 0.02 260 / 38%);
+
+  /* Sticky-note paper classes: the card color carries its own foreground. */
+.note-color-yellow { background: var(--note-yellow-bg); color: var(--note-yellow-fg); }
+.note-color-green { background: var(--note-green-bg); color: var(--note-green-fg); }
+.note-color-pink { background: var(--note-pink-bg); color: var(--note-pink-fg); }
+.note-color-purple { background: var(--note-purple-bg); color: var(--note-purple-fg); }
+.note-color-blue { background: var(--note-blue-bg); color: var(--note-blue-fg); }
+.note-color-gray { background: var(--note-gray-bg); color: var(--note-gray-fg); }
+.note-color-charcoal { background: var(--note-charcoal-bg); color: var(--note-charcoal-fg); }
+
+/* Sticky-note tints (content-level accents, one per card color). */
+  --note-yellow-bg: #fdf3c7;
+  --note-yellow-fg: #33301f;
+  --note-green-bg: #d9f2dc;
+  --note-green-fg: #1f3326;
+  --note-pink-bg: #fbdde8;
+  --note-pink-fg: #3a2430;
+  --note-purple-bg: #efe4fb;
+  --note-purple-fg: #2f2540;
+  --note-blue-bg: #dcebfb;
+  --note-blue-fg: #1f2f42;
+  --note-gray-bg: #eceaea;
+  --note-gray-fg: #2c2c2e;
+  --note-charcoal-bg: #5a5a5a;
+  --note-charcoal-fg: #f5f5f5;
+}
+
+.dark {
+  --background: #0c0d10;
+  --foreground: #f5f5f6;
+
+  --card: #14151a;
+  --card-foreground: #f5f5f6;
+
+  --popover: #1c1d23;
+  --popover-foreground: #f5f5f6;
+  --popover-border: #2f3038;
+
+  --primary: #f5f5f6;
+  --primary-foreground: #18181b;
+  --primary-surface: color-mix(in oklab, var(--primary) 16%, var(--card));
+  --primary-surface-hover: color-mix(in oklab, var(--primary) 22%, var(--card));
+
+  --secondary: #1c1d23;
+  --secondary-foreground: #f5f5f6;
+
+  --muted: #1c1d23;
+  --muted-foreground: #8b8b96;
+
+  --accent: #27272f;
+  --accent-foreground: #f5f5f6;
+
+  --destructive: #ef4444;
+  --destructive-foreground: #18181b;
+
+  --border: #2a2b32;
+  --input: #3f3f46;
+  --ring: #a1a1aa;
+
+  --panel: #111217;
+  --panel-foreground: #f5f5f6;
+  --panel-border: #2a2b32;
+
+  --shadow-raised:
+    0 1px 2px oklch(0 0 0 / 30%),
+    0 6px 18px -8px oklch(0 0 0 / 45%);
+  --shadow-popover:
+    0 0 0 1px oklch(1 0 0 / 7%),
+    0 4px 14px oklch(0 0 0 / 40%),
+    0 20px 48px -12px oklch(0 0 0 / 55%);
+  --overlay: oklch(0.08 0.01 260 / 62%);
+
+  --note-yellow-bg: #3a3320;
+  --note-yellow-fg: #f3e9c6;
+  --note-green-bg: #22352a;
+  --note-green-fg: #d9f2dc;
+  --note-pink-bg: #3a2733;
+  --note-pink-fg: #fbdde8;
+  --note-purple-bg: #2f2a44;
+  --note-purple-fg: #efe4fb;
+  --note-blue-bg: #1e2c3f;
+  --note-blue-fg: #dcebfb;
+  --note-gray-bg: #2a2c31;
+  --note-gray-fg: #e8e8ea;
+  --note-charcoal-bg: #4a4a4a;
+  --note-charcoal-fg: #f2f2f2;
+}
+
+/* 琥珀 — amber. */
+:root[data-palette="amber"] {
+  --background: #fdfbf7;
+  --foreground: #2b2622;
+  --card: #fffdf9;
+  --card-foreground: #2b2622;
+  --popover: #fffdf9;
+  --popover-foreground: #2b2622;
+  --popover-border: #e6dccb;
+  --primary: #a9683e;
+  --primary-foreground: #fffdf9;
+  --secondary: #f5eee3;
+  --secondary-foreground: #2b2622;
+  --muted: #f5eee3;
+  --muted-foreground: #8c8177;
+  --accent: #f5eee3;
+  --accent-foreground: #2b2622;
+  --border: #e6dccb;
+  --input: #e6dccb;
+  --ring: #a9683e;
+  --panel: #faf6ef;
+  --panel-foreground: #2b2622;
+  --panel-border: #e6dccb;
+}
+
+.dark[data-palette="amber"] {
+  --background: #1a1613;
+  --foreground: #f5efe8;
+  --card: #221d19;
+  --card-foreground: #f5efe8;
+  --popover: #2b241f;
+  --popover-foreground: #f5efe8;
+  --popover-border: #3d332b;
+  --primary: #d8a77d;
+  --primary-foreground: #221d19;
+  --secondary: #2b241f;
+  --secondary-foreground: #f5efe8;
+  --muted: #2b241f;
+  --muted-foreground: #9a8d80;
+  --accent: #2b241f;
+  --accent-foreground: #f5efe8;
+  --border: #332c26;
+  --input: #4a4037;
+  --ring: #d8a77d;
+  --panel: #14110f;
+  --panel-foreground: #f5efe8;
+  --panel-border: #332c26;
+}
+
+/* 苔绿 — forest. */
+:root[data-palette="forest"] {
+  --background: #f9fbf7;
+  --foreground: #1f2a22;
+  --card: #fcfdfa;
+  --card-foreground: #1f2a22;
+  --popover: #fcfdfa;
+  --popover-foreground: #1f2a22;
+  --popover-border: #dbe5d4;
+  --primary: #4f7a42;
+  --primary-foreground: #fcfdfa;
+  --secondary: #edf3e8;
+  --secondary-foreground: #1f2a22;
+  --muted: #edf3e8;
+  --muted-foreground: #7a8a7e;
+  --accent: #edf3e8;
+  --accent-foreground: #1f2a22;
+  --border: #dbe5d4;
+  --input: #dbe5d4;
+  --ring: #4f7a42;
+  --panel: #f4f8f0;
+  --panel-foreground: #1f2a22;
+  --panel-border: #dbe5d4;
+}
+
+.dark[data-palette="forest"] {
+  --background: #131b16;
+  --foreground: #eef5ef;
+  --card: #1a241d;
+  --card-foreground: #eef5ef;
+  --popover: #1d2a22;
+  --popover-foreground: #eef5ef;
+  --popover-border: #2c3b31;
+  --primary: #9ac4a3;
+  --primary-foreground: #131b16;
+  --secondary: #1d2a22;
+  --secondary-foreground: #eef5ef;
+  --muted: #1a241d;
+  --muted-foreground: #8ba091;
+  --accent: #1d2a22;
+  --accent-foreground: #eef5ef;
+  --border: #243029;
+  --input: #35473b;
+  --ring: #9ac4a3;
+  --panel: #0d1310;
+  --panel-foreground: #eef5ef;
+  --panel-border: #243029;
+}
+
+/* 靛蓝 — indigo. */
+:root[data-palette="indigo"] {
+  --background: #f8fafc;
+  --foreground: #1a2330;
+  --card: #fbfcfe;
+  --card-foreground: #1a2330;
+  --popover: #fbfcfe;
+  --popover-foreground: #1a2330;
+  --popover-border: #dbe3ee;
+  --primary: #3f66a3;
+  --primary-foreground: #fbfcfe;
+  --secondary: #eef2f8;
+  --secondary-foreground: #1a2330;
+  --muted: #eef2f8;
+  --muted-foreground: #74839a;
+  --accent: #eef2f8;
+  --accent-foreground: #1a2330;
+  --border: #dbe3ee;
+  --input: #dbe3ee;
+  --ring: #3f66a3;
+  --panel: #f3f6fb;
+  --panel-foreground: #1a2330;
+  --panel-border: #dbe3ee;
+}
+
+.dark[data-palette="indigo"] {
+  --background: #121924;
+  --foreground: #eef3fa;
+  --card: #18212e;
+  --card-foreground: #eef3fa;
+  --popover: #1b2533;
+  --popover-foreground: #eef3fa;
+  --popover-border: #2a3a50;
+  --primary: #8fb3e0;
+  --primary-foreground: #121924;
+  --secondary: #1b2533;
+  --secondary-foreground: #eef3fa;
+  --muted: #18212e;
+  --muted-foreground: #8a9bb2;
+  --accent: #1b2533;
+  --accent-foreground: #eef3fa;
+  --border: #223044;
+  --input: #33465e;
+  --ring: #8fb3e0;
+  --panel: #0c1118;
+  --panel-foreground: #eef3fa;
+  --panel-border: #223044;
+}
+
+/* 青莲 — violet, the panel's previous accent, carried into the same model. */
+:root[data-palette="violet"] {
+  --background: #faf8fd;
+  --foreground: #241f33;
+  --card: #ffffff;
+  --card-foreground: #241f33;
+  --popover: #ffffff;
+  --popover-foreground: #241f33;
+  --popover-border: #e9e2f4;
+  --primary: #6d5bd0;
+  --primary-foreground: #ffffff;
+  --secondary: #f4effc;
+  --secondary-foreground: #241f33;
+  --muted: #f4effc;
+  --muted-foreground: #7c7490;
+  --accent: #f4effc;
+  --accent-foreground: #241f33;
+  --border: #e7e0f2;
+  --input: #e7e0f2;
+  --ring: #6d5bd0;
+  --panel: #f6f2fc;
+  --panel-foreground: #241f33;
+  --panel-border: #e7e0f2;
+}
+
+.dark[data-palette="violet"] {
+  --background: #141220;
+  --foreground: #f2effa;
+  --card: #1c1929;
+  --card-foreground: #f2effa;
+  --popover: #221e31;
+  --popover-foreground: #f2effa;
+  --popover-border: #302a44;
+  --primary: #b3a1f0;
+  --primary-foreground: #141220;
+  --secondary: #221e31;
+  --secondary-foreground: #f2effa;
+  --muted: #1c1929;
+  --muted-foreground: #948caa;
+  --accent: #221e31;
+  --accent-foreground: #f2effa;
+  --border: #2c2740;
+  --input: #3d3654;
+  --ring: #b3a1f0;
+  --panel: #100e1a;
+  --panel-foreground: #f2effa;
+  --panel-border: #2c2740;
+}
+
+/* ---- Base ---------------------------------------------------------------- */
+
+html {
+  color-scheme: light;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 14px;
+  line-height: 1.45;
+  font-family:
+    "Segoe UI Variable Text",
+    "Segoe UI",
+    system-ui,
+    -apple-system,
+    "Microsoft YaHei UI",
+    "PingFang SC",
+    sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04";
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--primary) 24%, transparent);
+}
+
+/* Slim, quiet scrollbars that belong to the surface. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--foreground) 22%, transparent)
+    transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

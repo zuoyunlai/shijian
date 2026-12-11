@@ -19,6 +19,10 @@ pub struct AppSettings {
     pub favicon: bool,
     pub autostart: bool,
     pub always_on_top: bool,
+    /// "light" | "dark" | "system".
+    pub theme: String,
+    /// "ink" | "amber" | "forest" | "indigo" | "violet".
+    pub palette: String,
 }
 
 impl Default for AppSettings {
@@ -32,6 +36,8 @@ impl Default for AppSettings {
             favicon: true,
             autostart: false,
             always_on_top: true,
+            theme: "system".into(),
+            palette: "ink".into(),
         }
     }
 }

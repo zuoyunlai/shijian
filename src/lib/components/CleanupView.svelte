@@ -236,60 +236,62 @@
   h2 {
     flex: 1;
     margin: 0;
-    color: #322c40;
+    color: var(--foreground);
     font-size: 15px;
     font-weight: 600;
   }
 
   .back {
-    padding: 4px 6px;
+    padding: 4px 8px;
     border: none;
     border-radius: 8px;
     background: transparent;
-    color: #6f5aa8;
+    color: var(--muted-foreground);
     font: inherit;
     font-size: 13px;
     cursor: pointer;
   }
 
   .back:hover {
-    background: #ece5f7;
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 
   .refresh {
     padding: 4px 10px;
-    border: 1px solid #d9cfea;
+    border: 1px solid var(--input);
     border-radius: 8px;
-    background: #fff;
-    color: #5b4a78;
+    background: var(--card);
+    color: var(--foreground);
     font: inherit;
     font-size: 12px;
     cursor: pointer;
   }
 
   .refresh:hover:not(:disabled) {
-    background: #ece5f7;
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 
   .refresh:disabled {
-    color: #b3aac4;
+    opacity: 0.55;
     cursor: default;
   }
 
   .hint,
   .empty {
     margin: 32px 0;
-    color: #8a819d;
+    color: var(--muted-foreground);
     font-size: 13px;
     text-align: center;
   }
 
   .error {
     margin: 0;
-    padding: 6px 10px;
+    padding: 7px 10px;
     border-radius: 8px;
-    background: #fbeaea;
-    color: #b23b3b;
+    background: color-mix(in oklab, var(--destructive) 12%, transparent);
+    color: var(--destructive);
     font-size: 12px;
   }
 
@@ -304,7 +306,7 @@
     align-items: center;
     gap: 6px;
     margin: 4px 0 0;
-    color: #5b4a78;
+    color: var(--foreground);
     font-size: 13px;
     font-weight: 600;
   }
@@ -312,16 +314,16 @@
   .count {
     padding: 0 7px;
     border-radius: 999px;
-    background: #ece5f7;
-    color: #7d63b8;
+    background: var(--primary-surface);
+    color: var(--primary);
     font-size: 11px;
   }
 
   .group {
     padding: 10px;
-    border: 1px solid #e6def2;
+    border: 1px solid var(--border);
     border-radius: 12px;
-    background: #fff;
+    background: var(--card);
   }
 
   .notes {
@@ -331,7 +333,7 @@
   }
 
   .note + .note {
-    border-top: 1px dashed #ece5f7;
+    border-top: 1px dashed var(--border);
   }
 
   .note-label {
@@ -346,7 +348,7 @@
     flex: none;
     width: 15px;
     height: 15px;
-    accent-color: #7d63b8;
+    accent-color: var(--primary);
   }
 
   .note-body {
@@ -361,7 +363,7 @@
     flex: 1;
     min-width: 0;
     overflow: hidden;
-    color: #322c40;
+    color: var(--foreground);
     font-size: 13px;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -369,8 +371,9 @@
 
   .note-time {
     flex: none;
-    color: #857a9c;
+    color: var(--muted-foreground);
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
   }
 
   .group-actions {
@@ -382,37 +385,38 @@
 
   .group-actions button {
     padding: 5px 10px;
-    border: 1px solid #d9cfea;
+    border: 1px solid var(--input);
     border-radius: 8px;
-    background: #fdfbff;
-    color: #5b4a78;
+    background: var(--background);
+    color: var(--foreground);
     font: inherit;
     font-size: 12px;
     cursor: pointer;
   }
 
   .group-actions button:hover:not(:disabled) {
-    background: #ece5f7;
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 
   .group-actions button:disabled {
-    color: #b3aac4;
-    border-color: #ece5f7;
+    opacity: 0.55;
     cursor: default;
   }
 
   .group-actions .danger {
-    color: #b23b3b;
-    border-color: #f0d6d6;
+    color: var(--destructive);
+    border-color: color-mix(in oklab, var(--destructive) 35%, transparent);
   }
 
   .group-actions .danger:hover:not(:disabled) {
-    background: #fbeaea;
+    background: color-mix(in oklab, var(--destructive) 12%, transparent);
+    color: var(--destructive);
   }
 
   .warn {
     margin: 6px 0 0;
-    color: #b23b3b;
+    color: var(--destructive);
     font-size: 11px;
   }
 </style>

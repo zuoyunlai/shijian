@@ -1,13 +1,15 @@
 <script lang="ts">
   import CleanupView from "./CleanupView.svelte";
   import { pickDirectory, scanDataDir } from "$lib/ipc";
-  import type { Edge, ScanResult } from "$lib/ipc";
+  import type { Edge, PaletteId, ScanResult, ThemeMode } from "$lib/ipc";
   import {
     closeSettings,
     saveSettings,
+    setAppearance,
     store,
     switchDataDir,
   } from "$lib/stores.svelte";
+  import { PALETTES, paletteAccent, THEME_MODES } from "$lib/theme";
 
   const dataDir = $derived(
     store.settings
@@ -147,6 +149,17 @@
     saving = false;
     saved = ok;
   }
+
+  // Appearance applies and persists immediately, independently of 保存.
+  async function chooseTheme(mode: ThemeMode): Promise<void> {
+    if (!store.settings) return;
+    await setAppearance(mode, store.settings.palette);
+  }
+
+  async function choosePalette(palette: PaletteId): Promise<void> {
+    if (!store.settings) return;
+    await setAppearance(store.settings.theme, palette);
+  }
 </script>
 
 {#if showCleanup}
@@ -220,6 +233,42 @@
         </div>
       </div>
     {/if}
+  </section>
+
+  <section class="field">
+    <span class="label">外观</span>
+    <div class="segmented" role="group" aria-label="外观模式">
+      {#each THEME_MODES as mode (mode.id)}
+        <button
+          type="button"
+          class="segment"
+          class:active={(store.settings?.theme ?? "system") === mode.id}
+          aria-pressed={(store.settings?.theme ?? "system") === mode.id}
+          onclick={() => void chooseTheme(mode.id)}
+        >
+          {mode.label}
+        </button>
+      {/each}
+    </div>
+    <div class="palettes" role="group" aria-label="主题色">
+      {#each PALETTES as palette (palette.id)}
+        <button
+          type="button"
+          class="palette-option"
+          class:active={(store.settings?.palette ?? "ink") === palette.id}
+          aria-pressed={(store.settings?.palette ?? "ink") === palette.id}
+          onclick={() => void choosePalette(palette.id)}
+        >
+          <span
+            class="swatch-dot"
+            style:background={paletteAccent(palette.id)}
+            aria-hidden="true"
+          ></span>
+          {palette.label}
+        </button>
+      {/each}
+    </div>
+    <span class="hint">主题色应用于按钮、选中态和侧边把手</span>
   </section>
 
   <section class="field">
@@ -343,56 +392,65 @@
     flex: 1;
     flex-direction: column;
     gap: 10px;
+    min-width: 0;
     min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-right: 2px;
   }
 
   .bar {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 2px 0 14px;
+    padding: 2px 0 8px;
   }
 
   h2 {
     margin: 0;
-    color: #322c40;
+    color: var(--foreground);
     font-size: 15px;
     font-weight: 600;
   }
 
   .back {
-    padding: 4px 6px;
+    padding: 4px 8px;
     border: none;
     border-radius: 8px;
     background: transparent;
-    color: #6f5aa8;
+    color: var(--muted-foreground);
     font: inherit;
     font-size: 13px;
     cursor: pointer;
   }
 
   .back:hover {
-    background: #ece5f7;
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 
   .field {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 5px;
+    min-width: 0;
     padding: 12px;
-    border: 1px solid #e6def2;
+    border: 1px solid var(--border);
     border-radius: 12px;
-    background: #fff;
+    background: var(--card);
+    color: var(--card-foreground);
   }
 
   .label {
-    color: #8a819d;
+    color: var(--muted-foreground);
     font-size: 12px;
   }
 
   .value {
+    min-width: 0;
     overflow-wrap: anywhere;
-    color: #322c40;
+    word-break: break-all;
+    color: var(--foreground);
     font-size: 13px;
   }
 
@@ -400,24 +458,24 @@
     box-sizing: border-box;
     width: 100%;
     padding: 8px 10px;
-    border: 1px solid #d9cfea;
+    border: 1px solid var(--input);
     border-radius: 8px;
-    background: #fdfbff;
-    color: #322c40;
+    background: var(--background);
+    color: var(--foreground);
     font: inherit;
     font-size: 13px;
   }
 
   .input:focus {
-    border-color: #a58fd8;
-    outline: 2px solid #ded2f3;
+    border-color: var(--ring);
+    outline: 2px solid color-mix(in oklab, var(--ring) 24%, transparent);
   }
 
   .toggle {
     display: flex;
     align-items: center;
     gap: 8px;
-    color: #322c40;
+    color: var(--foreground);
     font-size: 13px;
     cursor: pointer;
   }
@@ -425,16 +483,16 @@
   .toggle input {
     width: 16px;
     height: 16px;
-    accent-color: #7d63b8;
+    accent-color: var(--primary);
   }
 
   .hint {
-    color: #8a819d;
+    color: var(--muted-foreground);
     font-size: 12px;
   }
 
   .hint.error {
-    color: #b23b3b;
+    color: var(--destructive);
   }
 
   .hint.success {
@@ -443,6 +501,79 @@
 
   .hint.warn {
     color: #9a6b1f;
+  }
+
+  /* Appearance: a segmented mode switch and the accent swatches. */
+  .segmented {
+    display: flex;
+    gap: 2px;
+    min-width: 0;
+    padding: 2px;
+    border-radius: 10px;
+    background: var(--panel);
+  }
+
+  .segment {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 6px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .segment:hover {
+    color: var(--foreground);
+  }
+
+  .segment.active {
+    background: var(--primary-surface);
+    color: var(--primary);
+    font-weight: 600;
+  }
+
+  .palettes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 4px;
+  }
+
+  .palette-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px 4px 6px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .palette-option:hover {
+    color: var(--foreground);
+    background: var(--accent);
+  }
+
+  .palette-option.active {
+    border-color: var(--primary);
+    color: var(--foreground);
+    box-shadow: 0 0 0 1px var(--primary);
+  }
+
+  .swatch-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 20%, transparent);
   }
 
   .dirdialog {
@@ -455,41 +586,43 @@
   .picked {
     padding: 8px 10px;
     border-radius: 8px;
-    background: #f7f4fc;
+    background: var(--background);
   }
 
   .secondary {
     padding: 7px 16px;
-    border: 1px solid #d9cfea;
+    border: 1px solid var(--input);
     border-radius: 9px;
-    background: #fdfbff;
-    color: #594291;
+    background: var(--background);
+    color: var(--foreground);
     font: inherit;
     font-size: 13px;
     cursor: pointer;
   }
 
   .secondary:hover:not(:disabled) {
-    background: #f1ebfa;
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 
   .ghost {
     padding: 7px 10px;
     border: none;
     background: transparent;
-    color: #6f5aa8;
+    color: var(--muted-foreground);
     font: inherit;
     font-size: 13px;
     cursor: pointer;
   }
 
   .ghost:hover:not(:disabled) {
+    color: var(--foreground);
     text-decoration: underline;
   }
 
   .secondary:disabled,
   .ghost:disabled {
-    opacity: 0.6;
+    opacity: 0.55;
     cursor: default;
   }
 
@@ -498,7 +631,7 @@
     padding: 4px 0;
     border: none;
     background: transparent;
-    color: #6f5aa8;
+    color: var(--primary);
     font: inherit;
     font-size: 13px;
     font-weight: 600;
@@ -506,7 +639,6 @@
   }
 
   .link:hover {
-    color: #594291;
     text-decoration: underline;
   }
 
@@ -514,26 +646,26 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding-top: 4px;
+    padding: 2px 0 8px;
   }
 
   .save {
     padding: 7px 18px;
     border: none;
     border-radius: 9px;
-    background: #7d63b8;
-    color: #fff;
+    background: var(--primary);
+    color: var(--primary-foreground);
     font: inherit;
     font-size: 13px;
     cursor: pointer;
   }
 
   .save:hover:not(:disabled) {
-    background: #6b52a3;
+    background: color-mix(in oklab, var(--primary) 88%, var(--foreground));
   }
 
   .save:disabled {
-    background: #cfc5e2;
+    opacity: 0.5;
     cursor: default;
   }
 </style>

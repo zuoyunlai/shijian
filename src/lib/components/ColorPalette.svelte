@@ -11,10 +11,8 @@
   {#each NOTE_COLORS as color (color.key)}
     <button
       type="button"
-      class="swatch"
-      class:dark={color.dark}
+      class={`swatch note-color-${color.key}`}
       class:active={current === color.key}
-      style:background={color.hex}
       title={color.label}
       aria-label={color.label}
       aria-pressed={current === color.key}
@@ -31,7 +29,7 @@
   .palette {
     display: flex;
     gap: 6px;
-    padding: 2px 2px 4px;
+    padding: 4px 2px 6px;
   }
 
   .swatch {
@@ -41,26 +39,22 @@
     width: 20px;
     height: 20px;
     padding: 0;
-    border: 1px solid rgba(60, 40, 100, 0.18);
+    border: 1px solid color-mix(in oklab, currentColor 18%, transparent);
     border-radius: 50%;
-    color: #41325e;
     font: inherit;
     font-size: 11px;
     line-height: 1;
     cursor: pointer;
-  }
-
-  .swatch.dark {
-    color: #f2f0f4;
+    transition: transform 0.12s ease;
   }
 
   .swatch.active {
-    outline: 2px solid #8b6ed6;
+    outline: 2px solid var(--ring);
     outline-offset: 1px;
   }
 
   .swatch:hover {
-    transform: scale(1.1);
+    transform: scale(1.12);
   }
 
   .check {

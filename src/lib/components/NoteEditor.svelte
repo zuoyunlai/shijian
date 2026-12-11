@@ -366,27 +366,29 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 2px 0 10px;
+    padding: 2px 0 12px;
   }
 
   .back {
-    padding: 4px 6px;
+    padding: 4px 8px;
     border: none;
     border-radius: 8px;
     background: transparent;
-    color: #6f5aa8;
+    color: var(--muted-foreground);
     font: inherit;
     font-size: 13px;
     cursor: pointer;
   }
 
   .back:hover {
-    background: #ece5f7;
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 
   .state {
-    color: #8a819d;
+    color: var(--muted-foreground);
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
   }
 
   .bar-right {
@@ -396,28 +398,31 @@
   }
 
   .preview-toggle {
-    padding: 3px 8px;
-    border: 1px solid #d9cfea;
-    border-radius: 7px;
-    background: #fff;
-    color: #5b4a78;
+    padding: 3px 9px;
+    border: 1px solid var(--input);
+    border-radius: 8px;
+    background: var(--card);
+    color: var(--foreground);
     font: inherit;
     font-size: 12px;
     cursor: pointer;
   }
 
   .preview-toggle:hover {
-    background: #ece5f7;
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 
   .source-row {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 6px 8px;
-    margin-bottom: 8px;
-    border-radius: 10px;
-    background: #efe4fb;
+    padding: 7px 9px;
+    margin-bottom: 10px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    box-shadow: var(--shadow-raised);
   }
 
   .badge {
@@ -428,8 +433,8 @@
     width: 22px;
     height: 22px;
     border-radius: 6px;
-    background: #d8c4f2;
-    color: #41325e;
+    background: color-mix(in oklab, var(--primary) 16%, transparent);
+    color: var(--primary);
     font-size: 12px;
     font-weight: 600;
   }
@@ -444,7 +449,7 @@
 
   .source-title {
     overflow: hidden;
-    color: #41325e;
+    color: var(--foreground);
     font-size: 13px;
     font-weight: 600;
     white-space: nowrap;
@@ -453,7 +458,7 @@
 
   .source-app {
     overflow: hidden;
-    color: #857a9c;
+    color: var(--muted-foreground);
     font-size: 11px;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -461,11 +466,11 @@
 
   .icon {
     flex: none;
-    padding: 3px 5px;
+    padding: 3px 6px;
     border: none;
     border-radius: 6px;
     background: transparent;
-    color: #6f5aa8;
+    color: var(--muted-foreground);
     font: inherit;
     font-size: 13px;
     line-height: 1;
@@ -473,7 +478,8 @@
   }
 
   .icon:hover {
-    background: #e2d4f5;
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 
   .source-edit {
@@ -482,26 +488,26 @@
     gap: 6px;
     margin-bottom: 8px;
     padding: 8px;
-    border: 1px solid #e6def2;
+    border: 1px solid var(--border);
     border-radius: 10px;
-    background: #fdfbff;
+    background: var(--panel);
   }
 
   .source-input {
     box-sizing: border-box;
     width: 100%;
     padding: 6px 8px;
-    border: 1px solid #d9cfea;
+    border: 1px solid var(--input);
     border-radius: 7px;
-    background: #fff;
-    color: #322c40;
+    background: var(--card);
+    color: var(--foreground);
     font: inherit;
     font-size: 12px;
   }
 
   .source-input:focus {
-    border-color: #a58fd8;
-    outline: 2px solid #ded2f3;
+    border-color: var(--ring);
+    outline: 2px solid color-mix(in oklab, var(--ring) 24%, transparent);
   }
 
   .source-actions {
@@ -520,21 +526,21 @@
   }
 
   .source-save {
-    background: #7d63b8;
-    color: #fff;
+    background: var(--primary);
+    color: var(--primary-foreground);
   }
 
   .source-save:hover {
-    background: #6b52a3;
+    background: color-mix(in oklab, var(--primary) 88%, var(--foreground));
   }
 
   .source-cancel {
-    background: #ece5f7;
-    color: #5b4a78;
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 
   .source-cancel:hover {
-    background: #e2d4f5;
+    background: color-mix(in oklab, var(--foreground) 14%, transparent);
   }
 
   .body {
@@ -542,20 +548,20 @@
     flex: 1;
     min-height: 260px;
     padding: 12px;
-    border: 1px solid #e6def2;
+    border: 1px solid var(--input);
     border-radius: 12px;
-    background: #fff;
-    color: #322c40;
+    background: var(--card);
+    color: var(--foreground);
     font: inherit;
     font-size: 14px;
-    line-height: 1.55;
+    line-height: 1.6;
     outline: none;
     resize: none;
   }
 
   .body:focus {
-    border-color: #b9a5e6;
-    box-shadow: 0 0 0 3px rgba(139, 110, 214, 0.12);
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent);
   }
 
   .body.hidden {
@@ -567,12 +573,12 @@
     flex: 1;
     min-height: 260px;
     padding: 12px;
-    border: 1px solid #e6def2;
+    border: 1px solid var(--border);
     border-radius: 12px;
-    background: #fff;
-    color: #322c40;
+    background: var(--card);
+    color: var(--foreground);
     font-size: 14px;
-    line-height: 1.55;
+    line-height: 1.6;
     overflow-y: auto;
     overflow-wrap: anywhere;
   }
@@ -591,12 +597,12 @@
   }
 
   .preview :global(a) {
-    color: #6f5aa8;
+    color: var(--primary);
   }
 
   .foot {
     padding-top: 8px;
-    color: #8a819d;
+    color: var(--muted-foreground);
     font-size: 12px;
   }
 </style>

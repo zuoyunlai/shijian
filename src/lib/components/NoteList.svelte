@@ -80,46 +80,46 @@
 <style>
   .toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding-bottom: 10px;
+    gap: 6px;
+    padding-bottom: 12px;
   }
 
   .chips,
   .views {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 10px;
+    background: var(--panel);
   }
 
   .chip,
   .view {
-    padding: 4px 10px;
-    border: 1px solid transparent;
-    border-radius: 999px;
+    padding: 4px 9px;
+    border: none;
+    border-radius: 8px;
     background: transparent;
-    color: #6f6585;
+    color: var(--muted-foreground);
     font: inherit;
     font-size: 12px;
+    white-space: nowrap;
     cursor: pointer;
   }
 
   .chip:hover,
   .view:hover {
-    background: #ece5f7;
+    color: var(--foreground);
   }
 
   .chip.active,
   .view.active {
-    border-color: #d9cfea;
-    background: #fff;
-    color: #5b4a78;
+    background: var(--primary-surface);
+    color: var(--primary);
     font-weight: 600;
-  }
-
-  .view {
-    border-radius: 8px;
   }
 
   .list {
@@ -128,8 +128,8 @@
   }
 
   .hint {
-    margin: 32px 0;
-    color: #8a819d;
+    margin: 36px 0;
+    color: var(--muted-foreground);
     font-size: 13px;
     text-align: center;
   }

@@ -22,8 +22,7 @@
         {#each bucket.notes as record (record.relPath)}
           <li class="entry">
             <span
-              class="dot"
-              style:background={colorFor(record).hex}
+              class={`dot note-color-${colorFor(record).key}`}
               aria-hidden="true"
             ></span>
             <button
@@ -59,7 +58,7 @@
 
   h3 {
     margin: 2px 0 4px;
-    color: #7d63b8;
+    color: var(--muted-foreground);
     font-size: 12px;
     font-weight: 600;
   }
@@ -79,7 +78,7 @@
     left: 7px;
     width: 2px;
     border-radius: 1px;
-    background: #e3dcf0;
+    background: var(--border);
   }
 
   .entry {
@@ -93,9 +92,9 @@
     width: 12px;
     height: 12px;
     box-sizing: border-box;
-    border: 2px solid #f7f4fc;
+    border: 2px solid var(--background);
     border-radius: 50%;
-    box-shadow: 0 0 0 1px rgba(60, 40, 100, 0.12);
+    box-shadow: 0 0 0 1px var(--border);
   }
 
   .row {
@@ -112,11 +111,12 @@
   }
 
   .row:hover {
-    background: #efe9f8;
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 
   .row:focus-visible {
-    outline: 2px solid #8b6ed6;
+    outline: 2px solid var(--ring);
     outline-offset: 1px;
   }
 
@@ -127,15 +127,16 @@
   }
 
   .time {
-    color: #857a9c;
+    color: var(--muted-foreground);
     font-size: 11px;
+    font-variant-numeric: tabular-nums;
   }
 
   .dup {
     padding: 1px 5px;
     border-radius: 999px;
-    background: #f6d9d9;
-    color: #a63d3d;
+    background: color-mix(in oklab, var(--destructive) 14%, transparent);
+    color: var(--destructive);
     font-size: 10px;
     font-weight: 600;
   }
@@ -144,7 +145,7 @@
     display: block;
     overflow: hidden;
     margin-top: 1px;
-    color: #4b4360;
+    color: var(--foreground);
     font-size: 13px;
     white-space: nowrap;
     text-overflow: ellipsis;

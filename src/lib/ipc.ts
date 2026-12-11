@@ -72,6 +72,12 @@ export interface DuplicateGroup {
   notes: IndexedNote[];
 }
 
+/** `"light" | "dark" | "system"`; system follows the OS color scheme. */
+export type ThemeMode = "light" | "dark" | "system";
+
+/** Accent palette for the whole panel. */
+export type PaletteId = "ink" | "amber" | "forest" | "indigo" | "violet";
+
 export interface AppSettings {
   dataDir: string | null;
   edge: Edge;
@@ -81,6 +87,8 @@ export interface AppSettings {
   favicon: boolean;
   autostart: boolean;
   alwaysOnTop: boolean;
+  theme: ThemeMode;
+  palette: PaletteId;
 }
 
 /** Number of `notes/*.md` files found in a candidate data directory. */

@@ -165,6 +165,7 @@
     flex-direction: column;
     gap: 14px;
     min-height: 0;
+    overflow-y: auto;
   }
 
   header {
@@ -178,22 +179,22 @@
     align-self: flex-start;
     padding: 4px 10px;
     border-radius: 999px;
-    background: #ede6f8;
-    color: #6f5aa8;
+    background: var(--primary-surface);
+    color: var(--primary);
     font-size: 12px;
     font-weight: 600;
   }
 
   h1 {
     margin: 0;
-    color: #322c40;
+    color: var(--foreground);
     font-size: 18px;
     font-weight: 700;
   }
 
   .lead {
     margin: 0;
-    color: #8a819d;
+    color: var(--muted-foreground);
     font-size: 13px;
     line-height: 1.6;
   }
@@ -203,14 +204,14 @@
     flex-direction: column;
     gap: 10px;
     padding: 14px;
-    border: 1px solid #e6def2;
+    border: 1px solid var(--border);
     border-radius: 12px;
-    background: #fff;
+    background: var(--card);
   }
 
   h2 {
     margin: 0;
-    color: #322c40;
+    color: var(--foreground);
     font-size: 14px;
     font-weight: 600;
   }
@@ -220,31 +221,31 @@
     margin: 0;
     padding: 8px 10px;
     border-radius: 8px;
-    background: #f7f4fc;
-    color: #322c40;
+    background: var(--background);
+    color: var(--foreground);
     font-size: 13px;
   }
 
   .result {
     margin: 0;
-    color: #3c8a5d;
+    color: var(--primary);
     font-size: 14px;
     font-weight: 600;
   }
 
   .result.empty {
-    color: #8a819d;
+    color: var(--muted-foreground);
   }
 
   .hint {
     margin: 0;
-    color: #8a819d;
+    color: var(--muted-foreground);
     font-size: 12px;
     line-height: 1.5;
   }
 
   .hint.error {
-    color: #b23b3b;
+    color: var(--destructive);
   }
 
   .row {
@@ -270,36 +271,38 @@
 
   .primary {
     border: none;
-    background: #7d63b8;
-    color: #fff;
+    background: var(--primary);
+    color: var(--primary-foreground);
   }
 
   .primary:hover:not(:disabled) {
-    background: #6b52a3;
+    background: color-mix(in oklab, var(--primary) 88%, var(--foreground));
   }
 
   .secondary {
-    border: 1px solid #d9cfea;
-    background: #fdfbff;
-    color: #594291;
+    border: 1px solid var(--input);
+    background: var(--background);
+    color: var(--foreground);
   }
 
   .secondary:hover:not(:disabled) {
-    background: #f1ebfa;
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 
   .ghost {
     border: none;
     background: transparent;
-    color: #6f5aa8;
+    color: var(--muted-foreground);
   }
 
   .ghost:hover:not(:disabled) {
+    color: var(--foreground);
     text-decoration: underline;
   }
 
   button:disabled {
-    opacity: 0.6;
+    opacity: 0.55;
     cursor: default;
   }
 </style>

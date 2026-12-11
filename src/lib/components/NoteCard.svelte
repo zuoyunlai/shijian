@@ -12,15 +12,6 @@
     duplicate = false,
   }: { record: NoteRecord; onopen: () => void; duplicate?: boolean } = $props();
 
-  const BADGE_COLORS = [
-    "#d8c4f2",
-    "#c4d8f2",
-    "#f2c4d8",
-    "#c4ead2",
-    "#f2e2c4",
-    "#d5d3e8",
-  ];
-
   /** `sourceTitle`, else the URL host, else the app name; `null` when no source. */
   function displaySource(note: Note): string | null {
     const title = note.sourceTitle?.trim();
@@ -37,14 +28,6 @@
 
     const app = note.sourceApp?.trim();
     return app || null;
-  }
-
-  function badgeColor(text: string): string {
-    let hash = 0;
-    for (const char of text) {
-      hash = (hash * 31 + (char.codePointAt(0) ?? 0)) >>> 0;
-    }
-    return BADGE_COLORS[hash % BADGE_COLORS.length];
   }
 
   const color = $derived(colorFor(record));
@@ -82,20 +65,11 @@
   });
 </script>
 
-<div
-  class="card"
-  class:dark={color.dark}
-  style:background={color.hex}
-  style:color={color.dark ? "#f2f0f4" : "#322c40"}
->
+<div class={`card note-color-${color.key}`}>
   <button type="button" class="open" onclick={() => onopen()}>
     <span class="meta">
       {#if source}
-        <span
-          class="badge"
-          style:background={badgeColor(source)}
-          aria-hidden="true">{initial}</span
-        >
+        <span class="badge" aria-hidden="true">{initial}</span>
         <span class="source" title={source}>{source}</span>
       {/if}
       <time class="time" datetime={record.note.updated}>{time}</time>
@@ -116,7 +90,7 @@
     >
       复制
     </button>
-    <CardMenu {record} dark={color.dark} />
+    <CardMenu {record} />
   </div>
 
   {#if toast}
@@ -129,19 +103,24 @@
     position: relative;
     margin-bottom: 8px;
     border-radius: 12px;
-    box-shadow: 0 1px 2px rgba(60, 40, 100, 0.06);
-    transition: box-shadow 0.15s ease;
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, currentColor 6%, transparent),
+      var(--shadow-raised);
+    transition: box-shadow 0.16s ease;
   }
 
   .card:hover {
-    box-shadow: 0 2px 6px rgba(60, 40, 100, 0.12);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, currentColor 10%, transparent),
+      0 2px 6px oklch(0.2 0.02 260 / 10%),
+      0 10px 26px -10px oklch(0.2 0.02 260 / 22%);
   }
 
   .open {
     display: block;
     box-sizing: border-box;
     width: 100%;
-    padding: 10px 96px 10px 12px;
+    padding: 10px 92px 10px 12px;
     border: none;
     border-radius: 12px;
     background: transparent;
@@ -152,12 +131,12 @@
   }
 
   .open:hover {
-    background: rgba(255, 255, 255, 0.2);
+    background: color-mix(in oklab, currentColor 5%, transparent);
   }
 
   .open:focus-visible {
-    outline: 2px solid #8b6ed6;
-    outline-offset: 1px;
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
   }
 
   .meta {
@@ -174,7 +153,7 @@
     width: 20px;
     height: 20px;
     border-radius: 6px;
-    color: #41325e;
+    background: color-mix(in oklab, currentColor 12%, transparent);
     font-size: 12px;
     font-weight: 600;
   }
@@ -183,7 +162,6 @@
     flex: 1;
     min-width: 0;
     overflow: hidden;
-    color: #41325e;
     font-size: 13px;
     font-weight: 600;
     white-space: nowrap;
@@ -193,16 +171,17 @@
   .time {
     flex: none;
     margin-left: auto;
-    color: #857a9c;
+    color: color-mix(in oklab, currentColor 55%, transparent);
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
   }
 
   .dup {
     flex: none;
     padding: 1px 6px;
     border-radius: 999px;
-    background: #f6d9d9;
-    color: #a63d3d;
+    background: color-mix(in oklab, var(--destructive) 16%, transparent);
+    color: var(--destructive);
     font-size: 11px;
     font-weight: 600;
   }
@@ -210,11 +189,16 @@
   .preview {
     display: block;
     margin-top: 6px;
-    color: #4b4360;
+    color: color-mix(in oklab, currentColor 78%, transparent);
     font-size: 13px;
-    line-height: 1.45;
+    line-height: 1.5;
     white-space: normal;
     word-break: break-word;
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
 
   .actions {
@@ -224,21 +208,28 @@
     display: flex;
     align-items: center;
     gap: 4px;
+    opacity: 0;
+    transition: opacity 0.12s ease;
+  }
+
+  .card:hover .actions,
+  .card:focus-within .actions {
+    opacity: 1;
   }
 
   .action {
     padding: 2px 8px;
     border: none;
     border-radius: 7px;
-    background: rgba(255, 255, 255, 0.35);
-    color: #41325e;
+    background: color-mix(in oklab, currentColor 10%, transparent);
+    color: inherit;
     font: inherit;
     font-size: 11px;
     cursor: pointer;
   }
 
   .action:hover {
-    background: rgba(255, 255, 255, 0.65);
+    background: color-mix(in oklab, currentColor 18%, transparent);
   }
 
   .toast {
@@ -247,31 +238,9 @@
     bottom: 8px;
     padding: 2px 8px;
     border-radius: 7px;
-    background: rgba(50, 44, 64, 0.88);
-    color: #fff;
+    background: color-mix(in oklab, currentColor 75%, black);
+    color: var(--card);
     font-size: 11px;
     pointer-events: none;
-  }
-
-  /* Charcoal: light text across the card. */
-  .card.dark .source {
-    color: #f2f0f4;
-  }
-
-  .card.dark .time {
-    color: #c9c7cc;
-  }
-
-  .card.dark .preview {
-    color: #dcdade;
-  }
-
-  .card.dark .action {
-    background: rgba(255, 255, 255, 0.18);
-    color: #f2f0f4;
-  }
-
-  .card.dark .action:hover {
-    background: rgba(255, 255, 255, 0.3);
   }
 </style>

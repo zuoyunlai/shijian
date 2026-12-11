@@ -29,7 +29,11 @@
     margin: 0;
     padding: 0;
     border: none;
-    background: linear-gradient(180deg, #cdbdf3 0%, #9a7ee2 55%, #7d5fd0 100%);
+    background: linear-gradient(
+      180deg,
+      color-mix(in oklab, var(--primary) 55%, var(--card)) 0%,
+      var(--primary) 100%
+    );
     cursor: pointer;
   }
 
@@ -38,7 +42,7 @@
   }
 
   .handle:focus-visible {
-    outline: 2px solid #6f5aa8;
+    outline: 2px solid var(--ring);
     outline-offset: -2px;
   }
 
@@ -52,7 +56,7 @@
     width: 4px;
     height: 4px;
     border-radius: 50%;
-    background: #fff;
+    background: var(--primary-foreground);
     opacity: 0.9;
   }
 </style>

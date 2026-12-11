@@ -4,10 +4,7 @@
   import { deleteNote, duplicateNote, saveNote } from "$lib/stores.svelte";
   import ColorPalette from "./ColorPalette.svelte";
 
-  let {
-    record,
-    dark = false,
-  }: { record: NoteRecord; dark?: boolean } = $props();
+  let { record }: { record: NoteRecord } = $props();
 
   let open = $state(false);
   let busy = $state(false);
@@ -64,7 +61,6 @@
   <button
     type="button"
     class="trigger"
-    class:dark
     title="更多"
     aria-label="更多操作"
     aria-haspopup="menu"
@@ -117,7 +113,7 @@
     border: none;
     border-radius: 7px;
     background: transparent;
-    color: #41325e;
+    color: inherit;
     font: inherit;
     font-size: 15px;
     line-height: 1;
@@ -125,15 +121,7 @@
   }
 
   .trigger:hover {
-    background: rgba(65, 50, 94, 0.12);
-  }
-
-  .trigger.dark {
-    color: #f2f0f4;
-  }
-
-  .trigger.dark:hover {
-    background: rgba(255, 255, 255, 0.2);
+    background: color-mix(in oklab, currentColor 12%, transparent);
   }
 
   .popover {
@@ -144,20 +132,21 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    min-width: 112px;
-    padding: 8px;
-    border: 1px solid #e6def2;
-    border-radius: 10px;
-    background: #fdfbff;
-    box-shadow: 0 6px 18px rgba(50, 36, 80, 0.18);
+    min-width: 128px;
+    padding: 6px;
+    border: 1px solid var(--popover-border);
+    border-radius: 12px;
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow: var(--shadow-popover);
   }
 
   .item {
-    padding: 6px 8px;
+    padding: 7px 9px;
     border: none;
-    border-radius: 7px;
+    border-radius: 8px;
     background: transparent;
-    color: #4b4360;
+    color: inherit;
     font: inherit;
     font-size: 12px;
     text-align: left;
@@ -165,19 +154,21 @@
   }
 
   .item:hover:not(:disabled) {
-    background: #ece5f7;
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 
   .item.danger {
-    color: #b23b3b;
+    color: var(--destructive);
   }
 
   .item.danger:hover:not(:disabled) {
-    background: #fbeaea;
+    background: color-mix(in oklab, var(--destructive) 12%, transparent);
+    color: var(--destructive);
   }
 
   .item:disabled {
-    color: #b3aac4;
+    opacity: 0.55;
     cursor: default;
   }
 </style>

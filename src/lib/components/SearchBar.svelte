@@ -42,21 +42,25 @@
   .search {
     flex: 1;
     min-width: 0;
-    padding: 6px 12px;
-    border: 1px solid #e3dcf0;
-    border-radius: 999px;
-    background: #fff;
+    padding: 7px 12px;
+    border: 1px solid var(--input);
+    border-radius: 10px;
+    background: var(--card);
     font: inherit;
     font-size: 13px;
-    color: #322c40;
+    color: var(--foreground);
     outline: none;
+    transition:
+      border-color 0.12s ease,
+      box-shadow 0.12s ease;
   }
 
   .search::placeholder {
-    color: #a49ab8;
+    color: var(--muted-foreground);
   }
 
   .search:focus {
-    border-color: #b9a5e6;
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent);
   }
 </style>
