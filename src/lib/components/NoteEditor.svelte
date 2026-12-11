@@ -32,7 +32,7 @@
   let draftUrl = $state("");
   // Source fields waiting to be written by the next save; `undefined` means
   // "leave the stored value alone".
-  let pendingSource: { title?: string; url?: string } = {};
+  let pendingSource: { title?: string; url?: string; app?: string } = {};
   // The clipboard source is captured once per note, and never after the user
   // explicitly cleared it.
   let clipboardChecked = false;
@@ -53,10 +53,12 @@
     const pendingBody = body;
     const pendingTitle = pendingSource.title;
     const pendingUrl = pendingSource.url;
+    const pendingApp = pendingSource.app;
     if (
       pendingBody === saved &&
       pendingTitle === undefined &&
-      pendingUrl === undefined
+      pendingUrl === undefined &&
+      pendingApp === undefined
     ) {
       return queue;
     }
@@ -67,6 +69,7 @@
         const patch: NotePatch = { body: pendingBody };
         if (pendingTitle !== undefined) patch.sourceTitle = pendingTitle;
         if (pendingUrl !== undefined) patch.sourceUrl = pendingUrl;
+        if (pendingApp !== undefined) patch.sourceApp = pendingApp;
         const result = await saveNote(record.relPath, patch);
         if (!result) return;
         saved = pendingBody;
@@ -77,6 +80,10 @@
         if (pendingUrl !== undefined) {
           if (pendingSource.url === pendingUrl) delete pendingSource.url;
           sourceUrl = pendingUrl;
+        }
+        if (pendingApp !== undefined) {
+          if (pendingSource.app === pendingApp) delete pendingSource.app;
+          sourceApp = pendingApp;
         }
       } finally {
         saving = false;
@@ -128,7 +135,12 @@
     pendingSource.url = draftUrl.trim();
     sourceTitle = pendingSource.title;
     sourceUrl = pendingSource.url;
-    sourceCleared = !(sourceTitle || sourceUrl);
+    if (!sourceTitle && !sourceUrl) {
+      // Editing both fields empty is a clear too: drop the captured app name.
+      sourceCleared = true;
+      pendingSource.app = "";
+      sourceApp = "";
+    }
     editingSource = false;
     void flush();
   }
@@ -137,8 +149,10 @@
     sourceCleared = true;
     pendingSource.title = "";
     pendingSource.url = "";
+    pendingSource.app = "";
     sourceTitle = "";
     sourceUrl = "";
+    sourceApp = "";
     editingSource = false;
     void flush();
   }

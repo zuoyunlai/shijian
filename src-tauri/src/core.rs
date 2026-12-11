@@ -35,6 +35,7 @@ pub struct NotePatch {
     pub body: String,
     pub source_title: Option<String>,
     pub source_url: Option<String>,
+    pub source_app: Option<String>,
     pub color: Option<String>,
 }
 
@@ -152,25 +153,38 @@ impl Core {
     }
 
     /// Writes the file and updates the index. An all-whitespace body is not
-    /// persisted: the current on-disk record is returned untouched.
+    /// written, but source/color edits still apply to the stored note (its
+    /// existing body is preserved).
     pub fn save(&mut self, rel: &str, patch: NotePatch) -> Result<SaveResult> {
-        if patch.body.trim().is_empty() {
-            return Ok(SaveResult {
-                record: self.get(rel)?,
-                duplicate: None,
-            });
-        }
-
         let mut note = self
             .store
             .load(rel)
             .with_context(|| format!("load note {rel}"))?;
-        note.body = patch.body;
+
+        let body_empty = patch.body.trim().is_empty();
+        let has_metadata = patch.source_title.is_some()
+            || patch.source_url.is_some()
+            || patch.source_app.is_some()
+            || patch.color.is_some();
+        if body_empty && !has_metadata {
+            // Nothing to persist: keep the stored body and timestamps.
+            return Ok(SaveResult {
+                record: NoteRecord::new(rel.to_owned(), note),
+                duplicate: None,
+            });
+        }
+
+        if !body_empty {
+            note.body = patch.body;
+        }
         if let Some(title) = patch.source_title {
             note.source_title = Some(title);
         }
         if let Some(url) = patch.source_url {
             note.source_url = Some(url);
+        }
+        if let Some(app) = patch.source_app {
+            note.source_app = Some(app);
         }
         if let Some(color) = patch.color {
             note.color = Some(color);
@@ -182,7 +196,7 @@ impl Core {
             .with_context(|| format!("write note {rel}"))?;
         self.upsert(rel, &note);
 
-        let duplicate = if self.acked.contains(rel) {
+        let duplicate = if body_empty || self.acked.contains(rel) {
             None
         } else {
             let hash = content_hash(&note.body);
@@ -335,6 +349,7 @@ mod tests {
                     body: "ghp_abcdefghijklmnopqrstuvwx1234567890".into(),
                     source_title: Some("GitHub".into()),
                     source_url: None,
+                    source_app: None,
                     color: None,
                 },
             )
@@ -411,10 +426,50 @@ mod tests {
         let rec = c.create(None, None).unwrap();
         let r = c.save(&rec.rel_path, NotePatch::default()).unwrap();
         assert_eq!(r.record.body, "");
+        // create already wrote the file; a body-less save must not add another.
         assert_eq!(
             std::fs::read_dir(d.path().join("notes")).unwrap().count(),
             1
-        ); // create 已落盘
+        );
+    }
+
+    #[test]
+    fn source_patch_on_empty_body_is_persisted() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c
+            .create(
+                None,
+                Some(CapturedSource {
+                    title: "Old title".into(),
+                    app: "chrome.exe".into(),
+                }),
+            )
+            .unwrap();
+
+        // Clearing the source with no body must still hit disk, preserving the
+        // (empty) body.
+        let cleared = c
+            .save(
+                &rec.rel_path,
+                NotePatch {
+                    body: String::new(),
+                    source_title: Some(String::new()),
+                    source_url: Some(String::new()),
+                    source_app: Some(String::new()),
+                    color: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(cleared.record.body, "");
+        assert_eq!(cleared.record.note.source_title.as_deref(), Some(""));
+        assert_eq!(cleared.record.note.source_app.as_deref(), Some(""));
+
+        // Reload from disk to prove it persisted rather than only living in memory.
+        let reloaded = c.get(&rec.rel_path).unwrap();
+        assert_eq!(reloaded.note.source_title.as_deref(), Some(""));
+        assert_eq!(reloaded.note.source_app.as_deref(), Some(""));
+        assert_eq!(reloaded.body, "");
     }
 
     #[test]

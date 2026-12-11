@@ -34,6 +34,7 @@ export interface NotePatch {
   body?: string;
   sourceTitle?: string | null;
   sourceUrl?: string | null;
+  sourceApp?: string | null;
   color?: string | null;
 }
 
