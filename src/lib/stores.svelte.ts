@@ -7,6 +7,7 @@ import { SvelteSet } from "svelte/reactivity";
 import { applyAppearance } from "./theme";
 import type {
   AppSettings,
+  BatchResult,
   DataDirMode,
   DuplicateInfo,
   NotePatch,
@@ -15,6 +16,7 @@ import type {
   SaveResult,
   ScanResult,
   ThemeMode,
+  VaultStatus,
 } from "./ipc";
 
 export type PanelView = "list" | "timeline";
@@ -46,6 +48,13 @@ export const store = $state({
    * component teardown when the panel collapses.
    */
   duplicateBanner: null as { relPath: string; duplicate: DuplicateInfo } | null,
+  /** Vault state (`null` until the first status read). */
+  vaultStatus: null as VaultStatus | null,
+  /**
+   * When set, the unlock dialog is shown; `onSuccess` runs after a successful
+   * unlock (e.g. opening the locked note the user clicked).
+   */
+  unlockPrompt: null as { onSuccess?: () => void } | null,
 });
 
 function describeError(error: unknown): string {
@@ -391,4 +400,148 @@ export async function collapsePanel(): Promise<void> {
   } catch (error) {
     store.error = describeError(error);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Vault (保险箱)
+// ---------------------------------------------------------------------------
+
+/** Read the vault state (configured / unlocked). */
+export async function refreshVaultStatus(): Promise<void> {
+  try {
+    store.vaultStatus = await ipc.vaultStatus();
+  } catch (error) {
+    store.error = describeError(error);
+  }
+}
+
+/** Ask for the master password; `onSuccess` runs after a successful unlock. */
+export function requestUnlock(onSuccess?: () => void): void {
+  store.unlockPrompt = { onSuccess };
+}
+
+export function closeUnlockPrompt(): void {
+  store.unlockPrompt = null;
+}
+
+/** Reload notes (bodies follow the new lock state) and keep search in sync. */
+async function refreshAfterVaultChange(): Promise<void> {
+  await refreshVaultStatus();
+  await refreshNotes();
+}
+
+export async function setMasterPassword(password: string): Promise<boolean> {
+  store.error = null;
+  try {
+    await ipc.vaultSetPassword(password);
+    await refreshAfterVaultChange();
+    return true;
+  } catch (error) {
+    store.error = describeError(error);
+    return false;
+  }
+}
+
+export async function unlockVault(password: string): Promise<boolean> {
+  store.error = null;
+  try {
+    await ipc.vaultUnlock(password);
+    await refreshAfterVaultChange();
+    return true;
+  } catch (error) {
+    store.error = describeError(error);
+    return false;
+  }
+}
+
+/** Lock now: the open editor holds decrypted text, so it is closed. */
+export async function lockVault(): Promise<boolean> {
+  store.error = null;
+  try {
+    await ipc.vaultLock();
+    store.editingPath = null;
+    await refreshAfterVaultChange();
+    return true;
+  } catch (error) {
+    store.error = describeError(error);
+    return false;
+  }
+}
+
+export async function changeMasterPassword(
+  oldPassword: string,
+  newPassword: string,
+): Promise<boolean> {
+  store.error = null;
+  try {
+    await ipc.vaultChangePassword(oldPassword, newPassword);
+    return true;
+  } catch (error) {
+    store.error = describeError(error);
+    return false;
+  }
+}
+
+async function replaceRecord(record: NoteRecord): Promise<void> {
+  await refreshNotes();
+  if (store.editingPath === record.relPath) {
+    // The editor component was keyed on relPath and holds stale text; close it
+    // so the refreshed record is picked up on the next open.
+    store.editingPath = null;
+  }
+}
+
+export async function encryptNoteRecord(relPath: string): Promise<boolean> {
+  store.error = null;
+  try {
+    await replaceRecord(await ipc.encryptNote(relPath));
+    return true;
+  } catch (error) {
+    store.error = describeError(error);
+    return false;
+  }
+}
+
+export async function decryptNoteRecord(relPath: string): Promise<boolean> {
+  store.error = null;
+  try {
+    await replaceRecord(await ipc.decryptNote(relPath));
+    return true;
+  } catch (error) {
+    store.error = describeError(error);
+    return false;
+  }
+}
+
+export async function batchEncryptVault(): Promise<BatchResult | null> {
+  store.error = null;
+  try {
+    const result = await ipc.batchEncrypt();
+    await refreshNotes();
+    return result;
+  } catch (error) {
+    store.error = describeError(error);
+    return null;
+  }
+}
+
+export async function batchDecryptVault(): Promise<BatchResult | null> {
+  store.error = null;
+  try {
+    const result = await ipc.batchDecrypt();
+    store.editingPath = null;
+    await refreshNotes();
+    return result;
+  } catch (error) {
+    store.error = describeError(error);
+    return null;
+  }
+}
+
+/** Reaction to the backend's auto-lock event. */
+export async function onVaultAutoLocked(): Promise<void> {
+  store.editingPath = null;
+  store.unlockPrompt = null;
+  await refreshVaultStatus();
+  await refreshNotes();
 }
