@@ -86,26 +86,35 @@ pub fn change_password(path: &Path, old: &str, new: &str) -> Result<(), VaultErr
     seal(path, new, &vmk, KdfParams::default())
 }
 
+/// Every `vault*.json` in `dir`, newest first. Sync-conflict copies from cloud
+/// drives can leave more than one; the vault tries them in this order and uses
+/// the first one the password opens.
+pub fn find_configs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut configs: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| {
+            let path = entry.path();
+            let is_vault_json = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("vault") && name.ends_with(".json"));
+            is_vault_json && path.is_file()
+        })
+        .filter_map(|entry| {
+            let modified = entry.metadata().and_then(|meta| meta.modified()).ok()?;
+            Some((modified, entry.path()))
+        })
+        .collect();
+    configs.sort_by(|a, b| b.0.cmp(&a.0));
+    configs.into_iter().map(|(_, path)| path).collect()
+}
+
 /// 在目录中查找最新的 `vault*.json`（按修改时间）。不存在返回 `None`。
 pub fn find_config(dir: &Path) -> Option<PathBuf> {
-    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
-        let path = entry.path();
-        let is_vault_json = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("vault") && name.ends_with(".json"));
-        if !is_vault_json || !path.is_file() {
-            continue;
-        }
-        let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
-            continue;
-        };
-        if newest.as_ref().is_none_or(|(best, _)| modified > *best) {
-            newest = Some((modified, path));
-        }
-    }
-    newest.map(|(_, path)| path)
+    find_configs(dir).into_iter().next()
 }
 
 /// 生成新 salt、派生 KEK、包裹 VMK，并原子写入。

@@ -64,6 +64,8 @@ pub struct NoteRecord {
 pub struct VaultStatus {
     pub configured: bool,
     pub unlocked: bool,
+    /// More than one `vault*.json` exists (a cloud-sync conflict copy).
+    pub multiple: bool,
 }
 
 /// Outcome of a batch encryption or decryption run. `encrypted` counts the
@@ -796,6 +798,7 @@ impl Core {
         VaultStatus {
             configured: self.vault.is_configured(),
             unlocked: self.vault.is_unlocked(),
+            multiple: self.vault.has_multiple_configs(),
         }
     }
 
@@ -1458,7 +1461,8 @@ mod tests {
             c.vault_status(),
             VaultStatus {
                 configured: false,
-                unlocked: false
+                unlocked: false,
+                multiple: false
             }
         );
         c.vault.configure("pw").unwrap();
@@ -1466,7 +1470,8 @@ mod tests {
             c.vault_status(),
             VaultStatus {
                 configured: true,
-                unlocked: true
+                unlocked: true,
+                multiple: false
             }
         );
         c.vault.lock();
@@ -1474,7 +1479,8 @@ mod tests {
             c.vault_status(),
             VaultStatus {
                 configured: true,
-                unlocked: false
+                unlocked: false,
+                multiple: false
             }
         );
     }
@@ -1495,7 +1501,8 @@ mod tests {
             c.vault_status(),
             VaultStatus {
                 configured: false,
-                unlocked: false
+                unlocked: false,
+                multiple: false
             }
         );
     }

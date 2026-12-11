@@ -49,6 +49,8 @@ export interface NoteRecord {
 export interface VaultStatus {
   configured: boolean;
   unlocked: boolean;
+  /** More than one `vault*.json` exists (a cloud-sync conflict copy). */
+  multiple: boolean;
 }
 
 /** Editable fields. Omitted/`null` fields leave the stored value unchanged. */

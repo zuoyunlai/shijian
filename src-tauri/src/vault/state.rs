@@ -31,24 +31,63 @@ impl Vault {
 
     /// 在 `root/vault.json` 创建保险箱并立即解锁。
     ///
-    /// R8：`vault.json` 已存在时拒绝（返回 [`VaultError::Io`]，kind 为
-    /// [`io::ErrorKind::AlreadyExists`]），绝不覆盖既有包裹的 VMK。
+    /// R8：目录里已有任何 `vault*.json`（含网盘冲突副本）时拒绝，绝不覆盖既有
+    /// 包裹的 VMK——新建 VMK 会让既有密文永久无法解开。
     pub fn configure(&mut self, password: &str) -> Result<(), VaultError> {
-        let path = self.root.join(VAULT_FILE);
-        if path.exists() {
+        if !file::find_configs(&self.root).is_empty() {
             return Err(VaultError::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "vault.json 已存在，拒绝覆盖",
             )));
         }
+        let path = self.root.join(VAULT_FILE);
         file::create(&path, password)?;
         self.unlock_at(&path, password)
     }
 
     /// 用密码解开当前配置并持有 VMK。失败时不改动已有状态。
+    ///
+    /// 存在多个 `vault*.json`（网盘冲突）时按修改时间从新到旧尝试，使用第一个
+    /// 能解开的文件；损坏或密码不符的副本会被跳过。
     pub fn unlock(&mut self, password: &str) -> Result<(), VaultError> {
-        let path = file::find_config(&self.root).ok_or(VaultError::NotConfigured)?;
-        self.unlock_at(&path, password)
+        let configs = file::find_configs(&self.root);
+        if configs.is_empty() {
+            return Err(VaultError::NotConfigured);
+        }
+        let mut saw_wrong_password = false;
+        let mut saw_corrupt = false;
+        for path in configs {
+            let file = match file::load(&path) {
+                Ok(file) => file,
+                Err(VaultError::Corrupt) => {
+                    saw_corrupt = true;
+                    continue;
+                }
+                Err(VaultError::NotConfigured) => continue,
+                Err(err) => return Err(err),
+            };
+            // R7：先校验格式头，未知格式报 Corrupt，避免被误报成密码错误。
+            if check_supported(&file).is_err() {
+                saw_corrupt = true;
+                continue;
+            }
+            match file::unwrap_vmk(&file, password) {
+                Ok(vmk) => {
+                    self.key = Some(vmk);
+                    return Ok(());
+                }
+                Err(VaultError::WrongPassword) => saw_wrong_password = true,
+                Err(VaultError::Corrupt) => saw_corrupt = true,
+                Err(err) => return Err(err),
+            }
+        }
+        if saw_wrong_password {
+            Err(VaultError::WrongPassword)
+        } else if saw_corrupt {
+            Err(VaultError::Corrupt)
+        } else {
+            Err(VaultError::NotConfigured)
+        }
     }
 
     /// 丢弃内存中的 VMK（[`Zeroizing`] 在 drop 时清零）。
@@ -57,9 +96,23 @@ impl Vault {
     }
 
     /// 重包裹 VMK 换用新密码。VMK 不变，已解锁状态保持有效。
+    ///
+    /// 冲突副本按修改时间从新到旧尝试，重包裹第一个能用旧密码解开的文件。
     pub fn change_password(&mut self, old: &str, new: &str) -> Result<(), VaultError> {
-        let path = file::find_config(&self.root).ok_or(VaultError::NotConfigured)?;
-        file::change_password(&path, old, new)
+        let configs = file::find_configs(&self.root);
+        if configs.is_empty() {
+            return Err(VaultError::NotConfigured);
+        }
+        let mut last = VaultError::WrongPassword;
+        for path in configs {
+            match file::change_password(&path, old, new) {
+                Ok(()) => return Ok(()),
+                Err(VaultError::WrongPassword) => last = VaultError::WrongPassword,
+                Err(VaultError::Corrupt) => last = VaultError::Corrupt,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last)
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -69,6 +122,11 @@ impl Vault {
     /// 当前目录下是否存在 `vault*.json`。
     pub fn is_configured(&self) -> bool {
         file::find_config(&self.root).is_some()
+    }
+
+    /// 是否存在多个保险箱配置副本（网盘同步冲突）。
+    pub fn has_multiple_configs(&self) -> bool {
+        file::find_configs(&self.root).len() > 1
     }
 
     /// 加密 UTF-8 文本，返回 `(nonce_b64, ciphertext_b64)`。
@@ -236,6 +294,66 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         let mut again = Vault::new(root);
         again.unlock("first").unwrap();
+    }
+
+    #[test]
+    fn configure_refuses_any_vault_config_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        // A sync-conflict copy (not the canonical name) still blocks setup:
+        // a new VMK would make its ciphertext unrecoverable.
+        std::fs::write(root.join("vault-2025.json"), b"{}").unwrap();
+        let mut v = Vault::new(root);
+        assert!(v.configure("pw").is_err());
+        assert!(!v.is_unlocked());
+    }
+
+    #[test]
+    fn unlock_skips_corrupt_newest_and_uses_decryptable_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        Vault::new(root.clone()).configure("pw").unwrap();
+
+        let corrupt = root.join("vault (conflict).json");
+        std::fs::write(&corrupt, b"not json").unwrap();
+        let base =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let mtime = |secs: u64| {
+            filetime::FileTime::from_system_time(base + std::time::Duration::from_secs(secs))
+        };
+        filetime::set_file_mtime(&corrupt, mtime(20)).unwrap();
+        filetime::set_file_mtime(&root.join(VAULT_FILE), mtime(10)).unwrap();
+
+        let mut v = Vault::new(root.clone());
+        v.unlock("pw").unwrap();
+        assert!(v.is_unlocked());
+        assert!(v.has_multiple_configs());
+
+        // Wrong password is still reported as such, not as corruption.
+        let mut wrong = Vault::new(root);
+        assert!(matches!(wrong.unlock("bad"), Err(VaultError::WrongPassword)));
+    }
+
+    #[test]
+    fn unlock_uses_the_copy_that_matches_the_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        Vault::new(root.clone()).configure("ours").unwrap();
+
+        // A newer vault copy wrapped with a different password.
+        let other = root.join("vault-other.json");
+        file::create(&other, "theirs").unwrap();
+        let base =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let mtime = |secs: u64| {
+            filetime::FileTime::from_system_time(base + std::time::Duration::from_secs(secs))
+        };
+        filetime::set_file_mtime(&other, mtime(20)).unwrap();
+        filetime::set_file_mtime(&root.join(VAULT_FILE), mtime(10)).unwrap();
+
+        let mut v = Vault::new(root);
+        v.unlock("ours").unwrap();
+        assert!(v.is_unlocked());
     }
 
     #[test]

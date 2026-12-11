@@ -330,6 +330,9 @@
     </div>
   {/if}
 
+  {#if status?.multiple}
+    <span class="hint warn">{t("vault.multipleConfigs")}</span>
+  {/if}
   {#if status?.configured}
     <span class="hint warn">{t("vault.forgetWarning")}</span>
   {/if}

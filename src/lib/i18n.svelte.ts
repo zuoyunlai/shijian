@@ -156,6 +156,7 @@ const dict = {
     statusUnlocked: { zh: "已解锁", en: "Unlocked" },
     setupHint: { zh: "设置主密码后，敏感便签可以加密保存。", en: "Set a master password to store sensitive notes encrypted." },
     forgetWarning: { zh: "忘记密码将无法恢复任何加密便签，请自行离线备份密码。", en: "A forgotten password cannot be recovered. Keep a backup of it offline." },
+    multipleConfigs: { zh: "检测到多个保险箱配置副本（可能来自网盘冲突），已使用最新的可解锁文件。", en: "Multiple vault configuration copies found (likely a cloud-sync conflict); the newest decryptable one is in use." },
     password: { zh: "主密码", en: "Master password" },
     confirmPassword: { zh: "确认主密码", en: "Confirm password" },
     setPassword: { zh: "设置主密码", en: "Set master password" },
