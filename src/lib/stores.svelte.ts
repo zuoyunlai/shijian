@@ -3,7 +3,14 @@
 // prop drilling.
 
 import * as ipc from "./ipc";
-import type { AppSettings, NotePatch, NoteRecord, SaveResult } from "./ipc";
+import { SvelteSet } from "svelte/reactivity";
+import type {
+  AppSettings,
+  DuplicateInfo,
+  NotePatch,
+  NoteRecord,
+  SaveResult,
+} from "./ipc";
 
 export type PanelView = "list" | "timeline";
 export type PanelScreen = "notes" | "settings";
@@ -20,6 +27,14 @@ export const store = $state({
   expanded: false,
   loading: false,
   error: null as string | null,
+  /** Notes saved as duplicates that the user has not acked yet (card badge). */
+  duplicatePaths: new SvelteSet<string>(),
+  /**
+   * The banner for the note currently being edited, if its last save collided
+   * with another note. Lives here (not in a component) so it survives the
+   * component teardown when the panel collapses.
+   */
+  duplicateBanner: null as { relPath: string; duplicate: DuplicateInfo } | null,
 });
 
 function describeError(error: unknown): string {
@@ -75,6 +90,17 @@ export async function saveNote(
       store.notes[index] = result.record;
       sortByUpdated(store.notes);
     }
+    // Track the unresolved duplicate: the edited note gets a card badge and
+    // the banner until the user acks it (or edits the content to be unique).
+    if (result.duplicate) {
+      store.duplicatePaths.add(relPath);
+      store.duplicateBanner = { relPath, duplicate: result.duplicate };
+    } else {
+      store.duplicatePaths.delete(relPath);
+      if (store.duplicateBanner?.relPath === relPath) {
+        store.duplicateBanner = null;
+      }
+    }
     return result;
   } catch (error) {
     store.error = describeError(error);
@@ -88,6 +114,33 @@ export async function deleteNote(relPath: string): Promise<boolean> {
     await ipc.deleteNote(relPath);
     store.notes = store.notes.filter((n) => n.relPath !== relPath);
     if (store.editingPath === relPath) store.editingPath = null;
+    store.duplicatePaths.delete(relPath);
+    // Dropping either side of a duplicate pair resolves the banner.
+    if (
+      store.duplicateBanner?.relPath === relPath ||
+      store.duplicateBanner?.duplicate.relPath === relPath
+    ) {
+      store.duplicateBanner = null;
+    }
+    return true;
+  } catch (error) {
+    store.error = describeError(error);
+    return false;
+  }
+}
+
+/**
+ * Accept the duplicate ("仍然保留"): the backend stops prompting for this note
+ * and the card badge / banner disappear.
+ */
+export async function ackDuplicate(relPath: string): Promise<boolean> {
+  store.error = null;
+  try {
+    await ipc.ackDuplicate(relPath);
+    store.duplicatePaths.delete(relPath);
+    if (store.duplicateBanner?.relPath === relPath) {
+      store.duplicateBanner = null;
+    }
     return true;
   } catch (error) {
     store.error = describeError(error);

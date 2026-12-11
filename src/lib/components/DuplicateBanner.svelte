@@ -1,0 +1,106 @@
+<script lang="ts">
+  import { ackDuplicate, openNote, store } from "$lib/stores.svelte";
+  import { formatCardTime } from "$lib/format";
+
+  let acking = $state(false);
+
+  // Only relevant while the note that produced the banner is being edited.
+  const banner = $derived(
+    store.duplicateBanner &&
+      store.editingPath === store.duplicateBanner.relPath
+      ? store.duplicateBanner
+      : null,
+  );
+  const savedAt = $derived(
+    banner ? formatCardTime(banner.duplicate.updated, new Date()) : "",
+  );
+  const source = $derived(banner?.duplicate.sourceTitle?.trim() ?? "");
+
+  async function keep(): Promise<void> {
+    if (!banner || acking) return;
+    acking = true;
+    await ackDuplicate(banner.relPath);
+    acking = false;
+  }
+
+  function jump(): void {
+    if (!banner) return;
+    openNote(banner.duplicate.relPath);
+  }
+</script>
+
+{#if banner}
+  <div class="banner" role="status">
+    <span class="text">
+      这条 {savedAt} 已存过{source ? `（${source}）` : ""}
+    </span>
+    <span class="actions">
+      <button type="button" class="jump" onclick={jump}>跳转</button>
+      <button type="button" class="keep" onclick={() => void keep()} disabled={acking}>
+        {acking ? "处理中…" : "仍然保留"}
+      </button>
+    </span>
+  </div>
+{/if}
+
+<style>
+  .banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 8px 10px;
+    border: 1px solid #f0d6a8;
+    border-radius: 10px;
+    background: #fdf3df;
+    color: #7a5a1f;
+    font-size: 12px;
+  }
+
+  .text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .actions {
+    display: flex;
+    flex: none;
+    gap: 6px;
+  }
+
+  .jump,
+  .keep {
+    padding: 4px 10px;
+    border: none;
+    border-radius: 7px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .jump {
+    background: #f3e3bd;
+    color: #6b4f16;
+  }
+
+  .jump:hover {
+    background: #ecd7a5;
+  }
+
+  .keep {
+    background: #7d63b8;
+    color: #fff;
+  }
+
+  .keep:hover:not(:disabled) {
+    background: #6b52a3;
+  }
+
+  .keep:disabled {
+    background: #cfc5e2;
+    cursor: default;
+  }
+</style>

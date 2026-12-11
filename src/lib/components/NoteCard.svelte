@@ -3,7 +3,11 @@
   import type { NoteRecord } from "$lib/ipc";
   import { formatCardTime, previewText } from "$lib/format";
 
-  let { record, onopen }: { record: NoteRecord; onopen: () => void } = $props();
+  let {
+    record,
+    onopen,
+    duplicate = false,
+  }: { record: NoteRecord; onopen: () => void; duplicate?: boolean } = $props();
 
   const BADGE_COLORS = [
     "#d8c4f2",
@@ -59,6 +63,9 @@
       <span class="source" title={source}>{source}</span>
     {/if}
     <time class="time" datetime={record.note.updated}>{time}</time>
+    {#if duplicate}
+      <span class="dup" title="与其他便签内容重复">重复</span>
+    {/if}
   </span>
   <span class="preview">{preview}</span>
 </button>
@@ -128,6 +135,16 @@
     margin-left: auto;
     color: #857a9c;
     font-size: 12px;
+  }
+
+  .dup {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: #f6d9d9;
+    color: #a63d3d;
+    font-size: 11px;
+    font-weight: 600;
   }
 
   .preview {

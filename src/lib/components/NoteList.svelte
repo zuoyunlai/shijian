@@ -10,7 +10,11 @@
 {:else}
   <div class="list">
     {#each store.notes as record (record.relPath)}
-      <NoteCard {record} onopen={() => openNote(record.relPath)} />
+      <NoteCard
+        {record}
+        duplicate={store.duplicatePaths.has(record.relPath)}
+        onopen={() => openNote(record.relPath)}
+      />
     {/each}
   </div>
 {/if}

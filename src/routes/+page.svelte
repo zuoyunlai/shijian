@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import Handle from "$lib/components/Handle.svelte";
   import Header from "$lib/components/Header.svelte";
+  import DuplicateBanner from "$lib/components/DuplicateBanner.svelte";
   import NoteList from "$lib/components/NoteList.svelte";
   import NoteEditor from "$lib/components/NoteEditor.svelte";
   import SettingsView from "$lib/components/SettingsView.svelte";
@@ -67,6 +68,7 @@
       <SettingsView />
     {:else}
       <Header />
+      <DuplicateBanner />
       {#if editing}
         {#key editing.relPath}
           <NoteEditor record={editing} />

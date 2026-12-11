@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CleanupView from "./CleanupView.svelte";
   import { closeSettings, saveSettings, store } from "$lib/stores.svelte";
 
   const dataDir = $derived(
@@ -13,6 +14,8 @@
   let initialized = $state(false);
   let saving = $state(false);
   let saved = $state(false);
+  /** The cleanup screen replaces the settings form until "返回" is pressed. */
+  let showCleanup = $state(false);
 
   // `store.settings` arrives asynchronously after the settings screen mounts.
   $effect(() => {
@@ -59,6 +62,9 @@
   }
 </script>
 
+{#if showCleanup}
+  <CleanupView onback={() => (showCleanup = false)} />
+{:else}
 <div class="settings">
   <div class="bar">
     <button type="button" class="back" onclick={() => closeSettings()}>
@@ -119,6 +125,20 @@
     </span>
   </section>
 
+  <section class="field">
+    <span class="label">清理重复</span>
+    <button
+      type="button"
+      class="link"
+      onclick={() => (showCleanup = true)}
+    >
+      查找并清理重复便签 ›
+    </button>
+    <span class="hint">
+      内容相同或同步冲突的副本可批量清理，删除的便签进入回收站
+    </span>
+  </section>
+
   <div class="actions">
     <button
       type="button"
@@ -133,6 +153,7 @@
     {/if}
   </div>
 </div>
+{/if}
 
 <style>
   .settings {
@@ -236,6 +257,23 @@
 
   .hint.success {
     color: #3c8a5d;
+  }
+
+  .link {
+    align-self: flex-start;
+    padding: 4px 0;
+    border: none;
+    background: transparent;
+    color: #6f5aa8;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .link:hover {
+    color: #594291;
+    text-decoration: underline;
   }
 
   .actions {
