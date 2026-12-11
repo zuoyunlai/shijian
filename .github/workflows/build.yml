@@ -76,6 +76,11 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Build bundles
+        env:
+          # LTO + single codegen unit is great for a local release build but
+          # takes far too long on hosted runners; keep it off in CI only.
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: npm run tauri build -- --bundles ${{ matrix.bundles }}
       - uses: actions/upload-artifact@v4
         with:
