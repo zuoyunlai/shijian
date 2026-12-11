@@ -17,12 +17,23 @@ use crate::vault::crypto::VaultError;
 /// Minimum master password length (also enforced by the settings UI).
 const MIN_PASSWORD_LEN: usize = 8;
 
+/// How long sensitive clipboard content survives unchanged.
+const CLIPBOARD_CLEAR_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
 fn to_message(err: anyhow::Error) -> String {
     err.to_string()
 }
 
 fn vault_message(err: VaultError) -> String {
     err.to_string()
+}
+
+/// Starts auto-lock timing after an unlock, unless the panel is expanded
+/// (an expanded panel never auto-locks).
+fn start_auto_lock_if_collapsed(state: &State<'_, AppState>) {
+    if !state.expanded.load(std::sync::atomic::Ordering::SeqCst) {
+        *state.collapsed_at.lock().unwrap() = Some(std::time::Instant::now());
+    }
 }
 
 #[tauri::command]
@@ -176,7 +187,9 @@ pub fn vault_set_password(state: State<'_, AppState>, password: String) -> Resul
         .unwrap()
         .vault
         .configure(&password)
-        .map_err(vault_message)
+        .map_err(vault_message)?;
+    start_auto_lock_if_collapsed(&state);
+    Ok(())
 }
 
 #[tauri::command]
@@ -186,7 +199,9 @@ pub fn vault_unlock(state: State<'_, AppState>, password: String) -> Result<(), 
         .lock()
         .unwrap()
         .unlock(&password)
-        .map_err(vault_message)
+        .map_err(vault_message)?;
+    start_auto_lock_if_collapsed(&state);
+    Ok(())
 }
 
 #[tauri::command]
@@ -243,6 +258,37 @@ pub fn batch_encrypt(state: State<'_, AppState>) -> Result<BatchResult, String> 
 #[tauri::command]
 pub fn batch_decrypt(state: State<'_, AppState>) -> Result<BatchResult, String> {
     state.core.lock().unwrap().batch_decrypt().map_err(to_message)
+}
+
+/// Writes sensitive text to the clipboard and, when the setting is on, clears
+/// it 30 seconds later if the content is still the text we wrote.
+#[tauri::command]
+pub fn copy_sensitive(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<(), String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+
+    let clipboard = app.clipboard();
+    clipboard
+        .write_text(text.clone())
+        .map_err(|err| format!("写入剪贴板失败：{err}"))?;
+
+    let clear_enabled = state.settings.lock().unwrap().clipboard_clear;
+    if !clear_enabled || text.is_empty() {
+        return Ok(());
+    }
+
+    std::thread::spawn(move || {
+        std::thread::sleep(CLIPBOARD_CLEAR_AFTER);
+        let clipboard = app.clipboard();
+        let current = clipboard.read_text().unwrap_or_default();
+        if crate::vault::timer::should_clear_clipboard(&text, &current) {
+            let _ = clipboard.clear();
+        }
+    });
+    Ok(())
 }
 
 #[tauri::command]

@@ -111,6 +111,10 @@ export interface AppSettings {
   theme: ThemeMode;
   palette: PaletteId;
   locale: "zh" | "en";
+  /** Minutes the panel stays collapsed before the vault auto-locks. */
+  autoLockMinutes: number;
+  /** Clear the clipboard 30s after copying sensitive content. */
+  clipboardClear: boolean;
 }
 
 /** Number of `notes/*.md` files found in a candidate data directory. */
@@ -242,6 +246,14 @@ export function batchEncrypt(): Promise<BatchResult> {
 /** Decrypts every encrypted note back to plain Markdown. */
 export function batchDecrypt(): Promise<BatchResult> {
   return invoke<BatchResult>("batch_decrypt");
+}
+
+/**
+ * Copies text to the clipboard; when the clipboard-clear setting is on, the
+ * clipboard is emptied 30s later if it still holds this text.
+ */
+export function copySensitive(text: string): Promise<void> {
+  return invoke<void>("copy_sensitive", { text });
 }
 
 export function getSettings(): Promise<AppSettings> {

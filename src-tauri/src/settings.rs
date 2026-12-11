@@ -25,6 +25,10 @@ pub struct AppSettings {
     pub palette: String,
     /// "zh" | "en".
     pub locale: String,
+    /// Minutes the panel must stay collapsed before the vault auto-locks.
+    pub auto_lock_minutes: u32,
+    /// Clear the clipboard 30s after copying sensitive content.
+    pub clipboard_clear: bool,
 }
 
 impl Default for AppSettings {
@@ -41,6 +45,8 @@ impl Default for AppSettings {
             theme: "system".into(),
             palette: "ink".into(),
             locale: "zh".into(),
+            auto_lock_minutes: 5,
+            clipboard_clear: true,
         }
     }
 }
@@ -102,6 +108,8 @@ mod tests {
         assert_eq!(s.hotkey, "Ctrl+Alt+N");
         assert_eq!(s.edge, Edge::Right);
         assert!(s.capture_source);
+        assert_eq!(s.auto_lock_minutes, 5);
+        assert!(s.clipboard_clear);
     }
 
     #[test]

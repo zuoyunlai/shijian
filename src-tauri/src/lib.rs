@@ -15,6 +15,7 @@ mod window;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use core::Core;
 use settings::AppSettings;
@@ -72,6 +73,9 @@ pub struct AppState {
     pub watcher: Mutex<Option<watcher::WatcherHandle>>,
     /// Whether the side panel is currently expanded (vs. collapsed to the handle).
     pub expanded: AtomicBool,
+    /// When auto-lock timing started (panel collapsed or vault unlocked).
+    /// `None` while the panel is expanded; an expanded panel never auto-locks.
+    pub collapsed_at: Mutex<Option<Instant>>,
 }
 
 /// Handle to the tray's checkable autostart item so settings changes made from
@@ -152,6 +156,33 @@ fn show_main_window(app: &AppHandle) {
 fn show_and_emit(app: &AppHandle, event: &str) {
     show_main_window(app);
     let _ = app.emit(event, ());
+}
+
+/// Locks the vault once the panel has stayed collapsed past the configured
+/// delay, telling the frontend to drop any decrypted state it still holds.
+/// A panel that stays expanded never auto-locks (v0.2 trade-off).
+fn start_auto_lock_thread(app: AppHandle) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            let Some(state) = app.try_state::<AppState>() else {
+                return;
+            };
+            let expanded = state.expanded.load(Ordering::SeqCst);
+            let start = *state.collapsed_at.lock().unwrap();
+            let minutes = state.settings.lock().unwrap().auto_lock_minutes;
+            let unlocked = state.core.lock().unwrap().vault.is_unlocked();
+            if vault::timer::should_auto_lock(
+                unlocked && !expanded,
+                start,
+                Instant::now(),
+                minutes,
+            ) {
+                state.core.lock().unwrap().lock();
+                let _ = app.emit("vault-locked", ());
+            }
+        }
+    });
 }
 
 /// Enable or disable launch-at-login, surfacing a readable error.
@@ -348,6 +379,7 @@ pub fn run() {
                 root: Mutex::new(root),
                 watcher: Mutex::new(None),
                 expanded: AtomicBool::new(false),
+                collapsed_at: Mutex::new(None),
             });
 
             // External edits (another device syncing the folder, an outside
@@ -379,6 +411,8 @@ pub fn run() {
             capture::set_capture_enabled(capture_source);
             capture::start_tracker();
 
+            start_auto_lock_thread(handle);
+
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -409,6 +443,7 @@ pub fn run() {
             commands::decrypt_note,
             commands::batch_encrypt,
             commands::batch_decrypt,
+            commands::copy_sensitive,
             commands::get_settings,
             commands::save_settings,
             commands::clipboard_source,

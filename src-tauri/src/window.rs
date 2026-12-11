@@ -95,10 +95,15 @@ pub fn apply(window: &WebviewWindow, expanded: bool) -> tauri::Result<()> {
 
 /// Apply `expanded`, remember it for later re-layouts, and tell the frontend.
 pub fn set_expanded(window: &WebviewWindow, expanded: bool) -> tauri::Result<()> {
-    window
-        .state::<AppState>()
-        .expanded
-        .store(expanded, Ordering::SeqCst);
+    let state = window.state::<AppState>();
+    state.expanded.store(expanded, Ordering::SeqCst);
+    // Auto-lock timing starts when the panel collapses; an expanded panel
+    // suspends it.
+    *state.collapsed_at.lock().unwrap() = if expanded {
+        None
+    } else {
+        Some(std::time::Instant::now())
+    };
     apply(window, expanded)?;
     window.emit("panel-expanded-changed", expanded)?;
     Ok(())
