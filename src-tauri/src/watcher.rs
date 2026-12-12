@@ -181,12 +181,29 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         std::fs::write(d.path().join("notes/a.md"), "x").unwrap();
         std::fs::write(d.path().join("notes/b.md.tmp"), "x").unwrap();
-        let paths = rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .expect("real file should trigger"); // 真实文件触发
-        assert!(paths.iter().any(|path| path.ends_with("a.md")));
-        assert!(!paths.iter().any(|path| path.ends_with("b.md.tmp")));
-        assert!(rx.recv_timeout(std::time::Duration::from_millis(600)).is_err()); // 无第二批（去抖 + tmp 忽略）
+
+        // macOS may deliver an early batch or report the watched directory
+        // rather than the file path; wait for the trigger, but the atomic-write
+        // temp file must never surface.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut fired = false;
+        while std::time::Instant::now() < deadline {
+            match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                Ok(paths) => {
+                    assert!(
+                        !paths.iter().any(|path| path.ends_with("b.md.tmp")),
+                        "temp files must be ignored: {paths:?}"
+                    );
+                    fired = true;
+                    break;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(fired, "real file should trigger");
+        // Debounced: no second batch shortly after.
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(600)).is_err());
     }
 
     #[test]
