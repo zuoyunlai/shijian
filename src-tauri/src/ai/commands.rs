@@ -90,6 +90,11 @@ fn can_use_session(vault_locked: bool) -> bool {
     !vault_locked
 }
 
+/// 本地或自定义接口通常不需要密钥：这些服务商允许空 key。
+fn keyless(provider: &str) -> bool {
+    matches!(provider, "ollama" | "custom")
+}
+
 fn key_state(state: &AppState, vault_locked: bool) -> String {
     let session = can_use_session(vault_locked) && session_key(state).is_some();
     let has_stored = if vault_locked {
@@ -109,7 +114,7 @@ fn status(state: &AppState) -> AiStatus {
     let ready = ai.enabled
         && !vault_locked
         && !ai.model.trim().is_empty()
-        && (ai.provider == "ollama" || matches!(key_state.as_str(), "stored" | "session"));
+        && (keyless(&ai.provider) || matches!(key_state.as_str(), "stored" | "session"));
     AiStatus {
         enabled: ai.enabled,
         provider: ai.provider,
@@ -138,11 +143,11 @@ pub fn ai_set_key(
     let ai = current_settings(&state);
     let secret = key.trim();
     if secret.is_empty() {
-        if ai.provider != "ollama" {
+        if !keyless(&ai.provider) {
             return Err("请输入 API key".into());
         }
-        // Ollama 无需密钥：空 key 等同“不使用密钥”。只清会话副本；
-        // remember 时连同落盘副本一起清掉，不留下无意义的空密钥。
+        // 无需密钥的服务商（Ollama / 自定义）：空 key 等同“不使用密钥”。只清
+        // 会话副本；remember 时连同落盘副本一起清掉，不留下无意义的空密钥。
         state.ai_session.lock().unwrap().take();
         if remember {
             let root = state.root.lock().unwrap().clone();
@@ -180,7 +185,7 @@ pub fn ai_clear_key(state: State<'_, AppState>) -> Result<(), String> {
     config::clear_stored(&root).map_err(|err| format!("清除 AI 密钥失败：{err}"))
 }
 
-/// 解析当前可用的 key：会话优先，其次落盘；Ollama 允许没有 key。
+/// 解析当前可用的 key：会话优先，其次落盘；无需密钥的服务商允许没有 key。
 /// 返回的 key 必须仍与当前 `provider` + `base_url` 绑定。
 fn resolve_key(state: &AppState, ai: &AiSettings) -> Result<Option<AiKey>, String> {
     // 锁定优先：会话密钥在锁定时必须失效，即使清空逻辑尚未执行也不能使用。
@@ -210,7 +215,7 @@ fn resolve_key(state: &AppState, ai: &AiSettings) -> Result<Option<AiKey>, Strin
             Err(AiError::ProviderMismatch.to_string())
         }
         Some(key) => Ok(Some(key)),
-        None if ai.provider == "ollama" => Ok(None),
+        None if keyless(&ai.provider) => Ok(None),
         None => Err(AiError::NoKey.to_string()),
     }
 }

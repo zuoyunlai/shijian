@@ -214,4 +214,68 @@ mod tests {
         clear_stored(dir.path()).unwrap();
         assert!(!dir.path().join(AI_FILE).exists());
     }
+
+    #[test]
+    fn missing_file_loads_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::new(dir.path().to_path_buf());
+        vault.configure("pw").unwrap();
+        assert!(load_stored(dir.path(), &vault).unwrap().is_none());
+    }
+
+    #[test]
+    fn corrupt_envelope_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::new(dir.path().to_path_buf());
+        vault.configure("pw").unwrap();
+        std::fs::write(dir.path().join(AI_FILE), b"not json").unwrap();
+        assert!(matches!(
+            load_stored(dir.path(), &vault),
+            Err(AiKeyError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn unsupported_envelope_version_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::new(dir.path().to_path_buf());
+        vault.configure("pw").unwrap();
+        let envelope = serde_json::json!({
+            "version": VERSION + 1,
+            "nonce": "",
+            "ciphertext": "",
+        });
+        std::fs::write(dir.path().join(AI_FILE), envelope.to_string()).unwrap();
+        assert!(matches!(
+            load_stored(dir.path(), &vault),
+            Err(AiKeyError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn clear_missing_file_is_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        clear_stored(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn saving_twice_overwrites_the_stored_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::new(dir.path().to_path_buf());
+        vault.configure("pw").unwrap();
+        save_stored(
+            dir.path(),
+            &vault,
+            &key("deepseek", "https://api.deepseek.com/v1", "first"),
+        )
+        .unwrap();
+        save_stored(
+            dir.path(),
+            &vault,
+            &key("deepseek", "https://api.deepseek.com/v1", "second"),
+        )
+        .unwrap();
+        let back = load_stored(dir.path(), &vault).unwrap().unwrap();
+        assert_eq!(back.api_key, "second");
+    }
 }

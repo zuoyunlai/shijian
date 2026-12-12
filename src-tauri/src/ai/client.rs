@@ -29,15 +29,9 @@ pub struct ChatReply {
     pub usage: Option<Usage>,
 }
 
-/// `NotConfigured` / `Disabled` 属于命令层的错误契约，聊天命令在后续任务中
-/// 才会构造它们；先保持接口完整，避免死代码告警。
-#[allow(dead_code)]
+/// 聊天命令可能返回的错误。
 #[derive(Debug, Error)]
 pub enum AiError {
-    #[error("未配置 AI")]
-    NotConfigured,
-    #[error("AI 已关闭")]
-    Disabled,
     #[error("保险箱已锁定")]
     Locked,
     #[error("缺少 API key")]

@@ -448,6 +448,11 @@ export async function collapsePanel(): Promise<void> {
 let aiSeq = 0;
 /** In-flight organize/todos replies are dropped once the preview is cleared. */
 let aiResultSeq = 0;
+/**
+ * Which flow currently owns `store.ai.busy`. Closing the result preview must not
+ * re-enable the composer while a chat reply is still in flight.
+ */
+let aiBusyOwner: "chat" | "result" | null = null;
 
 /** Read the assistant's configuration/readiness. */
 export async function refreshAiStatus(): Promise<void> {
@@ -464,7 +469,10 @@ export async function openAi(): Promise<void> {
   try {
     await editorFlush?.();
   } catch (error) {
+    // Never open the assistant over stale on-disk content: keep the editor up
+    // so the user can retry the save.
     store.error = describeError(error);
+    return;
   }
   // "This note" context is frozen; follow the note that is now open. A
   // transcript or result belongs to the old target, so it is dropped.
@@ -490,7 +498,12 @@ export function closeAi(): void {
   aiResultSeq++;
   store.ai.result = null;
   store.ai.resultSource = null;
-  store.ai.busy = false;
+  // Only the result flow is cancelled here; an in-flight chat keeps the
+  // composer disabled until its reply arrives.
+  if (aiBusyOwner === "result") {
+    store.ai.busy = false;
+    aiBusyOwner = null;
+  }
 }
 
 /**
@@ -546,19 +559,30 @@ function isEncrypted(relPath: string): boolean {
   );
 }
 
+/** Remove a message by identity; a superseded send must not leave a fake turn. */
+function dropChatMessage(message: ChatMessage): void {
+  const index = store.ai.messages.indexOf(message);
+  if (index !== -1) store.ai.messages.splice(index, 1);
+}
+
 /** Send one chat turn to the assistant; `true` when the reply was accepted. */
 export async function askAi(text: string): Promise<boolean> {
   const content = text.trim();
   if (!content || store.ai.busy) return false;
   store.error = null;
-  store.ai.messages.push({ role: "user", content });
+  const userMessage: ChatMessage = { role: "user", content };
+  store.ai.messages.push(userMessage);
   store.ai.busy = true;
+  aiBusyOwner = "chat";
   store.ai.lastMeta = null;
   const seq = ++aiSeq;
   const relPaths = aiContextPaths();
   try {
     const reply = await ipc.aiChat([...store.ai.messages], relPaths);
-    if (seq !== aiSeq) return false;
+    if (seq !== aiSeq) {
+      dropChatMessage(userMessage);
+      return false;
+    }
     store.ai.messages.push({ role: "assistant", content: reply.content });
     store.ai.lastMeta = {
       promptTokens: reply.usage?.promptTokens ?? null,
@@ -569,10 +593,15 @@ export async function askAi(text: string): Promise<boolean> {
     };
     return true;
   } catch (error) {
+    // A failed or superseded send leaves no dangling user turn.
+    dropChatMessage(userMessage);
     if (seq === aiSeq) store.error = describeError(error);
     return false;
   } finally {
-    if (seq === aiSeq) store.ai.busy = false;
+    if (seq === aiSeq) {
+      store.ai.busy = false;
+      aiBusyOwner = null;
+    }
   }
 }
 
@@ -582,6 +611,7 @@ export async function organizeCurrent(): Promise<void> {
   if (!relPath || store.ai.busy) return;
   store.error = null;
   store.ai.busy = true;
+  aiBusyOwner = "result";
   const seq = ++aiResultSeq;
   try {
     const reply = await ipc.aiOrganize(relPath);
@@ -591,7 +621,10 @@ export async function organizeCurrent(): Promise<void> {
   } catch (error) {
     if (seq === aiResultSeq) store.error = describeError(error);
   } finally {
-    if (seq === aiResultSeq) store.ai.busy = false;
+    if (seq === aiResultSeq) {
+      store.ai.busy = false;
+      aiBusyOwner = null;
+    }
   }
 }
 
@@ -601,6 +634,7 @@ export async function extractTodosCurrent(): Promise<void> {
   if (!relPath || store.ai.busy) return;
   store.error = null;
   store.ai.busy = true;
+  aiBusyOwner = "result";
   const seq = ++aiResultSeq;
   try {
     const reply = await ipc.aiExtractTodos(relPath);
@@ -613,7 +647,10 @@ export async function extractTodosCurrent(): Promise<void> {
   } catch (error) {
     if (seq === aiResultSeq) store.error = describeError(error);
   } finally {
-    if (seq === aiResultSeq) store.ai.busy = false;
+    if (seq === aiResultSeq) {
+      store.ai.busy = false;
+      aiBusyOwner = null;
+    }
   }
 }
 
@@ -686,12 +723,18 @@ async function saveAsCard(text: string): Promise<NoteRecord | null> {
     store.error = "保险箱已锁定，无法将 AI 结果保存为加密卡片";
     return null;
   }
+  let created: NoteRecord | null = null;
   try {
-    const created = await ipc.createNote(body);
+    created = await ipc.createNote(body);
     const saved = await saveNote(created.relPath, {
       sourceTitle: "AI 助手",
       sourceApp: "shijian",
     });
+    if (!saved) {
+      // `saveNote` reports its own error and returns `null`; treat it as a
+      // failure so the created card is purged instead of left behind.
+      throw new Error(store.error ?? "保存卡片失败");
+    }
     if (mirrorEncryption) {
       try {
         await ipc.encryptNote(created.relPath);
@@ -710,9 +753,20 @@ async function saveAsCard(text: string): Promise<NoteRecord | null> {
       }
     }
     await refreshNotes();
-    return saved?.record ?? created;
+    return saved.record;
   } catch (error) {
-    store.error = describeError(error);
+    const message = describeError(error);
+    if (created) {
+      // Any failure after creation must leave no card in `notes/` or `.trash/`.
+      try {
+        await purgeNewCard(created.relPath, created.note.id);
+        await refreshNotes();
+      } catch (cleanupError) {
+        store.error = `${message}；卡片清理失败：${describeError(cleanupError)}`;
+        return null;
+      }
+    }
+    store.error = message;
     return null;
   }
 }
@@ -735,7 +789,11 @@ export function dismissAiResult(): void {
   aiResultSeq++;
   store.ai.result = null;
   store.ai.resultSource = null;
-  store.ai.busy = false;
+  // Leave an in-flight chat's ownership (and the disabled composer) untouched.
+  if (aiBusyOwner === "result") {
+    store.ai.busy = false;
+    aiBusyOwner = null;
+  }
 }
 
 export function clearAiChat(): void {
@@ -745,6 +803,7 @@ export function clearAiChat(): void {
   store.ai.result = null;
   store.ai.resultSource = null;
   store.ai.busy = false;
+  aiBusyOwner = null;
   store.ai.lastMeta = null;
 }
 

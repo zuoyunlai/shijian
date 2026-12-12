@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::client::ChatMessage;
+use super::display_title;
 
 /// 整理结果。字段缺失时按空值处理，避免模型少写字段导致整体解析失败。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -11,12 +12,6 @@ pub struct OrganizeResult {
     pub summary: String,
     pub keywords: Vec<String>,
     pub todos: Vec<String>,
-}
-
-fn display_title(title: Option<&str>) -> &str {
-    title
-        .filter(|title| !title.trim().is_empty())
-        .unwrap_or("未命名")
 }
 
 /// 整理便签：要求只输出 `{"summary","keywords","todos"}` 的 JSON。

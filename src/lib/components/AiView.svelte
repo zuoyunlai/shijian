@@ -11,6 +11,7 @@
     closeAi,
     dismissAiResult,
     extractTodosCurrent,
+    lockVault,
     openSettings,
     organizeCurrent,
     refreshAiStatus,
@@ -229,6 +230,41 @@
       ‹ {t("ai.back")}
     </button>
     <h2>{t("ai.title")}</h2>
+    {#if store.vaultStatus?.configured}
+      <button
+        type="button"
+        class="lock"
+        class:open={store.vaultStatus.unlocked}
+        title={store.vaultStatus.unlocked
+          ? t("vault.lockAction")
+          : t("vault.unlockAction")}
+        aria-label={store.vaultStatus.unlocked
+          ? t("vault.lockAction")
+          : t("vault.unlockAction")}
+        onclick={() =>
+          store.vaultStatus?.unlocked ? void lockVault() : requestUnlock()}
+      >
+        <svg
+          viewBox="0 0 24 24"
+          width="18"
+          height="18"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          {#if store.vaultStatus.unlocked}
+            <rect x="5" y="11" width="14" height="10" rx="2" />
+            <path d="M8 11V7a4 4 0 0 1 7.6-2" />
+          {:else}
+            <rect x="5" y="11" width="14" height="10" rx="2" />
+            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+          {/if}
+        </svg>
+      </button>
+    {/if}
     <button
       type="button"
       class="clear"
@@ -543,6 +579,7 @@
   }
 
   .back,
+  .lock,
   .clear {
     flex: none;
     padding: 4px 8px;
@@ -555,12 +592,22 @@
     cursor: pointer;
   }
 
+  .lock {
+    display: inline-flex;
+    padding: 6px;
+  }
+
+  .lock.open {
+    color: var(--primary);
+  }
+
   .clear {
     font-size: 14px;
     line-height: 1;
   }
 
   .back:hover,
+  .lock:hover,
   .clear:hover {
     background: var(--accent);
     color: var(--accent-foreground);

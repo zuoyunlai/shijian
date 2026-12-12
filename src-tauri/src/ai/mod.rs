@@ -3,3 +3,10 @@ pub mod commands;
 pub mod config;
 pub mod context;
 pub mod prompt;
+
+/// Note title used in prompts; blank or missing titles fall back to 未命名.
+pub(crate) fn display_title(title: Option<&str>) -> &str {
+    title
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or("未命名")
+}

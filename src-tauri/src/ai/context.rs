@@ -3,6 +3,7 @@
 use crate::core::Core;
 
 use super::client::ChatMessage;
+use super::display_title;
 
 /// 单条便签正文最多带入的字符数。
 pub const MAX_NOTE_CHARS: usize = 6000;
@@ -66,12 +67,6 @@ pub fn build_context(core: &Core, rel_paths: &[String], allow_encrypted: bool) -
         });
     }
     bundle
-}
-
-fn display_title(title: Option<&str>) -> &str {
-    title
-        .filter(|title| !title.trim().is_empty())
-        .unwrap_or("未命名")
 }
 
 /// 中文系统提示：只依据提供的便签回答，不编造，不知道就说不知道。

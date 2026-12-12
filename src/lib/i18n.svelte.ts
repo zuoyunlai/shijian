@@ -301,7 +301,7 @@ const dict = {
     model: { zh: "模型", en: "Model" },
     apiKey: { zh: "API Key", en: "API key" },
     keyPlaceholder: { zh: "粘贴 API Key（已保存的密钥不会显示）", en: "Paste your API key (saved keys are never shown)" },
-    remember: { zh: "记住密钥（需解锁保险箱）", en: "Remember key (vault required)" },
+    remember: { zh: "记住密钥（需已设置并解锁保险箱）", en: "Remember key (vault configured and unlocked)" },
     rememberHint: { zh: "记住的密钥会用保险箱主密码加密保存；否则仅本次会话有效。", en: "Remembered keys are encrypted with the vault master password; otherwise they last only this session." },
     saveKey: { zh: "保存密钥", en: "Save key" },
     saved: { zh: "已保存密钥", en: "Key saved" },

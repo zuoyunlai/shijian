@@ -34,6 +34,8 @@
   /** Key entry is write-only: a stored key is never shown in the input. */
   let key = $state("");
   let remember = $state(false);
+  /** Set once the user flips the switch; stops the default from overriding it. */
+  let rememberTouched = false;
   let savingKey = $state(false);
   let keyMessage = $state<string | null>(null);
   let keyError = $state<string | null>(null);
@@ -67,23 +69,37 @@
       baseUrl = settings.ai.baseUrl;
       model = settings.ai.model;
       allowEncrypted = settings.ai.allowEncrypted;
-      remember = store.vaultStatus?.configured === true;
       initialized = true;
     }
+  });
+
+  // A late-arriving vault status still sets the default while the user has not
+  // touched the switch.
+  $effect(() => {
+    if (!rememberTouched) remember = vaultConfigured;
   });
 
   onMount(() => {
     void refreshAiStatus();
   });
 
-  /** Persist one AI settings change immediately and refresh the status view. */
-  async function persist(changes: Partial<AiSettings>): Promise<void> {
-    if (!store.settings) return;
-    const ok = await saveSettings({
-      ...store.settings,
-      ai: { ...store.settings.ai, ...changes },
+  /**
+   * Persist one AI settings change immediately. Jobs are serialized: each one
+   * reads the latest settings when it runs, so rapid changes cannot drop an
+   * earlier one by spreading a stale object.
+   */
+  let persistChain: Promise<void> = Promise.resolve();
+
+  function persist(changes: Partial<AiSettings>): Promise<void> {
+    persistChain = persistChain.then(async () => {
+      if (!store.settings) return;
+      const ok = await saveSettings({
+        ...store.settings,
+        ai: { ...store.settings.ai, ...changes },
+      });
+      if (ok) await refreshAiStatus();
     });
-    if (ok) await refreshAiStatus();
+    return persistChain;
   }
 
   function toggleEnabled(checked: boolean): void {
@@ -240,8 +256,12 @@
   <label class="toggle" class:disabled={!vaultConfigured}>
     <input
       type="checkbox"
-      bind:checked={remember}
+      checked={remember}
       disabled={!vaultConfigured}
+      onchange={(event) => {
+        rememberTouched = true;
+        remember = event.currentTarget.checked;
+      }}
     />
     <span>{t("aiSettings.remember")}</span>
   </label>
@@ -254,7 +274,8 @@
     <button
       type="button"
       class="primary"
-      disabled={savingKey || (!key.trim() && provider !== "ollama")}
+      disabled={savingKey ||
+        (!key.trim() && provider !== "ollama" && provider !== "custom")}
       onclick={() => void saveKey()}
     >
       {t("aiSettings.saveKey")}
@@ -262,7 +283,7 @@
     <button
       type="button"
       class="secondary"
-      disabled={keyState !== "stored" && keyState !== "session"}
+      disabled={keyState === "none"}
       onclick={() => void clearKey()}
     >
       {t("aiSettings.clearKey")}
