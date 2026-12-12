@@ -82,6 +82,18 @@
       busy = false;
     }
   }
+
+  /** Mark or unmark this note as an excerpt (a metadata-only save). */
+  async function toggleExcerpt(): Promise<void> {
+    if (busy) return;
+    busy = true;
+    open = false;
+    try {
+      await saveNote(record.relPath, { excerpt: !record.note.excerpt });
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
 <div class="menu" bind:this={root}>
@@ -114,6 +126,17 @@
           onclick={() => void duplicate()}
         >
           {t("cardMenu.duplicateNote")}
+        </button>
+        <button
+          type="button"
+          class="item"
+          role="menuitem"
+          disabled={busy}
+          onclick={() => void toggleExcerpt()}
+        >
+          {record.note.excerpt
+            ? t("cardMenu.unmarkExcerpt")
+            : t("cardMenu.markExcerpt")}
         </button>
       {/if}
       {#if unlocked}

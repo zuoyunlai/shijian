@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS notes(
   source_url TEXT, source_title TEXT, source_app TEXT, color TEXT,
   pinned INTEGER NOT NULL DEFAULT 0, secret INTEGER NOT NULL DEFAULT 0,
   body TEXT NOT NULL, norm_body TEXT NOT NULL, content_hash TEXT NOT NULL, category TEXT NOT NULL,
-  encrypted INTEGER NOT NULL DEFAULT 0);
+  encrypted INTEGER NOT NULL DEFAULT 0, excerpt INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_hash ON notes(content_hash);
 CREATE INDEX IF NOT EXISTS idx_notes_id ON notes(id);
@@ -23,7 +23,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(path UNINDEXED, body, so
 /// Columns selected for every `IndexedNote` query; `n` is the `notes` alias.
 const SELECT_COLUMNS: &str = "n.path, n.id, n.created, n.updated, n.source_url, \
      n.source_title, n.source_app, n.color, n.pinned, n.secret, n.body, n.norm_body, \
-     n.content_hash, n.category, n.encrypted";
+     n.content_hash, n.category, n.encrypted, n.excerpt";
 
 /// A note row as stored in the index, tagged with its derived category and
 /// content hash. Crosses the IPC boundary in Task 8, hence `Serialize`.
@@ -68,16 +68,19 @@ impl Index {
         Ok(Index { conn })
     }
 
-    /// Databases created by v0.1.x lack the `encrypted` column. Add it in
-    /// place so an upgrade keeps the existing index rows.
+    /// Databases created before the vault/excerpt fields lack those columns.
+    /// Add them in place so an upgrade keeps the existing index rows.
     fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         let mut has_encrypted = false;
+        let mut has_excerpt = false;
         {
             let mut stmt = conn.prepare("PRAGMA table_info(notes)")?;
             let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
             for column in columns {
-                if column? == "encrypted" {
-                    has_encrypted = true;
+                match column?.as_str() {
+                    "encrypted" => has_encrypted = true,
+                    "excerpt" => has_excerpt = true,
+                    _ => {}
                 }
             }
         }
@@ -87,13 +90,18 @@ impl Index {
                 [],
             )?;
         }
+        if !has_excerpt {
+            conn.execute(
+                "ALTER TABLE notes ADD COLUMN excerpt INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         Ok(())
     }
 
     /// Inserts or replaces one note and its FTS row in a single transaction.
     /// Failures are logged and ignored: the index is rebuildable from the note
     /// files, and no note content depends on it (the file is written first).
-    #[allow(clippy::too_many_arguments)]
     pub fn upsert(
         &self,
         rel: &str,
@@ -101,9 +109,8 @@ impl Index {
         category: &str,
         norm_body: &str,
         content_hash: &str,
-        encrypted: bool,
     ) {
-        if let Err(e) = self.try_upsert(rel, note, category, norm_body, content_hash, encrypted) {
+        if let Err(e) = self.try_upsert(rel, note, category, norm_body, content_hash) {
             eprintln!("索引写入失败: {e}");
         }
     }
@@ -115,7 +122,6 @@ impl Index {
         category: &str,
         norm_body: &str,
         content_hash: &str,
-        encrypted: bool,
     ) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM notes_fts WHERE path = ?1", params![rel])?;
@@ -125,8 +131,8 @@ impl Index {
         )?;
         tx.execute(
             "INSERT OR REPLACE INTO notes(path, id, created, updated, source_url, source_title, \
-             source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted, excerpt) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 rel,
                 note.id,
@@ -142,7 +148,8 @@ impl Index {
                 norm_body,
                 content_hash,
                 category,
-                encrypted
+                note.encrypted,
+                note.excerpt
             ],
         )?;
         tx.commit()
@@ -292,6 +299,7 @@ fn row_to_indexed(row: &Row<'_>) -> rusqlite::Result<IndexedNote> {
         ..Default::default()
     };
     note.encrypted = row.get(14)?;
+    note.excerpt = row.get(15)?;
     Ok(IndexedNote {
         rel_path: row.get(0)?,
         note,
@@ -342,7 +350,6 @@ mod tests {
             "secret",
             "GitHub 密钥 abc",
             "h1",
-            false,
         );
         assert_eq!(idx.search("密钥", 20).len(), 1); // 2 字符 → LIKE
     }
@@ -361,7 +368,6 @@ mod tests {
             "note",
             "Sticky 便签内容 stickynotes",
             "h2",
-            false,
         );
         assert_eq!(idx.search("便签内", 20).len(), 1); // 3 字符 → FTS
         assert_eq!(idx.search("STICKY", 20).len(), 1); // 大小写不敏感
@@ -376,7 +382,6 @@ mod tests {
             "note",
             "100% done_ok",
             "h3",
-            false,
         );
         assert_eq!(idx.search("%", 20).len(), 1);
         assert_eq!(idx.search("_", 20).len(), 1);
@@ -392,7 +397,6 @@ mod tests {
             "note",
             "same",
             "hh",
-            false,
         );
         idx.upsert(
             "notes/x (1).md",
@@ -400,7 +404,6 @@ mod tests {
             "note",
             "same",
             "hh",
-            false,
         );
         idx.upsert(
             "notes/y.md",
@@ -408,7 +411,6 @@ mod tests {
             "note",
             "other",
             "h9",
-            false,
         );
         let conflict = idx.find_conflicts_by_id();
         assert_eq!(conflict.len(), 1);
@@ -420,17 +422,23 @@ mod tests {
     #[test]
     fn encrypted_flag_roundtrips_through_the_index() {
         let idx = Index::open_in_memory().unwrap();
-        idx.upsert(
-            "notes/e.md",
-            &mk("notes/e.md", "01JE", "t", ""),
-            "secret",
-            "",
-            "encrypted:notes/e.md",
-            true,
-        );
+        let mut note = mk("notes/e.md", "01JE", "t", "");
+        note.encrypted = true;
+        idx.upsert("notes/e.md", &note, "secret", "", "encrypted:notes/e.md");
         let listed = idx.list(10);
         assert_eq!(listed.len(), 1);
         assert!(listed[0].note.encrypted);
+    }
+
+    #[test]
+    fn excerpt_flag_roundtrips_through_the_index() {
+        let idx = Index::open_in_memory().unwrap();
+        let mut note = mk("notes/x1.md", "01JX1", "t", "quoted");
+        note.excerpt = true;
+        idx.upsert("notes/x1.md", &note, "note", "quoted", "hx");
+        let listed = idx.list(10);
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].note.excerpt);
     }
 
     #[test]
@@ -461,14 +469,19 @@ mod tests {
         let listed = idx.list(10);
         assert_eq!(listed.len(), 1);
         assert!(!listed[0].note.encrypted);
+        assert!(!listed[0].note.excerpt);
         idx.upsert(
             "notes/new.md",
             &mk("notes/new.md", "01JNEW", "t2", "fresh content"),
             "note",
             "fresh content",
             "h2",
-            false,
         );
         assert_eq!(idx.search("fresh content", 10).len(), 1);
+
+        let mut excerpt_note = mk("notes/ex.md", "01JEX", "t3", "quoted text");
+        excerpt_note.excerpt = true;
+        idx.upsert("notes/ex.md", &excerpt_note, "note", "quoted text", "h3");
+        assert!(idx.list(10).iter().any(|note| note.note.excerpt));
     }
 }

@@ -20,6 +20,8 @@ export interface Note {
   color?: string | null;
   pinned: boolean;
   secret: boolean;
+  /** User-marked excerpt from another source. */
+  excerpt?: boolean;
   /** `true` when the body is encrypted with the vault key. */
   encrypted?: boolean;
   /** AEAD parameters for an encrypted body; absent on plain notes. */
@@ -60,6 +62,8 @@ export interface NotePatch {
   sourceUrl?: string | null;
   sourceApp?: string | null;
   color?: string | null;
+  /** Mark or unmark the note as an excerpt. */
+  excerpt?: boolean | null;
 }
 
 export interface DuplicateInfo {

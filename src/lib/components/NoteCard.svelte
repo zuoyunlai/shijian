@@ -124,6 +124,9 @@
         </span>
       {/if}
       <time class="time" datetime={record.note.updated}>{time}</time>
+      {#if record.note.excerpt}
+        <span class="excerpt">{t("noteCard.excerpt")}</span>
+      {/if}
       {#if duplicate}
         <span class="dup" title={t("noteCard.duplicateTitle")}>{t("noteCard.duplicateBadge")}</span>
       {/if}
@@ -250,6 +253,15 @@
     border-radius: 999px;
     background: color-mix(in oklab, var(--destructive) 16%, transparent);
     color: var(--destructive);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .excerpt {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: color-mix(in oklab, currentColor 12%, transparent);
     font-size: 11px;
     font-weight: 600;
   }

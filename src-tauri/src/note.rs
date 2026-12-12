@@ -26,6 +26,9 @@ pub struct Note {
     pub color: Option<String>,
     pub pinned: bool,
     pub secret: bool,
+    /// User-marked excerpt from another source; shown as a badge and filterable.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub excerpt: bool,
     /// Whether the body is encrypted with the vault key.
     #[serde(default, skip_serializing_if = "is_false")]
     pub encrypted: bool,
@@ -162,5 +165,14 @@ mod tests {
         let raw = serialize(&n);
         assert!(!raw.contains("encrypted"));
         assert!(!raw.contains("crypto"));
+        assert!(!raw.contains("excerpt"));
+    }
+
+    #[test]
+    fn excerpt_flag_roundtrips() {
+        let n = Note { excerpt: true, body: "quoted".into(), ..Default::default() };
+        let back = parse(&serialize(&n)).unwrap();
+        assert!(back.excerpt);
+        assert!(serialize(&n).contains("excerpt: true"));
     }
 }

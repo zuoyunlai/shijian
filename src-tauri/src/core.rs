@@ -88,6 +88,7 @@ pub struct NotePatch {
     pub source_url: Option<String>,
     pub source_app: Option<String>,
     pub color: Option<String>,
+    pub excerpt: Option<bool>,
 }
 
 /// Source captured from the foreground window when a note is created, applied
@@ -362,7 +363,8 @@ impl Core {
         let has_metadata = patch.source_title.is_some()
             || patch.source_url.is_some()
             || patch.source_app.is_some()
-            || patch.color.is_some();
+            || patch.color.is_some()
+            || patch.excerpt.is_some();
         if body_empty && !has_metadata {
             // Nothing to persist: keep the stored body and timestamps.
             return Ok(SaveResult {
@@ -391,6 +393,9 @@ impl Core {
         }
         if let Some(color) = patch.color {
             note.color = Some(color);
+        }
+        if let Some(excerpt) = patch.excerpt {
+            note.excerpt = excerpt;
         }
         note.updated = now_rfc3339();
 
@@ -866,12 +871,12 @@ impl Core {
             let mut masked = note.clone();
             masked.body.clear();
             let sentinel = format!("encrypted:{rel}");
-            self.index.upsert(rel, &masked, "secret", "", &sentinel, true);
+            self.index.upsert(rel, &masked, "secret", "", &sentinel);
         } else {
             let category = classify(&note.body).as_str();
             let norm_body = normalize_body(&note.body);
             let hash = content_hash(&note.body);
-            self.index.upsert(rel, note, category, &norm_body, &hash, false);
+            self.index.upsert(rel, note, category, &norm_body, &hash);
         }
     }
 
@@ -1056,6 +1061,7 @@ mod tests {
                     source_url: None,
                     source_app: None,
                     color: None,
+                    excerpt: None,
                 },
             )
             .unwrap();
@@ -1163,6 +1169,7 @@ mod tests {
                     source_url: Some(String::new()),
                     source_app: Some(String::new()),
                     color: None,
+                    excerpt: None,
                 },
             )
             .unwrap();
@@ -1719,5 +1726,39 @@ mod tests {
         c.lock();
         assert!(c.batch_encrypt().is_err());
         assert!(c.batch_decrypt().is_err());
+    }
+
+    #[test]
+    fn excerpt_marker_persists_through_save_and_list() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(Some("quoted paragraph".into()), None).unwrap();
+
+        // Marking an excerpt is metadata-only and must still hit disk.
+        c.save(
+            &rec.rel_path,
+            NotePatch {
+                excerpt: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(c.get(&rec.rel_path).unwrap().note.excerpt);
+        assert!(c.list()[0].note.excerpt);
+        let raw = std::fs::read_to_string(d.path().join(&rec.rel_path)).unwrap();
+        assert!(raw.contains("excerpt: true"));
+
+        // And it can be cleared again.
+        c.save(
+            &rec.rel_path,
+            NotePatch {
+                excerpt: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!c.get(&rec.rel_path).unwrap().note.excerpt);
+        let raw = std::fs::read_to_string(d.path().join(&rec.rel_path)).unwrap();
+        assert!(!raw.contains("excerpt"));
     }
 }

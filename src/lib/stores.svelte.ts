@@ -21,8 +21,8 @@ import type {
 
 export type PanelView = "list" | "timeline";
 export type PanelScreen = "notes" | "settings";
-/** Category filter for the note list (`record.category`). */
-export type CategoryFilter = "all" | "secret" | "link" | "note";
+/** Category filter for the note list (`record.category`), plus excerpt. */
+export type CategoryFilter = "all" | "secret" | "link" | "note" | "excerpt";
 
 export const store = $state({
   notes: [] as NoteRecord[],
@@ -75,9 +75,11 @@ export function editingNote(): NoteRecord | null {
 /** Notes currently shown: search hits (when searching) narrowed by the chip. */
 export function visibleNotes(): NoteRecord[] {
   const base = store.searchResults ?? store.notes;
-  return store.filter === "all"
-    ? base
-    : base.filter((record) => record.category === store.filter);
+  if (store.filter === "all") return base;
+  if (store.filter === "excerpt") {
+    return base.filter((record) => record.note.excerpt === true);
+  }
+  return base.filter((record) => record.category === store.filter);
 }
 
 // Later searches win: an in-flight response is dropped when a newer query or

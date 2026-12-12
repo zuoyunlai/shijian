@@ -22,6 +22,7 @@ const dict = {
     secret: { zh: "密钥", en: "Secrets" },
     link: { zh: "链接", en: "Links" },
     note: { zh: "随笔", en: "Notes" },
+    excerpt: { zh: "摘录", en: "Excerpts" },
     cardFlow: { zh: "卡片流", en: "Cards" },
     timeline: { zh: "时间线", en: "Timeline" },
     filterByCategory: { zh: "按分类筛选", en: "Filter by category" },
@@ -33,6 +34,7 @@ const dict = {
   },
   noteCard: {
     emptyNote: { zh: "（空便签）", en: "(empty note)" },
+    excerpt: { zh: "摘录", en: "Excerpt" },
     copied: { zh: "已复制", en: "Copied" },
     copyFailed: { zh: "复制失败", en: "Copy failed" },
     duplicateBadge: { zh: "重复", en: "Duplicate" },
@@ -44,6 +46,8 @@ const dict = {
     more: { zh: "更多", en: "More" },
     moreAria: { zh: "更多操作", en: "More actions" },
     duplicateNote: { zh: "复制便签", en: "Duplicate note" },
+    markExcerpt: { zh: "标记为摘录", en: "Mark as excerpt" },
+    unmarkExcerpt: { zh: "取消摘录标记", en: "Unmark excerpt" },
     delete: { zh: "删除", en: "Delete" },
   },
   noteEditor: {
