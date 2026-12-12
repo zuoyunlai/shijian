@@ -13,9 +13,9 @@
 
 | 平台 | 安装包 |
 |------|--------|
-| Windows 10/11（x64） | `shijian_0.3.0_x64-setup.exe` |
-| macOS（Intel 与 Apple Silicon 通用） | `shijian_0.3.0_universal.dmg` |
-| Linux（amd64） | `shijian_0.3.0_amd64.deb` / `shijian_0.3.0_amd64.AppImage` |
+| Windows 10/11（x64） | `shijian_0.3.1_x64-setup.exe` |
+| macOS（Intel 与 Apple Silicon 通用） | `shijian_0.3.1_universal.dmg` |
+| Linux（amd64） | `shijian_0.3.1_amd64.deb` / `shijian_0.3.1_amd64.AppImage` |
 
 - macOS 安装包未签名，首次打开需右键 → 打开
 - Linux 建议 X11 会话（Wayland 下贴边与全局热键受限）
