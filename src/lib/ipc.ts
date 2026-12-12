@@ -484,6 +484,41 @@ export function rebuildIndex(): Promise<ScanHealth> {
   return invoke<ScanHealth>("rebuild_index");
 }
 
+/** What importing from the Windows Sticky Notes app would do. Writes nothing. */
+export interface SntProbe {
+  /** The database that would be read. */
+  dbPath?: string | null;
+  totalNotes: number;
+  /** Whitespace-only entries, reported but not imported. */
+  emptyNotes: number;
+  withUrl: number;
+  /** Notes already present in the library. */
+  alreadyImported: number;
+}
+
+export interface SntFailure {
+  /** 1-based position in the source table; never the note text. */
+  index: number;
+  reason: string;
+}
+
+export interface SntImportReport {
+  imported: number;
+  skippedEmpty: number;
+  skippedDuplicate: number;
+  failed: SntFailure[];
+  /** Imported notes the local classifier read as secrets; reported only. */
+  detectedSecrets: number;
+}
+
+export function sntProbe(dbPath?: string | null): Promise<SntProbe> {
+  return invoke<SntProbe>("snt_probe", { dbPath: dbPath ?? null });
+}
+
+export function sntImport(dbPath?: string | null): Promise<SntImportReport> {
+  return invoke<SntImportReport>("snt_import", { dbPath: dbPath ?? null });
+}
+
 /**
  * Switches the live data directory. `"use"` points the app at `path`;
  * `"migrate"` copies the current notes/attachments there first (the old

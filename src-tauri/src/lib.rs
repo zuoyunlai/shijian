@@ -5,6 +5,7 @@ mod commands;
 mod core;
 mod dedup;
 mod hotkey;
+mod import;
 mod index;
 mod note;
 mod settings;
@@ -474,6 +475,8 @@ pub fn run() {
             commands::scan_data_dir,
             commands::scan_health,
             commands::rebuild_index,
+            commands::snt_probe,
+            commands::snt_import,
             commands::init_data_dir,
             ai::commands::ai_status,
             ai::commands::ai_set_key,

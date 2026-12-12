@@ -301,6 +301,22 @@ impl Core {
         Ok(NoteRecord::new(rel_path, note))
     }
 
+    /// Inserts a note built outside the app (import, migration).
+    ///
+    /// Same write path as [`Self::create`], but the caller supplies the id,
+    /// timestamps and metadata so the original creation time and provenance
+    /// survive the import instead of collapsing into "imported today".
+    pub fn import_note(&mut self, note: Note) -> Result<NoteRecord> {
+        let rel_path = self.store.new_note_path(&note.id);
+        self.store
+            .save(&rel_path, &note)
+            .with_context(|| format!("write imported note {rel_path}"))?;
+        let written = self.store.abs_path(&rel_path);
+        self.record_write(written);
+        self.upsert(&rel_path, &note);
+        Ok(NoteRecord::new(rel_path, note))
+    }
+
     /// Stores a pasted image under `attachments/{id}/` as the next free
     /// `img-{n}.{ext}` and returns the Markdown snippet that references it.
     /// `ext` is whitelisted (lowercase); anything else is rejected. For an

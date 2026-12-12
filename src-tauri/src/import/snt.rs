@@ -1,0 +1,457 @@
+//! Import from the Windows Sticky Notes app ("便笺").
+//!
+//! That app keeps every note in one SQLite database beside a write-ahead log,
+//! and the schema is small: one `Note` table whose `Text` column is the plain
+//! body, plus theme and creation timestamps in .NET ticks. There is no ink, no
+//! media and no tags in practice, so the import is a straight mapping to
+//! Markdown notes.
+//!
+//! Two rules shape the implementation:
+//!
+//! - **Never touch the live database.** All three files (`.sqlite`, `-wal`,
+//!   `-shm`) are copied to a temporary directory first. The WAL usually holds
+//!   everything written since the last checkpoint, and opening the live file
+//!   would contend with the running app.
+//! - **Never lose a note silently.** Empty entries are counted, unreadable rows
+//!   are reported by position (never by content), and a repeat import adds
+//!   nothing because every note carries an import key.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Local, TimeZone, Utc};
+use rusqlite::{Connection, OpenFlags};
+use serde::Serialize;
+
+use crate::classify::{Category, classify};
+use crate::core::Core;
+use crate::dedup::content_hash;
+use crate::note::Note;
+
+/// Where the modern Sticky Notes app keeps its database (MSIX package layout).
+const DB_SUBPATH: &str = r"Packages\Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe\LocalState\plum.sqlite";
+
+/// Written into `source_app` on every imported note, so the batch stays
+/// identifiable after the import and can be found (or filtered) later.
+pub const SOURCE_APP: &str = "Windows 便笺";
+
+/// .NET ticks are 100 ns units counted from 0001-01-01.
+const TICKS_PER_SEC: i64 = 10_000_000;
+const TICKS_EPOCH_OFFSET_SECS: i64 = 62_135_596_800;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SntProbe {
+    /// The database that would be read; `None` only when unresolved.
+    pub db_path: Option<String>,
+    pub total_notes: usize,
+    /// Whitespace-only entries, which are reported rather than imported.
+    pub empty_notes: usize,
+    pub with_url: usize,
+    /// Notes whose import key is already present in the library.
+    pub already_imported: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SntFailure {
+    /// 1-based position in the source table. Never the note text.
+    pub index: usize,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SntImportReport {
+    pub imported: usize,
+    pub skipped_empty: usize,
+    pub skipped_duplicate: usize,
+    pub failed: Vec<SntFailure>,
+    /// Imported notes the local classifier read as secrets. Reported only, so
+    /// the user can choose to encrypt them; the import never encrypts anything.
+    pub detected_secrets: usize,
+}
+
+/// One row read from the source database.
+struct SourceNote {
+    text: String,
+    theme: Option<String>,
+    created_ticks: i64,
+    updated_ticks: i64,
+}
+
+/// `%LOCALAPPDATA%\Packages\...\LocalState\plum.sqlite`, when it exists.
+pub fn default_db_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    let path = PathBuf::from(base).join(DB_SUBPATH);
+    path.is_file().then_some(path)
+}
+
+/// Resolves the database to read: the explicit choice, else the default.
+fn resolve(explicit: Option<&Path>) -> Result<PathBuf> {
+    if let Some(path) = explicit {
+        if !path.is_file() {
+            anyhow::bail!("找不到这个文件：{}", path.display());
+        }
+        return Ok(path.to_path_buf());
+    }
+    default_db_path()
+        .ok_or_else(|| anyhow::anyhow!("没找到 Windows 便笺的数据库，可以手动选择一个 plum.sqlite 文件"))
+}
+
+/// A private directory under the OS temp dir, removed when dropped.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Result<Self> {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "shijian-snt-{}-{}",
+            std::process::id(),
+            ulid::Ulid::new()
+        ));
+        std::fs::create_dir_all(&path).context("创建临时目录失败")?;
+        Ok(TempDir(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Copies the database and its companions, then reads every live note.
+fn read_notes(db: &Path) -> Result<Vec<SourceNote>> {
+    let dir = TempDir::new()?;
+    let copy = dir.path().join("plum.sqlite");
+    std::fs::copy(db, &copy).with_context(|| format!("复制 {} 失败", db.display()))?;
+    for suffix in ["-wal", "-shm"] {
+        let from = PathBuf::from(format!("{}{suffix}", db.display()));
+        if from.is_file() {
+            let to = PathBuf::from(format!("{}{suffix}", copy.display()));
+            std::fs::copy(&from, &to).with_context(|| format!("复制 {} 失败", from.display()))?;
+        }
+    }
+
+    let conn = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .context("打开便笺数据库失败")?;
+    let mut stmt = conn
+        .prepare("SELECT Text, Theme, CreatedAt, UpdatedAt FROM Note WHERE DeletedAt IS NULL")
+        .context("便笺数据库的表结构不是预期的那种（版本可能变了）")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(SourceNote {
+            text: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+            theme: row.get::<_, Option<String>>(1)?,
+            created_ticks: row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            updated_ticks: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+        })
+    })?;
+
+    let mut notes = Vec::new();
+    for row in rows {
+        notes.push(row.context("读取便笺行失败")?);
+    }
+    Ok(notes)
+}
+
+/// .NET ticks to a local RFC3339 timestamp; `None` for clearly invalid values.
+fn ticks_to_rfc3339(ticks: i64) -> Option<String> {
+    if ticks <= TICKS_EPOCH_OFFSET_SECS * TICKS_PER_SEC {
+        return None;
+    }
+    let secs = ticks / TICKS_PER_SEC - TICKS_EPOCH_OFFSET_SECS;
+    let nanos = ((ticks % TICKS_PER_SEC) * 100) as u32;
+    let utc: DateTime<Utc> = Utc.timestamp_opt(secs, nanos).single()?;
+    Some(utc.with_timezone(&Local).to_rfc3339())
+}
+
+fn now_rfc3339() -> String {
+    Local::now().to_rfc3339()
+}
+
+/// The notes the source app stores with a colour, mapped to the palette.
+fn theme_color(theme: Option<&str>) -> Option<String> {
+    match theme? {
+        "Purple" => Some("purple".to_owned()),
+        "Yellow" => Some("yellow".to_owned()),
+        "Blue" => Some("blue".to_owned()),
+        "Green" => Some("green".to_owned()),
+        "Pink" => Some("pink".to_owned()),
+        "Gray" | "Grey" => Some("gray".to_owned()),
+        _ => None,
+    }
+}
+
+/// Identity used to keep repeated imports idempotent: the note's own creation
+/// time plus the hash of its normalised body. Sticky Notes rows have no stable
+/// business key across app versions, so content plus time is the reliable pair.
+fn note_key(created: &str, body: &str) -> String {
+    format!("{created}|{}", content_hash(body))
+}
+
+/// The body as it will be stored: trailing whitespace trimmed, nothing else.
+fn imported_body(text: &str) -> String {
+    text.trim_end().to_string()
+}
+
+/// Keys of everything already in the library.
+fn existing_keys(core: &Core) -> HashSet<String> {
+    let (loaded, _) = core.store.load_all();
+    loaded
+        .iter()
+        .map(|item| note_key(&item.note.created, &item.note.body))
+        .collect()
+}
+
+fn has_url(text: &str) -> bool {
+    text.contains("http://") || text.contains("https://")
+}
+
+fn created_of(note: &SourceNote) -> Option<String> {
+    ticks_to_rfc3339(note.created_ticks)
+}
+
+/// Reports what an import would do, without writing anything.
+pub fn probe(core: &Core, db: Option<&Path>) -> Result<SntProbe> {
+    let path = resolve(db)?;
+    let notes = read_notes(&path)?;
+    let seen = existing_keys(core);
+    let already_imported = notes
+        .iter()
+        .filter(|note| {
+            let body = imported_body(&note.text);
+            if body.trim().is_empty() {
+                return false;
+            }
+            match created_of(note) {
+                Some(created) => seen.contains(&note_key(&created, &body)),
+                None => false,
+            }
+        })
+        .count();
+
+    Ok(SntProbe {
+        db_path: Some(path.to_string_lossy().into_owned()),
+        total_notes: notes.len(),
+        empty_notes: notes
+            .iter()
+            .filter(|note| note.text.trim().is_empty())
+            .count(),
+        with_url: notes.iter().filter(|note| has_url(&note.text)).count(),
+        already_imported,
+    })
+}
+
+/// Imports the source notes, skipping empties and anything already present.
+pub fn import(core: &mut Core, db: Option<&Path>) -> Result<SntImportReport> {
+    let path = resolve(db)?;
+    let notes = read_notes(&path)?;
+    let mut seen = existing_keys(core);
+    let mut report = SntImportReport::default();
+
+    for (offset, source) in notes.iter().enumerate() {
+        let body = imported_body(&source.text);
+        if body.trim().is_empty() {
+            report.skipped_empty += 1;
+            continue;
+        }
+
+        // A missing timestamp still imports; it just cannot take part in the
+        // idempotency check, so it is keyed by the moment of import instead.
+        let created = created_of(source).unwrap_or_else(now_rfc3339);
+        let key = note_key(&created, &body);
+        if !seen.insert(key) {
+            report.skipped_duplicate += 1;
+            continue;
+        }
+
+        let updated = ticks_to_rfc3339(source.updated_ticks).unwrap_or_else(|| created.clone());
+        let note = Note {
+            id: ulid::Ulid::new().to_string(),
+            created,
+            updated,
+            source_app: Some(SOURCE_APP.to_owned()),
+            color: theme_color(source.theme.as_deref()),
+            body,
+            ..Default::default()
+        };
+        let is_secret = matches!(classify(&note.body), Category::Secret);
+
+        match core.import_note(note) {
+            Ok(_) => {
+                report.imported += 1;
+                if is_secret {
+                    report.detected_secrets += 1;
+                }
+            }
+            // One bad note must not abort the batch, but it must be counted.
+            Err(err) => report.failed.push(SntFailure {
+                index: offset + 1,
+                reason: err.to_string(),
+            }),
+        }
+    }
+
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    /// Builds a minimal database with the columns the importer reads.
+    fn make_db(path: &Path, rows: &[(&str, Option<&str>, i64, i64)]) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE Note (
+                Text TEXT, Theme TEXT, CreatedAt INTEGER, UpdatedAt INTEGER,
+                DeletedAt INTEGER, Id TEXT PRIMARY KEY
+            );",
+        )
+        .unwrap();
+        for (index, (text, theme, created, updated)) in rows.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO Note (Text, Theme, CreatedAt, UpdatedAt, DeletedAt, Id)
+                 VALUES (?1, ?2, ?3, ?4, NULL, ?5)",
+                rusqlite::params![text, theme, created, updated, format!("id-{index}")],
+            )
+            .unwrap();
+        }
+        // Flush into the main file so the copy sees the rows.
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+    }
+
+    fn core_with(dir: &Path) -> Core {
+        Core::open(dir, &dir.join("index.sqlite")).unwrap()
+    }
+
+    const TICKS_2019: i64 = 637_061_943_880_000_000;
+
+    #[test]
+    fn ticks_convert_to_a_2019_timestamp() {
+        let value = ticks_to_rfc3339(TICKS_2019).unwrap();
+        assert!(value.starts_with("2019-"), "{value}");
+        assert_eq!(ticks_to_rfc3339(0), None);
+        assert_eq!(ticks_to_rfc3339(-5), None);
+    }
+
+    #[test]
+    fn import_maps_text_theme_and_time() {
+        let src = tempfile::tempdir().unwrap();
+        let db = src.path().join("plum.sqlite");
+        make_db(
+            &db,
+            &[
+                ("note one", Some("Purple"), TICKS_2019, TICKS_2019),
+                ("https://example.com", Some("Yellow"), TICKS_2019, TICKS_2019),
+            ],
+        );
+
+        let dst = tempfile::tempdir().unwrap();
+        let mut core = core_with(dst.path());
+        let report = import(&mut core, Some(&db)).unwrap();
+        assert_eq!(report.imported, 2);
+        assert_eq!(report.skipped_empty, 0);
+        assert_eq!(report.skipped_duplicate, 0);
+        assert!(report.failed.is_empty());
+
+        let notes = core.list();
+        assert_eq!(notes.len(), 2);
+        let first = notes
+            .iter()
+            .find(|record| record.note.body == "note one")
+            .expect("imported body");
+        assert_eq!(first.note.source_app.as_deref(), Some(SOURCE_APP));
+        assert_eq!(first.note.color.as_deref(), Some("purple"));
+        assert!(first.note.created.starts_with("2019-"), "{}", first.note.created);
+    }
+
+    #[test]
+    fn a_second_import_adds_nothing() {
+        let src = tempfile::tempdir().unwrap();
+        let db = src.path().join("plum.sqlite");
+        make_db(&db, &[("only note", None, TICKS_2019, TICKS_2019)]);
+
+        let dst = tempfile::tempdir().unwrap();
+        let mut core = core_with(dst.path());
+        assert_eq!(import(&mut core, Some(&db)).unwrap().imported, 1);
+
+        let again = import(&mut core, Some(&db)).unwrap();
+        assert_eq!(again.imported, 0);
+        assert_eq!(again.skipped_duplicate, 1);
+        assert_eq!(core.list().len(), 1);
+    }
+
+    #[test]
+    fn probe_counts_empties_and_urls_without_writing() {
+        let src = tempfile::tempdir().unwrap();
+        let db = src.path().join("plum.sqlite");
+        make_db(
+            &db,
+            &[
+                ("   ", None, TICKS_2019, TICKS_2019),
+                ("see https://example.com", None, TICKS_2019, TICKS_2019),
+            ],
+        );
+        let dst = tempfile::tempdir().unwrap();
+        let core = core_with(dst.path());
+        let probe = probe(&core, Some(&db)).unwrap();
+        assert_eq!(probe.total_notes, 2);
+        assert_eq!(probe.empty_notes, 1);
+        assert_eq!(probe.with_url, 1);
+        assert_eq!(probe.already_imported, 0);
+        // Probing must not create notes.
+        assert!(core.list().is_empty());
+    }
+
+    #[test]
+    fn a_db_without_the_expected_table_is_an_error_not_a_panic() {
+        let src = tempfile::tempdir().unwrap();
+        let db = src.path().join("plum.sqlite");
+        make_db(&db, &[]);
+        {
+            // Recreate with a different schema to stand in for a future version.
+            std::fs::remove_file(&db).unwrap();
+            let mut file = std::fs::File::create(&db).unwrap();
+            file.write_all(b"SQLite format 3\0not really a database").unwrap();
+        }
+        let dst = tempfile::tempdir().unwrap();
+        let core = core_with(dst.path());
+        assert!(probe(&core, Some(&db)).is_err());
+    }
+
+    #[test]
+    fn missing_explicit_path_is_reported() {
+        let dst = tempfile::tempdir().unwrap();
+        let core = core_with(dst.path());
+        let missing = dst.path().join("nope.sqlite");
+        let err = probe(&core, Some(&missing)).unwrap_err().to_string();
+        assert!(err.contains("找不到"), "{err}");
+    }
+
+    #[test]
+    #[ignore = "reads this machine's live Sticky Notes database"]
+    fn live_smoke() {
+        let Some(db) = default_db_path() else {
+            println!("no live database on this machine");
+            return;
+        };
+        let dst = tempfile::tempdir().unwrap();
+        let mut core = core_with(dst.path());
+        let probe = probe(&core, Some(&db)).unwrap();
+        println!("PROBE {probe:?}");
+        let report = import(&mut core, Some(&db)).unwrap();
+        println!("REPORT {report:?}");
+        let again = import(&mut core, Some(&db)).unwrap();
+        println!("AGAIN {again:?}");
+        assert_eq!(again.imported, 0, "second import must add nothing");
+        assert_eq!(core.list().len(), report.imported);
+    }
+}

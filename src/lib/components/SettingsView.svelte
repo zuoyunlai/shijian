@@ -1,6 +1,7 @@
 <script lang="ts">
   import CleanupView from "./CleanupView.svelte";
   import TrashView from "./TrashView.svelte";
+  import StickyImport from "./StickyImport.svelte";
   import VaultSettings from "./VaultSettings.svelte";
   import AiSettings from "./AiSettings.svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -36,6 +37,8 @@
   let showCleanup = $state(false);
   /** The trash screen likewise replaces the settings form. */
   let showTrash = $state(false);
+  /** The Windows Sticky Notes import screen replaces the settings form. */
+  let showImport = $state(false);
   /** Transient feedback for the open-folder / copy-path buttons. */
   let pathCopied = $state(false);
   let pathError = $state<string | null>(null);
@@ -214,6 +217,8 @@
   <CleanupView onback={() => (showCleanup = false)} />
 {:else if showTrash}
   <TrashView onback={() => (showTrash = false)} />
+{:else if showImport}
+  <StickyImport onback={() => (showImport = false)} />
 {:else}
 <div class="settings">
   <div class="bar">
@@ -474,6 +479,20 @@
     </button>
     <span class="hint">
       {t("settings.trashHint")}
+    </span>
+  </section>
+
+  <section class="field">
+    <span class="label">{t("settings.importTitle")}</span>
+    <button
+      type="button"
+      class="link"
+      onclick={() => (showImport = true)}
+    >
+      {t("settings.importAction")}
+    </button>
+    <span class="hint">
+      {t("settings.importHint")}
     </span>
   </section>
 

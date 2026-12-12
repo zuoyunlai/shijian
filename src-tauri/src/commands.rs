@@ -433,6 +433,38 @@ pub fn rebuild_index(state: State<'_, AppState>) -> ScanHealthDto {
     core.health()
 }
 
+/// Reports what importing from the Windows Sticky Notes app would do.
+/// Writes nothing.
+#[tauri::command]
+pub fn snt_probe(
+    state: State<'_, AppState>,
+    db_path: Option<String>,
+) -> Result<crate::import::snt::SntProbe, String> {
+    let path = db_path.as_deref().map(std::path::Path::new);
+    let core = state.core.lock().unwrap();
+    crate::import::snt::probe(&core, path).map_err(to_message)
+}
+
+/// Imports the notes from the Windows Sticky Notes app.
+///
+/// Read-only on the source database, idempotent across repeats, and the only
+/// thing it writes is new Markdown notes under the current data directory.
+#[tauri::command]
+pub fn snt_import(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    db_path: Option<String>,
+) -> Result<crate::import::snt::SntImportReport, String> {
+    let path = db_path.as_deref().map(std::path::Path::new);
+    let report = {
+        let mut core = state.core.lock().unwrap();
+        crate::import::snt::import(&mut core, path).map_err(to_message)?
+    };
+    // New notes must show up without waiting for the debounced watcher.
+    let _ = app.emit("notes-changed", ());
+    Ok(report)
+}
+
 /// Switches the live data directory.
 ///
 /// `mode` is `"use"` (point the app at `path` as-is) or `"migrate"` (copy the
