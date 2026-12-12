@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { collectOpenTodos, toggleTask } from "./todos";
+import { collectOpenTodos, toggleTask, toggleTaskLines } from "./todos";
 import type { NoteRecord } from "./ipc";
 
 function note(relPath: string, body: string): NoteRecord {
@@ -45,5 +45,33 @@ describe("collectOpenTodos", () => {
     expect(todos[0].index).toBe(0);
     expect(todos[1].index).toBe(2);
     expect(todos[0].relPath).toBe("a.md");
+  });
+});
+
+describe("toggleTaskLines", () => {
+  it("converts the current line", () => {
+    const result = toggleTaskLines("buy milk", 0, 0);
+    expect(result.body).toBe("- [ ] buy milk");
+    expect([result.start, result.end]).toEqual([0, "- [ ] buy milk".length]);
+  });
+
+  it("converts each selected line and keeps blank lines", () => {
+    const body = "one\n\ntwo";
+    const result = toggleTaskLines(body, 0, body.length);
+    expect(result.body).toBe("- [ ] one\n\n- [ ] two");
+  });
+
+  it("turns existing bullets into tasks, then removes markers", () => {
+    const body = "- one\n* two";
+    const first = toggleTaskLines(body, 0, body.length);
+    expect(first.body).toBe("- [ ] one\n* [ ] two");
+    const second = toggleTaskLines(first.body, first.start, first.end);
+    expect(second.body).toBe("one\ntwo");
+  });
+
+  it("strips markers without losing indentation", () => {
+    const body = "  - [ ] nested";
+    const result = toggleTaskLines(body, 2, 2);
+    expect(result.body).toBe("  nested");
   });
 });

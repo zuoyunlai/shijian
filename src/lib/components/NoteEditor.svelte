@@ -17,7 +17,7 @@
     renderMarkdown,
     renderMarkdownWith,
   } from "$lib/editor";
-  import { enableTaskCheckboxes, toggleTask } from "$lib/todos";
+  import { enableTaskCheckboxes, toggleTask, toggleTaskLines } from "$lib/todos";
   import { formatCardTime } from "$lib/format";
   import { t } from "$lib/i18n.svelte";
 
@@ -109,6 +109,34 @@
     body = next;
     await flush();
     previewHtml = await buildPreviewHtml();
+  }
+
+  /** Convert the selected lines (or the current line) to task items. */
+  function convertTasks(): void {
+    if (!textarea || previewing) return;
+    const result = toggleTaskLines(
+      body,
+      textarea.selectionStart,
+      textarea.selectionEnd,
+    );
+    if (result.body === body) return;
+    body = result.body;
+    void flush();
+    requestAnimationFrame(() => {
+      textarea?.setSelectionRange(result.start, result.end);
+      textarea?.focus();
+    });
+  }
+
+  function onBodyKeyDown(event: KeyboardEvent): void {
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      event.shiftKey &&
+      event.key.toLowerCase() === "t"
+    ) {
+      event.preventDefault();
+      convertTasks();
+    }
   }
 
   function clearTimer(): void {
@@ -328,6 +356,15 @@
       <button
         type="button"
         class="preview-toggle"
+        title={t("noteEditor.todoHint")}
+        disabled={previewing}
+        onclick={() => convertTasks()}
+      >
+        {t("noteEditor.todo")}
+      </button>
+      <button
+        type="button"
+        class="preview-toggle"
         onclick={() => void togglePreview()}
       >
         {previewing ? t("noteEditor.edit") : t("noteEditor.preview")}
@@ -398,6 +435,7 @@
     bind:this={textarea}
     bind:value={body}
     onpaste={onPaste}
+    onkeydown={onBodyKeyDown}
     placeholder={t("noteEditor.bodyPlaceholder")}
     spellcheck="false"
   ></textarea>
@@ -469,6 +507,11 @@
   .preview-toggle:hover {
     background: var(--accent);
     color: var(--accent-foreground);
+  }
+
+  .preview-toggle:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
 
   .source-row {

@@ -57,6 +57,8 @@ const dict = {
     autoSave: { zh: "自动保存", en: "Auto-saved" },
     edit: { zh: "编辑", en: "Edit" },
     preview: { zh: "预览", en: "Preview" },
+    todo: { zh: "待办", en: "Todo" },
+    todoHint: { zh: "将选中行或当前行转为待办（Ctrl+Shift+T）", en: "Convert the selected or current line to a todo (Ctrl+Shift+T)" },
     editSource: { zh: "编辑来源", en: "Edit source" },
     clearSource: { zh: "清除来源", en: "Clear source" },
     sourceTitle: { zh: "来源标题", en: "Source title" },
