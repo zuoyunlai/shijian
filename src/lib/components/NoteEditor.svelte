@@ -5,15 +5,19 @@
     applyClassSuggestion,
     backToList,
     classifyNote,
+    confirmTranslationNotice,
     discardEmptyNote,
     dismissClassSuggestion,
+    dismissTranslation,
     registerEditorFlush,
+    retranslate,
     saveNote,
     store,
+    translateNote,
   } from "$lib/stores.svelte";
   import { clipboardSource, attachmentDataUrl } from "$lib/ipc";
   import type { NotePatch, NoteRecord } from "$lib/ipc";
-  import { classSuggestionActions } from "$lib/ai";
+  import { canInsertTranslation, classSuggestionActions } from "$lib/ai";
   import {
     attachPasteHandler,
     attachmentImageRefs,
@@ -343,6 +347,33 @@
     store.ai.classPrompt === record.relPath,
   );
 
+  // Translation belongs to exactly the note it was requested for.
+  const translation = $derived(
+    store.ai.translate?.relPath === record.relPath
+      ? store.ai.translate
+      : null,
+  );
+  const translationStale = $derived(
+    translation?.reply
+      ? !canInsertTranslation(translation.reply.sourceBody, body)
+      : false,
+  );
+
+  /** Write the merged translation into the note without leaving the editor. */
+  async function insertTranslation(): Promise<void> {
+    const current = store.ai.translate;
+    if (!current?.reply) return;
+    if (!canInsertTranslation(current.reply.sourceBody, body)) return;
+    // Land any debounced edit first so the write order is deterministic.
+    await flush();
+    const result = await saveNote(record.relPath, { body: current.reply.body });
+    if (!result) return;
+    body = current.reply.body;
+    saved = current.reply.body;
+    if (previewing) previewHtml = await buildPreviewHtml();
+    dismissTranslation();
+  }
+
   onMount(() => {
     // Collapsing from the backend awaits this so the debounced save lands and
     // an abandoned blank note is discarded before the window shrinks.
@@ -394,6 +425,15 @@
       >
         {previewing ? t("noteEditor.edit") : t("noteEditor.preview")}
       </button>
+      {#if store.settings?.ai?.enabled}
+        <button
+          type="button"
+          class="preview-toggle"
+          onclick={() => void translateNote(record.relPath)}
+        >
+          {t("translation.translate")}
+        </button>
+      {/if}
     </div>
   </div>
 
@@ -508,6 +548,89 @@
       >
         {t("noteEditor.aiClassify")}
       </button>
+    </div>
+  {/if}
+
+  {#if translation}
+    <div class="translate-panel">
+      {#if translation.needsNotice}
+        <span class="translate-text">
+          {t("translation.confirm", store.settings?.ai?.provider ?? "")}
+        </span>
+        <button
+          type="button"
+          class="ai-action"
+          onclick={() => void confirmTranslationNotice()}
+        >
+          {t("ai.confirm")}
+        </button>
+        <button
+          type="button"
+          class="ai-action"
+          onclick={() => dismissTranslation()}
+        >
+          {t("translation.cancel")}
+        </button>
+      {:else if translation.busy}
+        <span class="translate-text">{t("translation.translating")}</span>
+      {:else if translation.error}
+        <span class="translate-text">
+          {t("translation.failed")}：{translation.error}
+        </span>
+        <button
+          type="button"
+          class="ai-action"
+          onclick={() =>
+            void translateNote(
+              translation.relPath,
+              translation.target || undefined,
+            )}
+        >
+          {t("translation.retry")}
+        </button>
+        <button
+          type="button"
+          class="ai-action"
+          onclick={() => dismissTranslation()}
+        >
+          {t("translation.ignore")}
+        </button>
+      {:else if translation.reply}
+        <div class="translate-head">
+          <span class="translate-text">
+            {translation.reply.target === "zh"
+              ? t("translation.targetZh")
+              : t("translation.targetEn")}
+            · {t("translation.count", translation.reply.translated)}
+          </span>
+          <button
+            type="button"
+            class="ai-action"
+            disabled={translationStale}
+            onclick={() => void insertTranslation()}
+          >
+            {t("translation.insert")}
+          </button>
+          <button
+            type="button"
+            class="ai-action"
+            onclick={() => retranslate()}
+          >
+            {t("translation.retranslate")}
+          </button>
+          <button
+            type="button"
+            class="ai-action"
+            onclick={() => dismissTranslation()}
+          >
+            {t("translation.ignore")}
+          </button>
+        </div>
+        {#if translationStale}
+          <span class="translate-stale">{t("translation.stale")}</span>
+        {/if}
+        <pre class="translate-preview">{translation.reply.body}</pre>
+      {/if}
     </div>
   {/if}
 
@@ -764,6 +887,51 @@
   .ai-action:disabled {
     opacity: 0.55;
     cursor: default;
+  }
+
+  .translate-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 8px 9px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--panel);
+  }
+
+  .translate-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .translate-text {
+    flex: 1;
+    min-width: 0;
+    color: var(--foreground);
+    font-size: 12px;
+  }
+
+  .translate-stale {
+    color: var(--destructive);
+    font-size: 12px;
+  }
+
+  .translate-preview {
+    box-sizing: border-box;
+    max-height: 200px;
+    margin: 0;
+    padding: 8px;
+    overflow: auto;
+    border: 1px solid var(--input);
+    border-radius: 8px;
+    background: var(--card);
+    color: var(--foreground);
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .body {

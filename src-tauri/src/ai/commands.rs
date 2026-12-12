@@ -10,7 +10,7 @@ use super::client::{self, AiError, ChatMessage, Usage};
 use super::config::{self, AiKey, normalize_base_url};
 use super::context::{self, ContextBundle};
 use super::prompt::{self, OrganizeResult};
-use super::{embedding, semantic};
+use super::{embedding, semantic, translate};
 use crate::AppState;
 use crate::core::NoteRecord;
 use crate::settings::{AiRoleConfig, AiRoleKind, AiSettings};
@@ -78,6 +78,16 @@ pub struct ClassifyReply {
     pub excerpt: bool,
     pub reason: String,
     pub raw: String,
+}
+
+/// 逐段翻译结果：合并后的新正文、请求时的原文、目标语言与翻译段数。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranslateReply {
+    pub body: String,
+    pub source_body: String,
+    pub target: String,
+    pub translated: usize,
 }
 
 /// Settings 界面看到的语义索引状态。
@@ -671,6 +681,69 @@ pub async fn ai_classify(
             reason: String::new(),
             raw: reply.content,
         },
+    })
+}
+
+/// 逐段双语翻译：删除旧译文块后按段发送给聊天模型，回复必须与原段数一致，
+/// 再合并为带 `> 译文：…` 引用块的新正文返回。锁定与未允许的加密便签由
+/// [`note_send_gate`] 拦截，不会发出任何请求。前端负责首次外发提示确认。
+#[tauri::command]
+pub async fn ai_translate(
+    state: State<'_, AppState>,
+    rel_path: String,
+    target: Option<String>,
+) -> Result<TranslateReply, String> {
+    // 同步块内取齐配置/密钥/正文并释放锁，之后才 await。
+    let (cfg, key, source_body, target, segments, inputs) = {
+        let ai = current_settings(&state);
+        require_enabled(&ai)?;
+        let cfg = ai
+            .role(AiRoleKind::Chat)
+            .ok_or_else(|| MODEL_HINT.to_string())?;
+        let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
+        let record = {
+            let core = state.core.lock().unwrap();
+            core.get(&rel_path).map_err(|err| err.to_string())?
+        };
+        note_send_gate(&record, ai.allow_encrypted)?;
+
+        let source_body = record.body.clone();
+        // 旧译文先删掉：重新翻译是替换而不是叠加。
+        let stripped = translate::strip_translations(&source_body);
+        if stripped.trim().is_empty() {
+            return Err("便签内容为空".into());
+        }
+        if stripped.chars().count() > context::MAX_NOTE_CHARS {
+            return Err("便签过长（超过 6000 字符），暂时无法整体翻译".into());
+        }
+
+        let target = match target.as_deref() {
+            None => translate::detect_target(&stripped).to_string(),
+            Some("zh") => "zh".to_string(),
+            Some("en") => "en".to_string(),
+            Some(_) => return Err("翻译目标无效".into()),
+        };
+
+        let segments = translate::split_segments(&stripped);
+        let inputs = translate::translatable(&segments);
+        if inputs.is_empty() {
+            return Err("没有可翻译的正文".into());
+        }
+        (cfg, key, source_body, target, segments, inputs)
+    };
+
+    let messages = translate::translate_messages(&target, &inputs);
+    let reply = send_chat(&cfg, &key, &messages, 0.2, 4000).await?;
+    let translations = translate::parse_translations(&reply.content, inputs.len())
+        .ok_or_else(|| "翻译结果段落数不一致，请重试".to_string())?;
+    let body = translate::merge_translations(&segments, &translations)
+        .map_err(|_| "翻译结果段落数不一致，请重试".to_string())?;
+
+    Ok(TranslateReply {
+        body,
+        source_body,
+        target,
+        translated: inputs.len(),
     })
 }
 

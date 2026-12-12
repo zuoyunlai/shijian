@@ -1,12 +1,41 @@
 // Pure helpers for the AI assistant view. These do not touch IPC or the shared
 // store so they can be unit tested in a plain Node environment.
 
-import type { AiProvider, AiStatus, NoteRecord, OrganizeResult } from "./ipc";
+import type {
+  AiProvider,
+  AiSettings,
+  AiStatus,
+  NoteRecord,
+  OrganizeResult,
+} from "./ipc";
 
 /** Identifies a "provider + base URL" pair for the encrypted-notes notice ack. */
 export function noticeFingerprint(provider: string, baseUrl: string): string {
   const normalized = baseUrl.trim().replace(/\/+$/, "");
   return `${provider}|${normalized}`;
+}
+
+/** Whether the outbound notice for this endpoint was accepted (new or legacy). */
+export function noticeAccepted(
+  ai: AiSettings,
+  provider: string,
+  baseUrl: string,
+): boolean {
+  const fingerprint = noticeFingerprint(provider, baseUrl);
+  return (
+    ai.noticeAcks.includes(fingerprint) || ai.noticeAckFor === fingerprint
+  );
+}
+
+/**
+ * A translation may only be inserted into the note it was generated from:
+ * the current body must still equal the body sent for translation.
+ */
+export function canInsertTranslation(
+  sourceBody: string,
+  currentBody: string,
+): boolean {
+  return sourceBody === currentBody;
 }
 
 /** Preset base URL and model for each provider; `custom` starts blank. */

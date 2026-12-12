@@ -10,6 +10,7 @@
     openNote,
     saveNote,
     store,
+    translateNote,
   } from "$lib/stores.svelte";
   import ColorPalette from "./ColorPalette.svelte";
   import { t } from "$lib/i18n.svelte";
@@ -103,6 +104,13 @@
     openNote(record.relPath);
     void classifyNote(record.relPath);
   }
+
+  /** Open the note and translate it paragraph by paragraph in its editor. */
+  function aiTranslate(): void {
+    open = false;
+    openNote(record.relPath);
+    void translateNote(record.relPath);
+  }
 </script>
 
 <div class="menu" bind:this={root}>
@@ -156,6 +164,15 @@
             onclick={aiClassify}
           >
             {t("cardMenu.aiClassify")}
+          </button>
+          <button
+            type="button"
+            class="item"
+            role="menuitem"
+            disabled={busy}
+            onclick={aiTranslate}
+          >
+            {t("cardMenu.translate")}
           </button>
         {/if}
       {/if}

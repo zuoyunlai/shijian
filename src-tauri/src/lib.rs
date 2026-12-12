@@ -481,6 +481,7 @@ pub fn run() {
             ai::commands::ai_organize,
             ai::commands::ai_extract_todos,
             ai::commands::ai_classify,
+            ai::commands::ai_translate,
             ai::commands::ai_test_embedding,
             ai::commands::semantic_status,
             ai::commands::semantic_reindex,

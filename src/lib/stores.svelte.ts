@@ -5,7 +5,7 @@
 import * as ipc from "./ipc";
 import { SvelteSet } from "svelte/reactivity";
 import { applyAppearance } from "./theme";
-import { appendSummary, appendTodos, canApplyResult, mergeSearchResults, resultMarkdown, shouldAutoClassify } from "./ai";
+import { appendSummary, appendTodos, canApplyResult, mergeSearchResults, noticeAccepted, noticeFingerprint, resultMarkdown, shouldAutoClassify } from "./ai";
 import type {
   AiStatus,
   AppSettings,
@@ -21,6 +21,7 @@ import type {
   SaveResult,
   ScanResult,
   ThemeMode,
+  TranslateReply,
   VaultStatus,
 } from "./ipc";
 
@@ -94,6 +95,18 @@ export const store = $state({
     classPrompt: null as string | null,
     /** A classify request is in flight. */
     classBusy: false,
+    /**
+     * In-editor translation state; the editor renders it only when `relPath`
+     * matches its own note. `target` keeps the requested/returned language.
+     */
+    translate: null as {
+      relPath: string;
+      target: string;
+      reply: TranslateReply | null;
+      busy: boolean;
+      needsNotice: boolean;
+      error: string | null;
+    } | null,
   },
 });
 
@@ -485,6 +498,8 @@ let aiSeq = 0;
 let aiResultSeq = 0;
 /** In-flight classify replies are dropped once a newer request supersedes them. */
 let classSeq = 0;
+/** In-flight translation replies are dropped once superseded or dismissed. */
+let translateSeq = 0;
 /**
  * Which flow currently owns `store.ai.busy`. Closing the result preview must not
  * re-enable the composer while a chat reply is still in flight.
@@ -898,6 +913,99 @@ export function dismissClassSuggestion(): void {
   store.ai.classPrompt = null;
 }
 
+// ---------------------------------------------------------------------------
+// Paragraph-by-paragraph translation (逐段翻译)
+// ---------------------------------------------------------------------------
+
+/**
+ * Translate the note's body. The first send to an unacknowledged chat provider
+ * only sets `needsNotice`; the editor confirms before anything is sent.
+ */
+export async function translateNote(
+  relPath: string,
+  target?: string,
+): Promise<void> {
+  const ai = store.settings?.ai;
+  if (!ai) return;
+  if (!noticeAccepted(ai, ai.provider, ai.baseUrl)) {
+    store.ai.translate = {
+      relPath,
+      target: target ?? "",
+      reply: null,
+      busy: false,
+      needsNotice: true,
+      error: null,
+    };
+    return;
+  }
+
+  const seq = ++translateSeq;
+  store.ai.translate = {
+    relPath,
+    target: target ?? "",
+    reply: null,
+    busy: true,
+    needsNotice: false,
+    error: null,
+  };
+  try {
+    const reply = await ipc.aiTranslate(relPath, target);
+    if (seq !== translateSeq) return;
+    store.ai.translate = {
+      relPath,
+      target: reply.target,
+      reply,
+      busy: false,
+      needsNotice: false,
+      error: null,
+    };
+  } catch (error) {
+    if (seq !== translateSeq) return;
+    store.ai.translate = {
+      relPath,
+      target: target ?? "",
+      reply: null,
+      busy: false,
+      needsNotice: false,
+      error: describeError(error),
+    };
+  }
+}
+
+/**
+ * Record the chat provider's outbound notice ack, then retry the pending
+ * translation. The panel stays open if saving the ack fails.
+ */
+export async function confirmTranslationNotice(): Promise<void> {
+  const current = store.ai.translate;
+  if (!current || !store.settings?.ai) return;
+  const ai = store.settings.ai;
+  const fingerprint = noticeFingerprint(ai.provider, ai.baseUrl);
+  const nextAcks = ai.noticeAcks.includes(fingerprint)
+    ? ai.noticeAcks
+    : [...ai.noticeAcks, fingerprint];
+  const ok = await saveSettings({
+    ...store.settings,
+    ai: { ...ai, noticeAcks: nextAcks },
+  });
+  if (!ok) return;
+  await translateNote(current.relPath, current.target || undefined);
+}
+
+/** Translate the same note into the opposite language. */
+export function retranslate(): void {
+  const current = store.ai.translate;
+  if (!current) return;
+  const next = current.reply?.target === "zh" ? "en" : "zh";
+  void translateNote(current.relPath, next);
+}
+
+/** Close the translation panel and drop any in-flight reply. */
+export function dismissTranslation(): void {
+  translateSeq++;
+  store.ai.translate = null;
+}
+
 export function clearAiChat(): void {
   aiSeq++;
   aiResultSeq++;
@@ -918,6 +1026,9 @@ export function resetAi(): void {
   store.ai.classSuggestion = null;
   store.ai.classPrompt = null;
   store.ai.classBusy = false;
+  // A translation reply also belongs to a note in the old root / a locked note.
+  translateSeq++;
+  store.ai.translate = null;
   // The frozen context may point at notes in the old root (or at notes that
   // are now locked), so it must not survive a reset either.
   store.ai.context = { kind: "none", relPath: null, searchPaths: [] };

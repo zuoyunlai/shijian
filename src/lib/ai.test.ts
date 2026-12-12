@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { AiStatus, NoteRecord } from "./ipc";
+import type { AiSettings, AiStatus, NoteRecord } from "./ipc";
 import {
   appendSummary,
   appendTodos,
   canApplyResult,
+  canInsertTranslation,
   classSuggestionActions,
   defaultEmbeddingModelFor,
   mergeSearchResults,
+  noticeAccepted,
   noticeFingerprint,
   resultMarkdown,
   shouldAutoClassify,
@@ -78,5 +80,20 @@ describe("ai helpers", () => {
     expect(shouldAutoClassify(status(false, true), true)).toBe(false);
     expect(shouldAutoClassify(status(true, true), false)).toBe(false);
     expect(shouldAutoClassify(null, true)).toBe(false);
+  });
+
+  it("only inserts a translation while the source body is unchanged", () => {
+    expect(canInsertTranslation("a", "a")).toBe(true);
+    expect(canInsertTranslation("a", "a edited")).toBe(false);
+  });
+
+  it("accepts a notice from noticeAcks or the legacy field", () => {
+    const url = "https://api.openai.com/v1";
+    const fp = noticeFingerprint("openai", url);
+    const ai = (acks: string[], legacy: string | null) =>
+      ({ noticeAcks: acks, noticeAckFor: legacy }) as AiSettings;
+    expect(noticeAccepted(ai([fp], null), "openai", url)).toBe(true);
+    expect(noticeAccepted(ai([], fp), "openai", url)).toBe(true);
+    expect(noticeAccepted(ai([], null), "openai", url)).toBe(false);
   });
 });

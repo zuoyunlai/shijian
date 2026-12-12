@@ -229,6 +229,18 @@ export interface ClassifyReply {
   raw: string;
 }
 
+/** Result of a paragraph-by-paragraph translation, merged into a new body. */
+export interface TranslateReply {
+  /** The note body with `> 译文：…` blocks after each translated paragraph. */
+  body: string;
+  /** The note body at request time; guards insert against later edits. */
+  sourceBody: string;
+  /** `"zh" | "en"`. */
+  target: string;
+  /** Number of paragraphs translated. */
+  translated: number;
+}
+
 /** One semantic search hit: a visible note and its cosine similarity score. */
 export interface SemanticHit {
   record: NoteRecord;
@@ -504,6 +516,20 @@ export function aiExtractTodos(relPath: string): Promise<TodosReply> {
 /** Ask the fast model what markers one note should carry. */
 export function aiClassify(relPath: string): Promise<ClassifyReply> {
   return invoke<ClassifyReply>("ai_classify", { relPath });
+}
+
+/**
+ * Translate one note paragraph by paragraph and return the merged body. The
+ * backend strips any previous translations first, so this replaces rather than
+ * stacks. `target` is `"zh"` / `"en"`; omitted auto-detects the other language.
+ */
+export function aiTranslate(
+  relPath: string,
+  target?: string,
+): Promise<TranslateReply> {
+  return target
+    ? invoke<TranslateReply>("ai_translate", { relPath, target })
+    : invoke<TranslateReply>("ai_translate", { relPath });
 }
 
 /**
