@@ -470,6 +470,7 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::clipboard_source,
+            commands::clipboard_excerpt,
             commands::pick_directory,
             commands::default_data_dir,
             commands::scan_data_dir,

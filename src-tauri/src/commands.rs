@@ -74,6 +74,31 @@ pub fn clipboard_source(state: State<'_, AppState>) -> Option<String> {
     crate::capture::read_clipboard_source()
 }
 
+/// The plain text the user selected elsewhere, plus its source URL when known.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardExcerpt {
+    pub text: String,
+    pub url: Option<String>,
+}
+
+/// Reads the selected fragment out of the clipboard's HTML payload.
+///
+/// Strictly offline: the fragment is already in the payload the user copied,
+/// so this never fetches the page. `None` means there was no usable fragment,
+/// and the caller should fall back to the clipboard's plain text.
+#[tauri::command]
+pub fn clipboard_excerpt(state: State<'_, AppState>) -> Option<ClipboardExcerpt> {
+    let (text, url) = crate::capture::read_clipboard_excerpt()?;
+    // The URL is part of the "remember the source" feature, so it follows that
+    // setting; the selected text itself is just what the user copied.
+    let capture_source = state.settings.lock().unwrap().capture_source;
+    Some(ClipboardExcerpt {
+        text,
+        url: if capture_source { url } else { None },
+    })
+}
+
 #[tauri::command]
 pub fn get_note(state: State<'_, AppState>, rel_path: String) -> Result<NoteRecord, String> {
     state

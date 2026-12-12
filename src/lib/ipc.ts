@@ -294,6 +294,24 @@ export function clipboardSource(): Promise<string | null> {
   return invoke<string | null>("clipboard_source");
 }
 
+/** What the user selected elsewhere, recovered from the clipboard's HTML. */
+export interface ClipboardExcerpt {
+  /** The selected fragment as plain text. */
+  text: string;
+  /** Its page URL, when source capture is on and the payload carried one. */
+  url?: string | null;
+}
+
+/**
+ * Reads the selected fragment out of the clipboard's `HTML Format` payload.
+ *
+ * Offline by construction: the fragment is already in what the user copied.
+ * `null` means there was no usable fragment, so callers fall back to plain text.
+ */
+export function clipboardExcerpt(): Promise<ClipboardExcerpt | null> {
+  return invoke<ClipboardExcerpt | null>("clipboard_excerpt");
+}
+
 export function getNote(relPath: string): Promise<NoteRecord> {
   return invoke<NoteRecord>("get_note", { relPath });
 }

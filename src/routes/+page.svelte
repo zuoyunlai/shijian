@@ -25,8 +25,10 @@
     refreshHealth,
     refreshNotes,
     refreshVaultStatus,
+    saveNote,
     store,
   } from "$lib/stores.svelte";
+  import { clipboardExcerpt } from "$lib/ipc";
   import { applyAppearance } from "$lib/theme";
   import { t, setLocale } from "$lib/i18n.svelte";
 
@@ -64,10 +66,27 @@
     await openSettings();
   }
 
-  // Tray action: create a card from the clipboard's text, if it holds any.
+  // Tray action: create a card from the clipboard.
   async function newNoteFromClipboard(): Promise<void> {
     await expandPanel();
     try {
+      // Prefer the selected fragment: when the clipboard still carries the
+      // HTML payload, we can recover exactly what was highlighted plus the page
+      // it came from — without fetching anything. Falls back to plain text when
+      // the source app copied no HTML (or none we can parse).
+      const excerpt = await clipboardExcerpt();
+      if (excerpt?.text) {
+        const record = await createNote(excerpt.text);
+        if (record) {
+          await saveNote(record.relPath, {
+            body: excerpt.text,
+            sourceUrl: excerpt.url ?? null,
+            excerpt: true,
+          });
+          void classifyCapture(record.relPath);
+        }
+        return;
+      }
       const text = await readText();
       if (!text || !text.trim()) return;
       const record = await createNote(text);
