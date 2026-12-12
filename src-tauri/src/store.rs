@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::ai::config::AI_FILE;
 use crate::note::{Note, NoteParseError, parse, serialize};
 
 const NOTES_DIR: &str = "notes";
@@ -474,6 +475,9 @@ impl NoteStore {
         // The vault configuration travels with its notes: without it, copied
         // ciphertext could never be decrypted in the new directory.
         copy_vault_configs(&self.root, target, &mut copied)?;
+        // The encrypted AI key file follows the notes too; it is only usable
+        // with the vault configuration above.
+        copy_ai_key_file(&self.root, target, &mut copied)?;
         Ok(copied)
     }
 
@@ -634,6 +638,19 @@ fn copy_vault_configs(source: &Path, target: &Path, copied: &mut usize) -> io::R
     Ok(())
 }
 
+/// Copies the encrypted AI key file at the store root into `target`, never
+/// overwriting an existing copy (same rule as the vault configuration).
+fn copy_ai_key_file(source: &Path, target: &Path, copied: &mut usize) -> io::Result<()> {
+    let from = source.join(AI_FILE);
+    let to = target.join(AI_FILE);
+    if !from.is_file() || to.exists() {
+        return Ok(());
+    }
+    std::fs::copy(&from, &to)?;
+    *copied += 1;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -781,6 +798,16 @@ mod tests {
             b"{\"version\":1}"
         );
         assert!(!dst.path().join("notes.json").exists());
+    }
+
+    #[test]
+    fn migrate_copies_ai_key_file() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(src.path().to_path_buf());
+        std::fs::write(src.path().join("ai.json.enc"), b"{\"version\":1}").unwrap();
+        s.copy_store_to(dst.path()).unwrap();
+        assert!(dst.path().join("ai.json.enc").exists());
     }
 
     #[test]

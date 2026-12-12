@@ -28,6 +28,7 @@ use tauri_plugin_autostart::ManagerExt;
 const TRAY_ID: &str = "main";
 const MENU_TOGGLE: &str = "toggle-panel";
 const MENU_NEW: &str = "new-note";
+const MENU_NEW_CLIPBOARD: &str = "new-note-from-clipboard";
 const MENU_SETTINGS: &str = "open-settings";
 const MENU_AUTOSTART: &str = "autostart";
 const MENU_QUIT: &str = "quit";
@@ -36,6 +37,7 @@ const MENU_QUIT: &str = "quit";
 struct TrayStrings {
     toggle: &'static str,
     new_note: &'static str,
+    new_clipboard: &'static str,
     settings: &'static str,
     autostart: &'static str,
     quit: &'static str,
@@ -47,6 +49,7 @@ fn tray_strings(locale: &str) -> TrayStrings {
         "en" => TrayStrings {
             toggle: "Show/Hide",
             new_note: "New Note",
+            new_clipboard: "New card from clipboard",
             settings: "Settings",
             autostart: "Launch at login",
             quit: "Quit",
@@ -55,6 +58,7 @@ fn tray_strings(locale: &str) -> TrayStrings {
         _ => TrayStrings {
             toggle: "展开/收起",
             new_note: "新建便签",
+            new_clipboard: "从剪贴板新建卡片",
             settings: "设置",
             autostart: "开机启动",
             quit: "退出",
@@ -228,11 +232,18 @@ fn toggle_autostart_from_tray(app: &AppHandle) {
     set_autostart_checked(app, enabled);
 }
 
-/// Build the tray icon with its five-item menu.
+/// Build the tray icon with its six-item menu.
 fn create_tray(app: &AppHandle, autostart: bool, locale: &str) -> tauri::Result<()> {
     let s = tray_strings(locale);
     let toggle = MenuItem::with_id(app, MENU_TOGGLE, s.toggle, true, None::<&str>)?;
     let new_note = MenuItem::with_id(app, MENU_NEW, s.new_note, true, None::<&str>)?;
+    let new_clipboard = MenuItem::with_id(
+        app,
+        MENU_NEW_CLIPBOARD,
+        s.new_clipboard,
+        true,
+        None::<&str>,
+    )?;
     let settings_item = MenuItem::with_id(app, MENU_SETTINGS, s.settings, true, None::<&str>)?;
     let autostart_item = CheckMenuItem::with_id(
         app,
@@ -249,6 +260,7 @@ fn create_tray(app: &AppHandle, autostart: bool, locale: &str) -> tauri::Result<
         &[
             &toggle,
             &new_note,
+            &new_clipboard,
             &settings_item,
             &autostart_item,
             &separator,
@@ -267,6 +279,7 @@ fn create_tray(app: &AppHandle, autostart: bool, locale: &str) -> tauri::Result<
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_TOGGLE => show_and_emit(app, "toggle-panel-requested"),
             MENU_NEW => show_and_emit(app, "new-note-requested"),
+            MENU_NEW_CLIPBOARD => show_and_emit(app, "new-note-from-clipboard-requested"),
             MENU_SETTINGS => show_and_emit(app, "open-settings-requested"),
             MENU_AUTOSTART => toggle_autostart_from_tray(app),
             MENU_QUIT => app.exit(0),

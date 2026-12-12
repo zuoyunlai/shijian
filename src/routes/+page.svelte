@@ -1,5 +1,6 @@
 <script lang="ts">
   import { listen } from "@tauri-apps/api/event";
+  import { readText } from "@tauri-apps/plugin-clipboard-manager";
   import { onMount } from "svelte";
   import Handle from "$lib/components/Handle.svelte";
   import Header from "$lib/components/Header.svelte";
@@ -58,6 +59,17 @@
     await openSettings();
   }
 
+  // Tray action: create a card from the clipboard's text, if it holds any.
+  async function newNoteFromClipboard(): Promise<void> {
+    await expandPanel();
+    try {
+      const text = await readText();
+      if (text && text.trim()) await createNote(text);
+    } catch (error) {
+      store.error = error instanceof Error ? error.message : String(error);
+    }
+  }
+
   onMount(() => {
     // Paint the default appearance immediately so a dark system does not flash
     // the light palette before settings arrive.
@@ -68,6 +80,9 @@
     const listeners = Promise.all([
       listen("new-note-requested", () => {
         void newNoteFromBackend();
+      }),
+      listen("new-note-from-clipboard-requested", () => {
+        void newNoteFromClipboard();
       }),
       listen("open-settings-requested", () => {
         void openSettingsFromBackend();

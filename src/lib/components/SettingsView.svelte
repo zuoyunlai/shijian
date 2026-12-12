@@ -1,6 +1,7 @@
 <script lang="ts">
   import CleanupView from "./CleanupView.svelte";
   import VaultSettings from "./VaultSettings.svelte";
+  import AiSettings from "./AiSettings.svelte";
   import { pickDirectory, scanDataDir } from "$lib/ipc";
   import type { Edge, PaletteId, ScanResult, ThemeMode } from "$lib/ipc";
   import {
@@ -300,6 +301,8 @@
   </section>
 
   <VaultSettings />
+
+  <AiSettings />
 
   <section class="field">
     <label class="label" for="hotkey-input">{t("settings.hotkey")}</label>
