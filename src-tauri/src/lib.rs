@@ -463,6 +463,9 @@ pub fn run() {
             ai::commands::ai_set_key,
             ai::commands::ai_clear_key,
             ai::commands::ai_test,
+            ai::commands::ai_chat,
+            ai::commands::ai_organize,
+            ai::commands::ai_extract_todos,
             window::set_panel_expanded,
         ])
         .run(tauri::generate_context!())
