@@ -1,0 +1,14 @@
+# Keep the repository LF-only.
+#
+# Without this, an editor that writes CRLF makes every touched file look
+# rewritten, which buries real changes in line-ending noise. Text files are
+# normalised on commit; binaries are left alone.
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.icns binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
