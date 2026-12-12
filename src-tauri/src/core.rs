@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::classify::classify;
 use crate::dedup::{content_hash, normalize_body};
-use crate::index::{DuplicateGroup, Index};
+use crate::index::{DuplicateGroup, Index, IndexedNote};
 use crate::note::{Note, NoteCrypto};
 use crate::store::{LoadedNote, NoteStore, TrashEntry};
 use crate::vault::Vault;
@@ -92,6 +92,9 @@ pub struct NotePatch {
     pub secret: Option<bool>,
     /// Pin the note to the top of the list.
     pub pinned: Option<bool>,
+    /// Override the derived category (`secret`/`link`/`note`); `Some("")`
+    /// clears the override so the classifier decides again.
+    pub category_override: Option<String>,
 }
 
 /// Source captured from the foreground window when a note is created, applied
@@ -256,15 +259,7 @@ impl Core {
         self.index
             .list(LIST_LIMIT)
             .into_iter()
-            .filter_map(|indexed| {
-                if indexed.note.encrypted {
-                    // The index never stores `crypto.nonce`; encrypted rows are
-                    // completed from their file.
-                    self.record_from_disk(&indexed.rel_path).ok()
-                } else {
-                    self.record(indexed.rel_path, indexed.note).ok()
-                }
-            })
+            .filter_map(|indexed| self.indexed_record(indexed))
             .collect()
     }
 
@@ -437,7 +432,8 @@ impl Core {
             || patch.color.is_some()
             || patch.excerpt.is_some()
             || patch.secret.is_some()
-            || patch.pinned.is_some();
+            || patch.pinned.is_some()
+            || patch.category_override.is_some();
         if body_empty && !has_metadata {
             // Nothing to persist: keep the stored body and timestamps.
             return Ok(SaveResult {
@@ -475,6 +471,16 @@ impl Core {
         }
         if let Some(pinned) = patch.pinned {
             note.pinned = pinned;
+        }
+        if let Some(category) = patch.category_override {
+            if category.is_empty() {
+                // Clearing restores classifier behaviour without a second verb.
+                note.category_override = None;
+            } else if OVERRIDE_CATEGORIES.contains(&category.as_str()) {
+                note.category_override = Some(category);
+            } else {
+                anyhow::bail!("未知的分类：{category}");
+            }
         }
         note.updated = now_rfc3339();
 
@@ -604,6 +610,26 @@ impl Core {
         Ok(())
     }
 
+    /// Turns an index row into a record.
+    ///
+    /// The index row already carries the effective category, which accounts for
+    /// the user's override. Re-deriving it from the body would silently drop
+    /// that override on every list and search.
+    fn indexed_record(&self, indexed: IndexedNote) -> Option<NoteRecord> {
+        let category = indexed.category.clone();
+        let mut record = if indexed.note.encrypted {
+            // The index never stores `crypto.nonce`; encrypted rows are
+            // completed from their file.
+            self.record_from_disk(&indexed.rel_path).ok()?
+        } else {
+            self.record(indexed.rel_path, indexed.note).ok()?
+        };
+        if !category.is_empty() {
+            record.category = category;
+        }
+        Some(record)
+    }
+
     pub fn search(&self, q: &str) -> Vec<NoteRecord> {
         // Matching comes from the index (encrypted bodies are masked there, so
         // locked notes never match) plus, while unlocked, an in-memory scan of
@@ -613,13 +639,7 @@ impl Core {
             .index
             .search(q, LIST_LIMIT)
             .into_iter()
-            .filter_map(|indexed| {
-                if indexed.note.encrypted {
-                    self.record_from_disk(&indexed.rel_path).ok()
-                } else {
-                    self.record(indexed.rel_path, indexed.note).ok()
-                }
-            })
+            .filter_map(|indexed| self.indexed_record(indexed))
             .collect();
 
         // The body/title FTS does not cover the source URL, so a clipped note is
@@ -628,12 +648,7 @@ impl Core {
             if records.iter().any(|record| record.rel_path == indexed.rel_path) {
                 continue;
             }
-            let record = if indexed.note.encrypted {
-                self.record_from_disk(&indexed.rel_path).ok()
-            } else {
-                self.record(indexed.rel_path, indexed.note).ok()
-            };
-            if let Some(record) = record {
+            if let Some(record) = self.indexed_record(indexed) {
                 records.push(record);
             }
         }
@@ -998,7 +1013,7 @@ impl Core {
             let sentinel = format!("encrypted:{rel}");
             self.index.upsert(rel, &masked, "secret", "", &sentinel);
         } else {
-            let category = classify(&note.body).as_str();
+            let category = effective_category(note);
             let norm_body = normalize_body(&note.body);
             let hash = content_hash(&note.body);
             self.index.upsert(rel, note, category, &norm_body, &hash);
@@ -1041,11 +1056,7 @@ impl Core {
         } else {
             note.body.clone()
         };
-        let category = if encrypted {
-            "secret".to_owned()
-        } else {
-            classify(&body).as_str().to_owned()
-        };
+        let category = effective_category_for(&note, &body).to_owned();
         Ok(NoteRecord {
             rel_path,
             note,
@@ -1130,7 +1141,7 @@ impl From<TrashEntry> for TrashEntryDto {
 
 impl NoteRecord {
     fn new(rel_path: String, note: Note) -> Self {
-        let category = classify(&note.body).as_str().to_owned();
+        let category = effective_category(&note).to_owned();
         Self {
             body: note.body.clone(),
             category,
@@ -1140,6 +1151,30 @@ impl NoteRecord {
             note,
         }
     }
+}
+
+/// The categories a user override may name.
+const OVERRIDE_CATEGORIES: [&str; 3] = ["secret", "link", "note"];
+
+/// The category a note is filed under.
+///
+/// Encryption wins over everything: a locked body cannot be classified, and the
+/// index masks it. Otherwise the user's explicit choice wins over the local
+/// classifier — that is the whole point of letting them correct it.
+fn effective_category(note: &Note) -> &str {
+    effective_category_for(note, &note.body)
+}
+
+/// [`effective_category`] with the plaintext body passed explicitly, for the
+/// encrypted case where `note.body` is still ciphertext.
+fn effective_category_for<'a>(note: &'a Note, plain_body: &'a str) -> &'a str {
+    if note.encrypted {
+        return "secret";
+    }
+    note.category_override
+        .as_deref()
+        .filter(|value| OVERRIDE_CATEGORIES.contains(value))
+        .unwrap_or_else(|| classify(plain_body).as_str())
 }
 
 fn now_rfc3339() -> String {
@@ -1191,6 +1226,7 @@ mod tests {
                     excerpt: None,
                     secret: None,
                     pinned: None,
+                    category_override: None,
                 },
             )
             .unwrap();
@@ -1198,6 +1234,62 @@ mod tests {
         assert_eq!(c.list().len(), 1);
         c.delete(&rec.rel_path).unwrap();
         assert!(c.list().is_empty());
+    }
+
+    #[test]
+    fn a_category_override_beats_the_classifier_and_can_be_cleared() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        // A bare URL is classified as `link` by the local rules.
+        let rec = c.create(Some("https://example.com/x".into()), None).unwrap();
+        assert_eq!(rec.category, "link");
+
+        let overridden = c
+            .save(
+                &rec.rel_path,
+                NotePatch {
+                    body: "https://example.com/x".into(),
+                    category_override: Some("secret".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(overridden.record.category, "secret");
+
+        // It lives in the front matter, so rebuilding the index keeps it.
+        c.rebuild_index();
+        assert_eq!(c.list()[0].category, "secret");
+
+        let cleared = c
+            .save(
+                &rec.rel_path,
+                NotePatch {
+                    body: "https://example.com/x".into(),
+                    category_override: Some(String::new()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(cleared.record.category, "link");
+    }
+
+    #[test]
+    fn an_unknown_category_override_is_rejected() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(Some("body".into()), None).unwrap();
+        let err = c
+            .save(
+                &rec.rel_path,
+                NotePatch {
+                    body: "body".into(),
+                    category_override: Some("nonsense".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("未知的分类"), "{err}");
     }
 
     #[test]
@@ -1413,6 +1505,7 @@ mod tests {
                     excerpt: None,
                     secret: None,
                     pinned: None,
+                    category_override: None,
                 },
             )
             .unwrap();

@@ -68,6 +68,8 @@ const dict = {
     unmarkExcerpt: { zh: "取消摘录标记", en: "Unmark excerpt" },
     pin: { zh: "置顶", en: "Pin to top" },
     unpin: { zh: "取消置顶", en: "Unpin" },
+    category: { zh: "分类", en: "Category" },
+    categoryAuto: { zh: "自动判断", en: "Automatic" },
     aiClassify: { zh: "AI 判断", en: "AI classify" },
     translate: { zh: "翻译", en: "Translate" },
     delete: { zh: "删除", en: "Delete" },

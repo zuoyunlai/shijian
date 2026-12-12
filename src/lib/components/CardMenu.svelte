@@ -110,6 +110,21 @@
     }
   }
 
+  /**
+   * Override the category the local classifier derived. `""` clears it, which
+   * is the only way back to automatic behaviour.
+   */
+  async function setCategory(value: string): Promise<void> {
+    if (busy) return;
+    busy = true;
+    try {
+      await saveNote(record.relPath, { categoryOverride: value });
+      open = false;
+    } finally {
+      busy = false;
+    }
+  }
+
   /** Open the note and ask AI for marker suggestions in its editor. */
   function aiClassify(): void {
     open = false;
@@ -156,6 +171,19 @@
         >
           {t("cardMenu.duplicateNote")}
         </button>
+        <label class="item category">
+          <span>{t("cardMenu.category")}</span>
+          <select
+            value={record.note.categoryOverride ?? ""}
+            disabled={busy}
+            onchange={(event) => void setCategory(event.currentTarget.value)}
+          >
+            <option value="">{t("cardMenu.categoryAuto")}</option>
+            <option value="secret">{t("noteList.secret")}</option>
+            <option value="link">{t("noteList.link")}</option>
+            <option value="note">{t("noteList.note")}</option>
+          </select>
+        </label>
         <button
           type="button"
           class="item"
@@ -283,6 +311,26 @@
   .item:hover:not(:disabled) {
     background: var(--accent);
     color: var(--accent-foreground);
+  }
+
+  /* A select styled as a menu row: the classifier is a black box the user has
+     to be able to correct, and a submenu of three items would not fit here. */
+  .item.category {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: default;
+  }
+
+  .item.category select {
+    padding: 2px 4px;
+    border: 1px solid var(--input);
+    border-radius: 6px;
+    background: var(--card);
+    color: var(--foreground);
+    font: inherit;
+    font-size: 12px;
   }
 
   .item.danger {

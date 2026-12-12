@@ -26,6 +26,11 @@ pub struct Note {
     pub color: Option<String>,
     pub pinned: bool,
     pub secret: bool,
+    /// A category the user chose explicitly, overriding the local classifier.
+    /// One of `secret`, `link`, `note`; absent means "whatever the body looks
+    /// like". Encryption still forces `secret`, because the body is unreadable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_override: Option<String>,
     /// User-marked excerpt from another source; shown as a badge and filterable.
     #[serde(default, skip_serializing_if = "is_false")]
     pub excerpt: bool,

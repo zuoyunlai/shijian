@@ -20,6 +20,8 @@ export interface Note {
   color?: string | null;
   pinned: boolean;
   secret: boolean;
+  /** A category the user chose explicitly; absent means the classifier decides. */
+  categoryOverride?: string | null;
   /** User-marked excerpt from another source. */
   excerpt?: boolean;
   /** `true` when the body is encrypted with the vault key. */
@@ -68,6 +70,8 @@ export interface NotePatch {
   secret?: boolean | null;
   /** Pin the note to the top of the list. */
   pinned?: boolean | null;
+  /** Override the derived category; `""` clears it so the classifier decides. */
+  categoryOverride?: string | null;
 }
 
 export interface DuplicateInfo {
