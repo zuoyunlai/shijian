@@ -20,7 +20,7 @@ use crate::store::{LoadedNote, NoteStore, TrashEntry};
 use crate::vault::Vault;
 use crate::vault::crypto::VaultError;
 
-const LIST_LIMIT: usize = 10_000;
+pub(crate) const LIST_LIMIT: usize = 10_000;
 
 /// How long a path we wrote ourselves is remembered, so the watcher can tell
 /// our own save/rename events from external edits.
@@ -193,6 +193,9 @@ impl Core {
         self.acked.clear();
         // Paths under the previous root must not suppress events under the new one.
         self.self_writes.clear();
+        // Vectors belong to the old root's paths; the new index keeps the old
+        // rows until the rebuild, so drop them explicitly first.
+        self.index.clear_vectors();
         self.rebuild_index();
         Ok(())
     }
@@ -615,6 +618,9 @@ impl Core {
         let written = self.store.abs_path(rel);
         self.record_write(written);
         self.upsert(rel, &note);
+        // Encrypted bodies must never be sent to the embedding endpoint, so any
+        // vector from the note's plaintext era is now invalid.
+        self.index.remove_vector(rel);
         self.cache_decrypted(rel, &note);
         self.record(rel.to_owned(), note)
     }
@@ -822,6 +828,8 @@ impl Core {
         for loaded_note in loaded {
             self.upsert(&loaded_note.rel_path, &loaded_note.note);
         }
+        // Notes that vanished or became encrypted must not leave vectors behind.
+        self.index.prune_vectors();
         // The unlocked search cache must match what is on disk.
         self.populate_decrypted();
     }
@@ -1760,5 +1768,57 @@ mod tests {
         assert!(!c.get(&rec.rel_path).unwrap().note.excerpt);
         let raw = std::fs::read_to_string(d.path().join(&rec.rel_path)).unwrap();
         assert!(!raw.contains("excerpt"));
+    }
+
+    #[test]
+    fn encrypting_a_note_drops_its_vector() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(Some("secret body".into()), None).unwrap();
+        c.index.put_vector(&rec.rel_path, "m", &[1.0, 0.0], "t");
+        assert_eq!(c.index.vector_count("m"), 1);
+
+        c.vault.configure("pw").unwrap();
+        c.encrypt_note(&rec.rel_path).unwrap();
+        assert_eq!(c.index.vector_count("m"), 0);
+    }
+
+    #[test]
+    fn deleting_a_note_drops_its_vector() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(Some("plain body".into()), None).unwrap();
+        c.index.put_vector(&rec.rel_path, "m", &[1.0], "t");
+        assert_eq!(c.index.vector_count("m"), 1);
+
+        c.delete(&rec.rel_path).unwrap();
+        assert_eq!(c.index.vector_count("m"), 0);
+    }
+
+    #[test]
+    fn switching_root_clears_vectors() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let index = first.path().join("index.sqlite");
+        let mut c = Core::open(first.path(), &index).unwrap();
+        let rec = c.create(Some("old root".into()), None).unwrap();
+        c.index.put_vector(&rec.rel_path, "m", &[1.0], "t");
+        assert_eq!(c.index.vector_count("m"), 1);
+
+        c.switch_root(second.path(), &index).unwrap();
+        assert_eq!(c.index.vector_count("m"), 0);
+    }
+
+    #[test]
+    fn rebuild_index_prunes_vectors_for_encrypted_notes() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(Some("secret body".into()), None).unwrap();
+        c.vault.configure("pw").unwrap();
+        c.encrypt_note(&rec.rel_path).unwrap();
+        // Even if a vector somehow survives, a rebuild prunes it.
+        c.index.put_vector(&rec.rel_path, "m", &[1.0], "t");
+        c.rebuild_index();
+        assert_eq!(c.index.vector_count("m"), 0);
     }
 }

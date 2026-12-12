@@ -2,7 +2,10 @@ pub mod client;
 pub mod commands;
 pub mod config;
 pub mod context;
+pub mod embedding;
 pub mod prompt;
+pub mod semantic;
+pub(crate) mod vector;
 
 /// Note title used in prompts; blank or missing titles fall back to 未命名.
 pub(crate) fn display_title(title: Option<&str>) -> &str {

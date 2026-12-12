@@ -18,6 +18,10 @@ CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_hash ON notes(content_hash);
 CREATE INDEX IF NOT EXISTS idx_notes_id ON notes(id);
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(path UNINDEXED, body, source_title, tokenize='trigram');
+CREATE TABLE IF NOT EXISTS note_vectors(
+  path TEXT PRIMARY KEY, model_key TEXT NOT NULL, dim INTEGER NOT NULL,
+  vector BLOB NOT NULL, updated TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_vectors_model ON note_vectors(model_key);
 ";
 
 /// Columns selected for every `IndexedNote` query; `n` is the `notes` alias.
@@ -167,6 +171,7 @@ impl Index {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM notes_fts WHERE path = ?1", params![rel])?;
         tx.execute("DELETE FROM notes WHERE path = ?1", params![rel])?;
+        tx.execute("DELETE FROM note_vectors WHERE path = ?1", params![rel])?;
         tx.commit()
     }
 
@@ -183,6 +188,91 @@ impl Index {
         tx.execute("DELETE FROM notes_fts", [])?;
         tx.execute("DELETE FROM notes", [])?;
         tx.commit()
+    }
+
+    /// Stores (or replaces) one note's embedding for `model_key`. Failures are
+    /// logged and ignored: vectors are rebuildable from the note bodies.
+    pub fn put_vector(&self, rel: &str, model_key: &str, vector: &[f32], updated: &str) {
+        if let Err(e) = self.try_put_vector(rel, model_key, vector, updated) {
+            eprintln!("向量写入失败: {e}");
+        }
+    }
+
+    fn try_put_vector(
+        &self,
+        rel: &str,
+        model_key: &str,
+        vector: &[f32],
+        updated: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO note_vectors(path, model_key, dim, vector, updated) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                rel,
+                model_key,
+                vector.len() as i64,
+                crate::ai::vector::encode(vector),
+                updated
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Removes one note's vector (for any model). Failures are logged and
+    /// ignored.
+    pub fn remove_vector(&self, rel: &str) {
+        if let Err(e) = self
+            .conn
+            .execute("DELETE FROM note_vectors WHERE path = ?1", params![rel])
+        {
+            eprintln!("向量删除失败: {e}");
+        }
+    }
+
+    /// Empties the vector table; used when switching the data root.
+    pub fn clear_vectors(&self) {
+        if let Err(e) = self.conn.execute("DELETE FROM note_vectors", []) {
+            eprintln!("向量清空失败: {e}");
+        }
+    }
+
+    /// Number of stored vectors for `model_key`.
+    pub fn vector_count(&self, model_key: &str) -> usize {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM note_vectors WHERE model_key = ?1",
+                params![model_key],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("index query failed") as usize
+    }
+
+    /// All vectors for `model_key`, ordered by path for deterministic scoring.
+    pub fn load_vectors(&self, model_key: &str) -> Vec<(String, Vec<f32>)> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, vector FROM note_vectors WHERE model_key = ?1 ORDER BY path")
+            .expect("index query failed");
+        let rows = stmt
+            .query_map(params![model_key], |row| {
+                let path: String = row.get(0)?;
+                let bytes: Vec<u8> = row.get(1)?;
+                Ok((path, crate::ai::vector::decode(&bytes)))
+            })
+            .expect("index query failed");
+        rows.map(|row| row.expect("index row failed")).collect()
+    }
+
+    /// Drops vectors whose note vanished or is now encrypted.
+    pub fn prune_vectors(&self) {
+        if let Err(e) = self.conn.execute(
+            "DELETE FROM note_vectors WHERE path NOT IN \
+             (SELECT path FROM notes WHERE encrypted = 0)",
+            [],
+        ) {
+            eprintln!("向量清理失败: {e}");
+        }
     }
 
     /// Most recently updated notes first.
@@ -334,6 +424,40 @@ mod tests {
             body: body.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn vectors_roundtrip_and_filter_by_model() {
+        let idx = Index::open_in_memory().unwrap();
+        idx.put_vector("notes/a.md", "m1", &[1.0, 0.0], "t1");
+        idx.put_vector("notes/b.md", "m2", &[0.0, 1.0], "t2");
+        let m1 = idx.load_vectors("m1");
+        assert_eq!(m1.len(), 1);
+        assert_eq!(m1[0].0, "notes/a.md");
+        assert_eq!(m1[0].1, vec![1.0, 0.0]);
+        assert_eq!(idx.vector_count("m1"), 1);
+    }
+
+    #[test]
+    fn prune_drops_encrypted_and_missing_paths() {
+        let idx = Index::open_in_memory().unwrap();
+        idx.upsert(
+            "notes/p.md",
+            &mk("notes/p.md", "01P", "t", "plain"),
+            "note",
+            "plain",
+            "h1",
+        );
+        let mut enc = mk("notes/e.md", "01E", "t", "");
+        enc.encrypted = true;
+        idx.upsert("notes/e.md", &enc, "secret", "", "sentinel");
+        idx.put_vector("notes/p.md", "m", &[1.0], "t");
+        idx.put_vector("notes/e.md", "m", &[2.0], "t");
+        idx.put_vector("notes/gone.md", "m", &[3.0], "t");
+        idx.prune_vectors();
+        let left = idx.load_vectors("m");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].0, "notes/p.md");
     }
 
     #[test]

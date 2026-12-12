@@ -10,12 +10,17 @@ use super::client::{self, AiError, ChatMessage, Usage};
 use super::config::{self, AiKey, normalize_base_url};
 use super::context::{self, ContextBundle};
 use super::prompt::{self, OrganizeResult};
+use super::{embedding, semantic};
 use crate::AppState;
 use crate::settings::{AiRoleConfig, AiRoleKind, AiSettings};
 
 const REMEMBER_HINT: &str = "请先设置并解锁保险箱，或选择仅本次会话使用";
 const MODEL_HINT: &str = "请先配置 AI 模型";
 const USE_CHAT_HINT: &str = "该角色使用通用模型的服务商，请设置通用模型的密钥";
+const EMBEDDING_HINT: &str = "未配置语义检索模型";
+const SEMANTIC_NOTICE_HINT: &str = "请先确认语义索引的外发提示";
+/// 单次 `/embeddings` 请求最多带这么多条正文。
+const EMBED_BATCH: usize = 16;
 
 /// Settings 界面看到的 AI 状态。`key_state` 为 `session` / `stored` /
 /// `locked` / `none`。
@@ -62,6 +67,33 @@ pub struct OrganizeReply {
 pub struct TodosReply {
     pub todos: Vec<String>,
     pub raw: String,
+}
+
+/// Settings 界面看到的语义索引状态。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticStatus {
+    pub configured: bool,
+    pub model_key: String,
+    pub indexed: usize,
+    pub total: usize,
+}
+
+/// 一次语义索引/更新运行的结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticResult {
+    pub indexed: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
+/// Embedding 连接测试结果：向量维度与模型名。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingTest {
+    pub dim: usize,
+    pub model: String,
 }
 
 fn current_settings(state: &AppState) -> AiSettings {
@@ -559,6 +591,194 @@ pub async fn ai_extract_todos(
     Ok(TodosReply {
         todos,
         raw: reply.content,
+    })
+}
+
+/// 密钥可用于请求的明文形式：空串（无鉴权服务商）等同没有。
+fn key_secret(key: &Option<AiKey>) -> Option<&str> {
+    key.as_ref()
+        .map(|key| key.api_key.as_str())
+        .filter(|secret| !secret.is_empty())
+}
+
+/// 单条正文按 [`context::MAX_NOTE_CHARS`] 截断后再送去嵌入。
+fn embed_body(body: &str) -> String {
+    body.chars().take(context::MAX_NOTE_CHARS).collect()
+}
+
+/// 语义索引命令共用的同步前置检查：启用、embedding 角色、外发确认与密钥。
+/// 返回的配置/密钥都是拥有的值，调用方可以安全地跨 `.await`。
+fn embedding_setup(state: &AppState) -> Result<(AiRoleConfig, Option<AiKey>, String), String> {
+    let ai = current_settings(state);
+    require_enabled(&ai)?;
+    let cfg = ai
+        .role(AiRoleKind::Embedding)
+        .ok_or_else(|| EMBEDDING_HINT.to_string())?;
+    if !ai.notice_accepted(&cfg.provider, &cfg.base_url) {
+        return Err(SEMANTIC_NOTICE_HINT.into());
+    }
+    let key = resolve_role_key(state, &ai, AiRoleKind::Embedding)?;
+    let model_key = semantic::model_key(&cfg.provider, &cfg.base_url, &cfg.model);
+    Ok((cfg, key, model_key))
+}
+
+/// 语义索引状态：`configured` 只看 embedding 角色是否配好；`indexed` 是当前
+/// 模型已有的向量数，`total` 是可索引（明文、非空正文）便签数。
+#[tauri::command]
+pub fn semantic_status(state: State<'_, AppState>) -> SemanticStatus {
+    let ai = current_settings(&state);
+    let cfg = ai.role(AiRoleKind::Embedding);
+    let model_key = cfg
+        .as_ref()
+        .map(|cfg| semantic::model_key(&cfg.provider, &cfg.base_url, &cfg.model))
+        .unwrap_or_default();
+    let core = state.core.lock().unwrap();
+    let indexed = if model_key.is_empty() {
+        0
+    } else {
+        core.index.vector_count(&model_key)
+    };
+    SemanticStatus {
+        configured: cfg.is_some(),
+        model_key,
+        indexed,
+        total: semantic::indexable(&core).len(),
+    }
+}
+
+/// 重建当前 embedding 模型的全部向量。每批最多 16 条；数量或维度不一致的批次
+/// 整批计为失败且不写入，单个请求失败同样跳过。
+#[tauri::command]
+pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResult, String> {
+    let (cfg, key, model_key, candidates, all) = {
+        let (cfg, key, model_key) = embedding_setup(&state)?;
+        let core = state.core.lock().unwrap();
+        let candidates = semantic::indexable(&core);
+        // `all` counts every indexed note so `skipped` covers encrypted and
+        // empty-body notes the candidate filter dropped.
+        let all = core.index.list(crate::core::LIST_LIMIT).len();
+        core.index.prune_vectors();
+        (cfg, key, model_key, candidates, all)
+    };
+
+    let api_key = key_secret(&key);
+    let updated = chrono::Local::now().to_rfc3339();
+    let mut indexed = 0usize;
+    let mut failed = 0usize;
+    let mut first_error: Option<String> = None;
+
+    for chunk in candidates.chunks(EMBED_BATCH) {
+        let inputs: Vec<String> = chunk.iter().map(|(_, body)| body.clone()).collect();
+        match embedding::embed(&cfg.base_url, &cfg.model, api_key, &inputs).await {
+            Ok(vectors) if semantic::validate_batch(&vectors, chunk.len()) => {
+                let core = state.core.lock().unwrap();
+                for ((rel, _), vector) in chunk.iter().zip(&vectors) {
+                    core.index.put_vector(rel, &model_key, vector, &updated);
+                }
+                indexed += chunk.len();
+            }
+            Ok(_) => {
+                failed += chunk.len();
+                first_error.get_or_insert_with(|| "模型返回的向量数量或维度不一致".into());
+            }
+            Err(err) => {
+                failed += chunk.len();
+                first_error.get_or_insert_with(|| err.to_string());
+            }
+        }
+    }
+
+    if indexed == 0 && failed > 0 {
+        return Err(first_error.unwrap_or_else(|| "语义索引失败".into()));
+    }
+    Ok(SemanticResult {
+        indexed,
+        skipped: all.saturating_sub(candidates.len()),
+        failed,
+    })
+}
+
+/// 更新指定便签的向量。读取用 `store.load`（不解密）：读取失败、加密或空正文
+/// 的便签删除旧向量并计入 `skipped`；批量嵌入失败时删除该批旧向量。
+#[tauri::command]
+pub async fn semantic_update(
+    state: State<'_, AppState>,
+    rel_paths: Vec<String>,
+) -> Result<SemanticResult, String> {
+    let (cfg, key, model_key, prepared, skipped) = {
+        let (cfg, key, model_key) = embedding_setup(&state)?;
+        let core = state.core.lock().unwrap();
+        let mut prepared: Vec<(String, String)> = Vec::new();
+        let mut skipped = 0usize;
+        for rel in &rel_paths {
+            let Ok(note) = core.store.load(rel) else {
+                core.index.remove_vector(rel);
+                skipped += 1;
+                continue;
+            };
+            if note.encrypted || note.body.trim().is_empty() {
+                core.index.remove_vector(rel);
+                skipped += 1;
+                continue;
+            }
+            prepared.push((rel.clone(), embed_body(&note.body)));
+        }
+        (cfg, key, model_key, prepared, skipped)
+    };
+
+    let api_key = key_secret(&key);
+    let updated = chrono::Local::now().to_rfc3339();
+    let mut indexed = 0usize;
+    let mut failed = 0usize;
+
+    for chunk in prepared.chunks(EMBED_BATCH) {
+        let inputs: Vec<String> = chunk.iter().map(|(_, body)| body.clone()).collect();
+        match embedding::embed(&cfg.base_url, &cfg.model, api_key, &inputs).await {
+            Ok(vectors) if semantic::validate_batch(&vectors, chunk.len()) => {
+                let core = state.core.lock().unwrap();
+                for ((rel, _), vector) in chunk.iter().zip(&vectors) {
+                    core.index.put_vector(rel, &model_key, vector, &updated);
+                }
+                indexed += chunk.len();
+            }
+            Ok(_) | Err(_) => {
+                failed += chunk.len();
+                // A failed batch must not leave stale vectors behind.
+                let core = state.core.lock().unwrap();
+                for (rel, _) in chunk {
+                    core.index.remove_vector(rel);
+                }
+            }
+        }
+    }
+
+    Ok(SemanticResult {
+        indexed,
+        skipped,
+        failed,
+    })
+}
+
+/// 用 embedding 角色嵌入一条 “ping”，返回向量维度与模型名。与 `ai_test` 一样
+/// 属于配置步骤：不要求 AI 已启用，但仍要求保险箱未锁定且密钥可解析。
+#[tauri::command]
+pub async fn ai_test_embedding(state: State<'_, AppState>) -> Result<EmbeddingTest, String> {
+    let (cfg, key) = {
+        let ai = current_settings(&state);
+        let cfg = ai
+            .role(AiRoleKind::Embedding)
+            .ok_or_else(|| EMBEDDING_HINT.to_string())?;
+        let key = resolve_role_key(&state, &ai, AiRoleKind::Embedding)?;
+        (cfg, key)
+    };
+
+    let inputs = vec!["ping".to_string()];
+    let vectors = embedding::embed(&cfg.base_url, &cfg.model, key_secret(&key), &inputs)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(EmbeddingTest {
+        dim: vectors.first().map_or(0, Vec::len),
+        model: cfg.model,
     })
 }
 

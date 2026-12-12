@@ -480,6 +480,10 @@ pub fn run() {
             ai::commands::ai_chat,
             ai::commands::ai_organize,
             ai::commands::ai_extract_todos,
+            ai::commands::ai_test_embedding,
+            ai::commands::semantic_status,
+            ai::commands::semantic_reindex,
+            ai::commands::semantic_update,
             window::set_panel_expanded,
         ])
         .run(tauri::generate_context!())
