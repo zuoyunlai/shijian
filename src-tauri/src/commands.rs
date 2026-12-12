@@ -223,6 +223,8 @@ pub fn vault_unlock(state: State<'_, AppState>, password: String) -> Result<(), 
 #[tauri::command]
 pub fn vault_lock(state: State<'_, AppState>) {
     state.core.lock().unwrap().lock();
+    // Locking the vault must also drop the chat role's in-memory key.
+    state.ai_session.lock().unwrap().take();
 }
 
 /// 修改主密码：只重新包裹 VMK，不重加密任何便签。
@@ -465,6 +467,9 @@ pub async fn init_data_dir(
 
     *state.settings.lock().unwrap() = next;
     *state.root.lock().unwrap() = target.clone();
+    // A new data root brings a fresh, locked Vault; the chat key belonged to
+    // the previous root (and vault), so it must not survive the switch.
+    state.ai_session.lock().unwrap().take();
 
     // `attachments/...` under the new root must be readable by the asset
     // protocol, like the original root was in setup.

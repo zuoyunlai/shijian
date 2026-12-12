@@ -183,6 +183,8 @@ fn start_auto_lock_thread(app: AppHandle) {
                 minutes,
             ) {
                 state.core.lock().unwrap().lock();
+                // Auto-lock must also drop the chat role's in-memory key.
+                state.ai_session.lock().unwrap().take();
                 let _ = app.emit("vault-locked", ());
             }
         }

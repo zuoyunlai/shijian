@@ -42,24 +42,35 @@ fn vault_locked(state: &AppState) -> bool {
     core.vault.is_configured() && !core.vault.is_unlocked()
 }
 
-fn key_state(state: &AppState, vault_locked: bool) -> String {
-    if session_key(state).is_some() {
-        return "session".into();
-    }
-    let root = state.root.lock().unwrap().clone();
-    let core = state.core.lock().unwrap();
+/// 纯函数：锁定优先于会话密钥。锁事件会丢弃内存密钥，任何残留都不得再算作
+/// 可用状态。
+fn key_state_for(session: bool, vault_locked: bool, has_stored: bool) -> &'static str {
     if vault_locked {
-        // 锁定状态下无法解密；只有确有落盘密钥时才提示“已锁定”。
-        return if root.join(config::AI_FILE).exists() {
-            "locked".into()
-        } else {
-            "none".into()
-        };
+        "locked"
+    } else if session {
+        "session"
+    } else if has_stored {
+        "stored"
+    } else {
+        "none"
     }
-    if core.vault.is_unlocked() && matches!(config::load_stored(&root, &core.vault), Ok(Some(_))) {
-        return "stored".into();
-    }
-    "none".into()
+}
+
+/// 保险箱锁定时会话密钥即失效，不能用于任何请求。
+fn can_use_session(vault_locked: bool) -> bool {
+    !vault_locked
+}
+
+fn key_state(state: &AppState, vault_locked: bool) -> String {
+    let session = can_use_session(vault_locked) && session_key(state).is_some();
+    let has_stored = if vault_locked {
+        false
+    } else {
+        let root = state.root.lock().unwrap().clone();
+        let core = state.core.lock().unwrap();
+        core.vault.is_unlocked() && matches!(config::load_stored(&root, &core.vault), Ok(Some(_)))
+    };
+    key_state_for(session, vault_locked, has_stored).into()
 }
 
 fn status(state: &AppState) -> AiStatus {
@@ -98,7 +109,17 @@ pub fn ai_set_key(
     let ai = current_settings(&state);
     let secret = key.trim();
     if secret.is_empty() {
-        return Err("请输入 API key".into());
+        if ai.provider != "ollama" {
+            return Err("请输入 API key".into());
+        }
+        // Ollama 无需密钥：空 key 等同“不使用密钥”。只清会话副本；
+        // remember 时连同落盘副本一起清掉，不留下无意义的空密钥。
+        state.ai_session.lock().unwrap().take();
+        if remember {
+            let root = state.root.lock().unwrap().clone();
+            config::clear_stored(&root).map_err(|err| format!("清除 AI 密钥失败：{err}"))?;
+        }
+        return Ok(status(&state));
     }
     let ai_key = AiKey {
         provider: ai.provider.clone(),
@@ -133,17 +154,21 @@ pub fn ai_clear_key(state: State<'_, AppState>) -> Result<(), String> {
 /// 解析当前可用的 key：会话优先，其次落盘；Ollama 允许没有 key。
 /// 返回的 key 必须仍与当前 `provider` + `base_url` 绑定。
 fn resolve_key(state: &AppState, ai: &AiSettings) -> Result<Option<AiKey>, String> {
+    // 锁定优先：会话密钥在锁定时必须失效，即使清空逻辑尚未执行也不能使用。
+    let locked = vault_locked(state);
+    if !can_use_session(locked) {
+        return Err(AiError::Locked.to_string());
+    }
+
     let key = match session_key(state) {
         Some(key) => Some(key),
         None => {
             let root = state.root.lock().unwrap().clone();
             let core = state.core.lock().unwrap();
             if core.vault.is_configured() && !core.vault.is_unlocked() {
-                if root.join(config::AI_FILE).exists() {
-                    return Err(AiError::Locked.to_string());
-                }
-                None
-            } else if core.vault.is_unlocked() {
+                return Err(AiError::Locked.to_string());
+            }
+            if core.vault.is_unlocked() {
                 config::load_stored(&root, &core.vault).map_err(|err| err.to_string())?
             } else {
                 None
@@ -175,11 +200,15 @@ pub async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
         role: "user".into(),
         content: "ping".into(),
     }];
+    let api_key = key
+        .as_ref()
+        .map(|key| key.api_key.as_str())
+        .filter(|secret| !secret.is_empty());
     let reply = client::chat(
         &ai.provider,
         &ai.base_url,
         &ai.model,
-        key.as_ref().map(|key| key.api_key.as_str()),
+        api_key,
         &messages,
         0.2,
         16,
@@ -187,4 +216,32 @@ pub async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
     .await
     .map_err(|err| err.to_string())?;
     Ok(reply.content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locked_vault_ignores_session_key() {
+        assert_eq!(key_state_for(true, true, false), "locked");
+        assert!(!can_use_session(true));
+    }
+
+    #[test]
+    fn locked_vault_reports_locked_even_with_stored_key() {
+        assert_eq!(key_state_for(false, true, true), "locked");
+    }
+
+    #[test]
+    fn unlocked_session_reports_session() {
+        assert_eq!(key_state_for(true, false, true), "session");
+        assert!(can_use_session(false));
+    }
+
+    #[test]
+    fn unlocked_stored_reports_stored() {
+        assert_eq!(key_state_for(false, false, true), "stored");
+        assert_eq!(key_state_for(false, false, false), "none");
+    }
 }
