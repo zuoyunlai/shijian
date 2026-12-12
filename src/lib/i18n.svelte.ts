@@ -42,6 +42,10 @@ const dict = {
     emptyButUnreadable: { zh: (n: number) => `有 ${n} 条便签文件在，但读不出来——它们没有丢，见上方说明。`, en: (n: number) => `${n} note file(s) exist but could not be read — nothing is lost, see the note above.` },
     lockedHidden: { zh: (n: number) => `有 ${n} 条加密便签，锁定时搜索不到它们的正文。`, en: (n: number) => `${n} encrypted note(s) are locked, so their text is not searchable.` },
     unlockToSearch: { zh: "解锁后重新搜索", en: "Unlock and search again" },
+    indexBroken: { zh: "搜索索引读不出来", en: "The search index cannot be read" },
+    indexBrokenHint: { zh: "便签文件本身没有损坏，只是索引坏了。重建索引会把它们重新整理一遍，正文不会改动。", en: "Your note files are intact; only the index is damaged. Rebuilding reorganises it from the files and does not change any content." },
+    rebuildIndex: { zh: "重建索引", en: "Rebuild index" },
+    rebuilding: { zh: "重建中…", en: "Rebuilding…" },
   },
   noteCard: {
     emptyNote: { zh: "（空便签）", en: "(empty note)" },

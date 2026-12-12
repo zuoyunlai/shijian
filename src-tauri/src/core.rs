@@ -168,6 +168,9 @@ pub struct ScanHealthDto {
     pub total: usize,
     pub readable: usize,
     pub skipped: Vec<SkippedFileDto>,
+    /// Set when the SQLite index cannot be read. The notes are on disk and
+    /// fine; the index is a rebuildable cache, so the fix is to rebuild it.
+    pub index_error: Option<String>,
 }
 
 /// File store plus SQLite index, kept consistent by this service.
@@ -904,6 +907,9 @@ impl Core {
                     reason: file.reason,
                 })
                 .collect(),
+            // Cheap probe: the index is a cache, so a read failure means
+            // "rebuild me", not "the user's notes are gone".
+            index_error: self.index.try_list(1).err().map(|err| err.to_string()),
         }
     }
 
@@ -1153,6 +1159,17 @@ mod tests {
         assert_eq!(c.list().len(), 1);
         c.delete(&rec.rel_path).unwrap();
         assert!(c.list().is_empty());
+    }
+
+    #[test]
+    fn health_reports_a_healthy_index() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        c.create(Some("hello".into()), None).unwrap();
+        let health = c.health();
+        assert_eq!(health.index_error, None);
+        assert_eq!(health.readable, 1);
+        assert!(health.skipped.is_empty());
     }
 
     #[test]

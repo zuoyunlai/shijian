@@ -237,31 +237,49 @@ impl Index {
         }
     }
 
-    /// Number of stored vectors for `model_key`.
+    /// Number of stored vectors for `model_key`. Read failures degrade to 0
+    /// instead of aborting the process; [`Self::try_vector_count`] reports them.
     pub fn vector_count(&self, model_key: &str) -> usize {
+        self.try_vector_count(model_key).unwrap_or_else(|err| {
+            eprintln!("索引读取失败（向量计数）: {err}");
+            0
+        })
+    }
+
+    /// Fallible variant of [`Self::vector_count`].
+    pub fn try_vector_count(&self, model_key: &str) -> rusqlite::Result<usize> {
         self.conn
             .query_row(
                 "SELECT COUNT(*) FROM note_vectors WHERE model_key = ?1",
                 params![model_key],
                 |row| row.get::<_, i64>(0),
             )
-            .expect("index query failed") as usize
+            .map(|count| count as usize)
     }
 
     /// All vectors for `model_key`, ordered by path for deterministic scoring.
     pub fn load_vectors(&self, model_key: &str) -> Vec<(String, Vec<f32>)> {
+        self.try_load_vectors(model_key).unwrap_or_else(|err| {
+            eprintln!("索引读取失败（向量加载）: {err}");
+            Vec::new()
+        })
+    }
+
+    /// Fallible variant of [`Self::load_vectors`]. A single unreadable row is
+    /// skipped rather than discarding the whole vector set.
+    pub fn try_load_vectors(
+        &self,
+        model_key: &str,
+    ) -> rusqlite::Result<Vec<(String, Vec<f32>)>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT path, vector FROM note_vectors WHERE model_key = ?1 ORDER BY path")
-            .expect("index query failed");
-        let rows = stmt
-            .query_map(params![model_key], |row| {
-                let path: String = row.get(0)?;
-                let bytes: Vec<u8> = row.get(1)?;
-                Ok((path, crate::ai::vector::decode(&bytes)))
-            })
-            .expect("index query failed");
-        rows.map(|row| row.expect("index row failed")).collect()
+            .prepare("SELECT path, vector FROM note_vectors WHERE model_key = ?1 ORDER BY path")?;
+        let rows = stmt.query_map(params![model_key], |row| {
+            let path: String = row.get(0)?;
+            let bytes: Vec<u8> = row.get(1)?;
+            Ok((path, crate::ai::vector::decode(&bytes)))
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
     }
 
     /// Drops vectors whose note vanished or is now encrypted.
@@ -314,15 +332,26 @@ impl Index {
 
     /// First note (other than `exclude_path`) whose content hash matches.
     pub fn find_by_hash(&self, hash: &str, exclude_path: &str) -> Option<IndexedNote> {
+        self.try_find_by_hash(hash, exclude_path).unwrap_or_else(|err| {
+            eprintln!("索引读取失败（按哈希查找）: {err}");
+            None
+        })
+    }
+
+    /// Fallible variant of [`Self::find_by_hash`].
+    pub fn try_find_by_hash(
+        &self,
+        hash: &str,
+        exclude_path: &str,
+    ) -> rusqlite::Result<Option<IndexedNote>> {
         let sql = format!(
             "SELECT {SELECT_COLUMNS} FROM notes n \
              WHERE n.content_hash = ?1 AND n.path <> ?2 \
              ORDER BY n.updated DESC, n.path ASC LIMIT 1"
         );
-        let mut stmt = self.conn.prepare(&sql).expect("index query failed");
+        let mut stmt = self.conn.prepare(&sql)?;
         stmt.query_row(params![hash, exclude_path], row_to_indexed)
             .optional()
-            .expect("index query failed")
     }
 
     /// Groups of notes sharing a front-matter `id` (duplicate copies of one note).
@@ -336,41 +365,71 @@ impl Index {
     }
 
     fn group_by(&self, column: &str, kind: &str) -> Vec<DuplicateGroup> {
+        self.try_group_by(column, kind).unwrap_or_else(|err| {
+            eprintln!("索引读取失败（重复分组）: {err}");
+            Vec::new()
+        })
+    }
+
+    fn try_group_by(&self, column: &str, kind: &str) -> rusqlite::Result<Vec<DuplicateGroup>> {
         let key_sql = format!(
             "SELECT {column} FROM notes GROUP BY {column} HAVING COUNT(*) >= 2 ORDER BY {column}"
         );
-        let keys: Vec<String> = {
-            let mut stmt = self.conn.prepare(&key_sql).expect("index query failed");
-            let rows = stmt
-                .query_map([], |row| row.get(0))
-                .expect("index query failed");
-            rows.map(|key| key.expect("index row failed")).collect()
-        };
+        let mut stmt = self.conn.prepare(&key_sql)?;
+        let keys: Vec<String> = stmt
+            .query_map([], |row| row.get(0))?
+            .filter_map(Result::ok)
+            .collect();
 
-        keys.into_iter()
-            .map(|key| {
-                let notes = self.query_notes(
-                    &format!(
-                        "SELECT {SELECT_COLUMNS} FROM notes n \
-                         WHERE n.{column} = ?1 ORDER BY n.path ASC"
-                    ),
-                    params![key],
-                );
-                DuplicateGroup {
-                    kind: kind.to_owned(),
-                    key,
-                    notes,
-                }
-            })
-            .collect()
+        let mut groups = Vec::new();
+        for key in keys {
+            // One unreadable group is skipped; the rest stay usable.
+            let Ok(notes) = self.try_query_notes(
+                &format!(
+                    "SELECT {SELECT_COLUMNS} FROM notes n \
+                     WHERE n.{column} = ?1 ORDER BY n.path ASC"
+                ),
+                params![key],
+            ) else {
+                continue;
+            };
+            groups.push(DuplicateGroup {
+                kind: kind.to_owned(),
+                key,
+                notes,
+            });
+        }
+        Ok(groups)
     }
 
     fn query_notes(&self, sql: &str, params: impl rusqlite::Params) -> Vec<IndexedNote> {
-        let mut stmt = self.conn.prepare(sql).expect("index query failed");
-        let rows = stmt
-            .query_map(params, row_to_indexed)
-            .expect("index query failed");
-        rows.map(|row| row.expect("index row failed")).collect()
+        self.try_query_notes(sql, params).unwrap_or_else(|err| {
+            eprintln!("索引读取失败: {err}");
+            Vec::new()
+        })
+    }
+
+    /// Fallible query used by `Core` so a broken index can be reported to the
+    /// user instead of quietly looking like an empty library.
+    pub fn try_query_notes(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> rusqlite::Result<Vec<IndexedNote>> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map(params, row_to_indexed)?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    /// Fallible variant of [`Self::list`], for health reporting.
+    pub fn try_list(&self, limit: usize) -> rusqlite::Result<Vec<IndexedNote>> {
+        self.try_query_notes(
+            &format!(
+                "SELECT {SELECT_COLUMNS} FROM notes n \
+                 ORDER BY n.updated DESC, n.path ASC LIMIT ?1"
+            ),
+            params![limit as i64],
+        )
     }
 }
 
@@ -415,6 +474,22 @@ fn escape_like(q: &str) -> String {
 mod tests {
     use super::*;
     use crate::note::Note;
+
+    #[test]
+    fn a_broken_query_reports_an_error_instead_of_panicking() {
+        let index = Index::open_in_memory().unwrap();
+        // `release` builds abort on panic, so a bad index used to take the
+        // whole process down. The fallible path must return Err...
+        assert!(
+            index
+                .try_query_notes("SELECT nope FROM nowhere", [])
+                .is_err()
+        );
+        // ...and the infallible wrapper must degrade to an empty list.
+        assert!(index.query_notes("SELECT nope FROM nowhere", []).is_empty());
+        // A bad row type is the other half: still no panic, just no rows.
+        assert!(index.try_list(10).unwrap().is_empty());
+    }
 
     fn mk(_rel: &str, id: &str, updated: &str, body: &str) -> Note {
         Note {

@@ -468,10 +468,20 @@ export interface ScanHealth {
   total: number;
   readable: number;
   skipped: SkippedFile[];
+  /**
+   * Set when the SQLite index cannot be read. The note files are fine; the
+   * index is a rebuildable cache, so the fix is to rebuild it.
+   */
+  indexError?: string | null;
 }
 
 export function scanHealth(): Promise<ScanHealth> {
   return invoke<ScanHealth>("scan_health");
+}
+
+/** Rebuilds the index from the note files and returns the fresh health. */
+export function rebuildIndex(): Promise<ScanHealth> {
+  return invoke<ScanHealth>("rebuild_index");
 }
 
 /**

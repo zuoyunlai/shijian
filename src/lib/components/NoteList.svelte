@@ -4,6 +4,7 @@
   import TodoView from "./TodoView.svelte";
   import {
     openNote,
+    rebuildIndexNow,
     refreshHealth,
     search,
     store,
@@ -35,6 +36,9 @@
   const lockedHidden = $derived(searching && vaultLocked && encryptedCount > 0);
   let healthDismissed = $state(false);
   let retryingHealth = $state(false);
+  let rebuilding = $state(false);
+  /** The index cache itself could not be read. */
+  const indexError = $derived(store.health?.indexError ?? null);
 
   async function retryHealth(): Promise<void> {
     retryingHealth = true;
@@ -42,6 +46,15 @@
       await refreshHealth();
     } finally {
       retryingHealth = false;
+    }
+  }
+
+  async function rebuildIndex(): Promise<void> {
+    rebuilding = true;
+    try {
+      await rebuildIndexNow();
+    } finally {
+      rebuilding = false;
     }
   }
 
@@ -105,6 +118,22 @@
       <p class="semantic-hint warn" title={store.semanticError}>
         {t("search.semanticFailed")}
       </p>
+    {/if}
+    {#if indexError}
+      <div class="health" role="alert">
+        <p class="health-title">{t("noteList.indexBroken")}</p>
+        <p class="health-body">{t("noteList.indexBrokenHint")}</p>
+        <div class="health-actions">
+          <button
+            type="button"
+            class="health-btn"
+            onclick={() => void rebuildIndex()}
+            disabled={rebuilding}
+          >
+            {rebuilding ? t("noteList.rebuilding") : t("noteList.rebuildIndex")}
+          </button>
+        </div>
+      </div>
     {/if}
     {#if unreadable > 0 && !healthDismissed}
       <div class="health" role="status">

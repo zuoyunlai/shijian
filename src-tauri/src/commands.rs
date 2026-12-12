@@ -422,6 +422,17 @@ pub fn scan_health(state: State<'_, AppState>) -> ScanHealthDto {
     state.core.lock().unwrap().health()
 }
 
+/// Rebuilds the SQLite index from the note files.
+///
+/// The index is a cache: if it cannot be read, rebuilding it from `notes/*.md`
+/// restores search, duplicates and the timeline without touching any content.
+#[tauri::command]
+pub fn rebuild_index(state: State<'_, AppState>) -> ScanHealthDto {
+    let mut core = state.core.lock().unwrap();
+    core.rebuild_index();
+    core.health()
+}
+
 /// Switches the live data directory.
 ///
 /// `mode` is `"use"` (point the app at `path` as-is) or `"migrate"` (copy the

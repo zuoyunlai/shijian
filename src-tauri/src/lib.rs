@@ -473,6 +473,7 @@ pub fn run() {
             commands::default_data_dir,
             commands::scan_data_dir,
             commands::scan_health,
+            commands::rebuild_index,
             commands::init_data_dir,
             ai::commands::ai_status,
             ai::commands::ai_set_key,

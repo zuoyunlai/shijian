@@ -261,6 +261,22 @@ export function unreadableNoteCount(): number {
   return store.health?.skipped.length ?? 0;
 }
 
+/**
+ * Rebuilds the index from the note files.
+ *
+ * Only needed when the index itself is unreadable: the files are the truth and
+ * the index is a cache, so this restores search and duplicate detection without
+ * touching any content.
+ */
+export async function rebuildIndexNow(): Promise<void> {
+  try {
+    store.health = await ipc.rebuildIndex();
+    await loadNotes();
+  } catch (error) {
+    store.error = describeError(error);
+  }
+}
+
 export async function createNote(body?: string): Promise<NoteRecord | null> {
   store.error = null;
   try {
