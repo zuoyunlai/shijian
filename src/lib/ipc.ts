@@ -64,6 +64,8 @@ export interface NotePatch {
   color?: string | null;
   /** Mark or unmark the note as an excerpt. */
   excerpt?: boolean | null;
+  /** Mark or unmark the note as secret (metadata only; never touches the body). */
+  secret?: boolean | null;
 }
 
 export interface DuplicateInfo {
@@ -215,6 +217,15 @@ export interface OrganizeReply {
 
 export interface TodosReply {
   todos: string[];
+  raw: string;
+}
+
+/** `kind` is `null` when the model's output could not be parsed. */
+export interface ClassifyReply {
+  /** `"secret" | "link" | "note"`, or `null` on a parse failure. */
+  kind: string | null;
+  excerpt: boolean;
+  reason: string;
   raw: string;
 }
 
@@ -490,6 +501,11 @@ export function aiExtractTodos(relPath: string): Promise<TodosReply> {
   return invoke<TodosReply>("ai_extract_todos", { relPath });
 }
 
+/** Ask the fast model what markers one note should carry. */
+export function aiClassify(relPath: string): Promise<ClassifyReply> {
+  return invoke<ClassifyReply>("ai_classify", { relPath });
+}
+
 /**
  * Semantic search over the indexed plaintext notes. Rejects when AI is
  * disabled/unconfigured/locked or the embedding request fails; callers must
@@ -513,6 +529,11 @@ export function semanticStatus(): Promise<SemanticStatus> {
  */
 export function semanticReindex(): Promise<SemanticResult> {
   return invoke<SemanticResult>("semantic_reindex");
+}
+
+/** Re-embed only the given notes (encrypted/empty ones are skipped). */
+export function semanticUpdate(relPaths: string[]): Promise<SemanticResult> {
+  return invoke<SemanticResult>("semantic_update", { relPaths });
 }
 
 /** Send a ping to the configured embedding endpoint and report its vector. */

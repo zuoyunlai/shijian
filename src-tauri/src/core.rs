@@ -89,6 +89,7 @@ pub struct NotePatch {
     pub source_app: Option<String>,
     pub color: Option<String>,
     pub excerpt: Option<bool>,
+    pub secret: Option<bool>,
 }
 
 /// Source captured from the foreground window when a note is created, applied
@@ -367,7 +368,8 @@ impl Core {
             || patch.source_url.is_some()
             || patch.source_app.is_some()
             || patch.color.is_some()
-            || patch.excerpt.is_some();
+            || patch.excerpt.is_some()
+            || patch.secret.is_some();
         if body_empty && !has_metadata {
             // Nothing to persist: keep the stored body and timestamps.
             return Ok(SaveResult {
@@ -399,6 +401,9 @@ impl Core {
         }
         if let Some(excerpt) = patch.excerpt {
             note.excerpt = excerpt;
+        }
+        if let Some(secret) = patch.secret {
+            note.secret = secret;
         }
         note.updated = now_rfc3339();
 
@@ -1070,6 +1075,7 @@ mod tests {
                     source_app: None,
                     color: None,
                     excerpt: None,
+                    secret: None,
                 },
             )
             .unwrap();
@@ -1178,6 +1184,7 @@ mod tests {
                     source_app: Some(String::new()),
                     color: None,
                     excerpt: None,
+                    secret: None,
                 },
             )
             .unwrap();
@@ -1768,6 +1775,24 @@ mod tests {
         assert!(!c.get(&rec.rel_path).unwrap().note.excerpt);
         let raw = std::fs::read_to_string(d.path().join(&rec.rel_path)).unwrap();
         assert!(!raw.contains("excerpt"));
+    }
+
+    #[test]
+    fn secret_patch_persists_without_touching_the_body() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(Some("body stays".into()), None).unwrap();
+        c.save(
+            &rec.rel_path,
+            NotePatch {
+                secret: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let got = c.get(&rec.rel_path).unwrap();
+        assert!(got.note.secret);
+        assert_eq!(got.body, "body stays");
     }
 
     #[test]

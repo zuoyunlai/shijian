@@ -117,6 +117,55 @@ pub fn parse_todos(reply: &str) -> Option<Vec<String>> {
     serde_json::from_str(&json).ok()
 }
 
+/// 捕获判断结果。字段缺失时按空值处理；`kind` 仅接受 `secret|link|note`。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ClassifyResult {
+    pub kind: String,
+    pub excerpt: bool,
+    pub reason: String,
+}
+
+/// 捕获判断：要求只输出 `{"kind","excerpt","reason"}` 的 JSON。
+pub fn classify_messages(
+    title: Option<&str>,
+    source_url: Option<&str>,
+    body: &str,
+) -> Vec<ChatMessage> {
+    let system = concat!(
+        "你是便签分类助手。阅读用户提供的便签，输出一个 JSON 对象，包含字段：",
+        "kind（\"secret\" 表示包含密钥、口令或凭证；\"link\" 表示内容以链接为主；",
+        "其它情况为 \"note\"）、excerpt（布尔值，表示这段内容是否摘自他人或外部材料）、",
+        "reason（不超过 40 字的中文理由）。",
+        "只输出 JSON，不要输出解释、前后缀或 Markdown 代码块。"
+    );
+    let mut user = String::new();
+    if let Some(title) = title.filter(|title| !title.trim().is_empty()) {
+        user.push_str(&format!("来源标题：{title}\n"));
+    }
+    if let Some(url) = source_url.filter(|url| !url.trim().is_empty()) {
+        user.push_str(&format!("来源链接：{url}\n"));
+    }
+    user.push_str(&format!("正文：\n{body}"));
+    vec![
+        ChatMessage {
+            role: "system".into(),
+            content: system.into(),
+        },
+        ChatMessage {
+            role: "user".into(),
+            content: user,
+        },
+    ]
+}
+
+/// 解析捕获判断结果；`kind` 不在白名单内或不是合法 JSON 时返回 `None`。
+pub fn parse_classify(reply: &str) -> Option<ClassifyResult> {
+    let json = extract_json_object(reply)?;
+    let result: ClassifyResult = serde_json::from_str(&json).ok()?;
+    matches!(result.kind.as_str(), "secret" | "link" | "note").then_some(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +199,20 @@ mod tests {
     fn parse_todos_reads_arrays_in_code_fences() {
         let todos = parse_todos("```json\n[\"a\",\"b\"]\n```").unwrap();
         assert_eq!(todos, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn parse_classify_reads_kind_excerpt_and_reason() {
+        let r = parse_classify(r#"{"kind":"secret","excerpt":false,"reason":"包含 API token"}"#)
+            .unwrap();
+        assert_eq!(r.kind, "secret");
+        assert!(!r.excerpt);
+        assert_eq!(r.reason, "包含 API token");
+    }
+
+    #[test]
+    fn parse_classify_rejects_unknown_kind() {
+        assert!(parse_classify(r#"{"kind":"image","excerpt":false}"#).is_none());
+        assert!(parse_classify("not json").is_none());
     }
 }

@@ -2,13 +2,18 @@
   import { onDestroy, onMount, untrack } from "svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import {
+    applyClassSuggestion,
     backToList,
+    classifyNote,
     discardEmptyNote,
+    dismissClassSuggestion,
     registerEditorFlush,
     saveNote,
+    store,
   } from "$lib/stores.svelte";
   import { clipboardSource, attachmentDataUrl } from "$lib/ipc";
   import type { NotePatch, NoteRecord } from "$lib/ipc";
+  import { classSuggestionActions } from "$lib/ai";
   import {
     attachPasteHandler,
     attachmentImageRefs,
@@ -318,6 +323,26 @@
     sourceLabel ? (Array.from(sourceLabel)[0] ?? "").toUpperCase() : "",
   );
 
+  // Capture classification: the suggestion bar belongs to exactly the note it
+  // was generated for, never to whichever note is open now.
+  const classSuggestion = $derived(
+    store.ai.classSuggestion?.relPath === record.relPath
+      ? store.ai.classSuggestion
+      : null,
+  );
+  const classActions = $derived(
+    classSuggestion?.reply
+      ? classSuggestionActions(
+          classSuggestion.reply.kind,
+          classSuggestion.reply.excerpt,
+          record.note,
+        )
+      : { secret: false, excerpt: false },
+  );
+  const showClassPrompt = $derived(
+    store.ai.classPrompt === record.relPath,
+  );
+
   onMount(() => {
     // Collapsing from the backend awaits this so the debounced save lands and
     // an abandoned blank note is discarded before the window shrinks.
@@ -426,6 +451,63 @@
           {t("noteEditor.cancel")}
         </button>
       </div>
+    </div>
+  {/if}
+
+  {#if classSuggestion}
+    {#if classSuggestion.reply === null}
+      <div class="ai-bar">
+        <span class="ai-text">{t("noteEditor.aiClassifyFailed")}</span>
+        <button
+          type="button"
+          class="ai-action"
+          onclick={() => dismissClassSuggestion()}
+        >
+          {t("noteEditor.ignore")}
+        </button>
+      </div>
+    {:else if classActions.secret || classActions.excerpt}
+      <div class="ai-bar">
+        <span class="ai-text">
+          {t("noteEditor.aiSuggestion", classSuggestion.reply.reason)}
+        </span>
+        {#if classActions.secret}
+          <button
+            type="button"
+            class="ai-action"
+            onclick={() => void applyClassSuggestion("secret")}
+          >
+            {t("noteEditor.markSecret")}
+          </button>
+        {/if}
+        {#if classActions.excerpt}
+          <button
+            type="button"
+            class="ai-action"
+            onclick={() => void applyClassSuggestion("excerpt")}
+          >
+            {t("noteEditor.markExcerpt")}
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="ai-action"
+          onclick={() => dismissClassSuggestion()}
+        >
+          {t("noteEditor.ignore")}
+        </button>
+      </div>
+    {/if}
+  {:else if showClassPrompt}
+    <div class="ai-bar">
+      <button
+        type="button"
+        class="ai-action"
+        disabled={store.ai.classBusy}
+        onclick={() => void classifyNote(record.relPath)}
+      >
+        {t("noteEditor.aiClassify")}
+      </button>
     </div>
   {/if}
 
@@ -642,6 +724,46 @@
 
   .source-cancel:hover {
     background: color-mix(in oklab, var(--foreground) 14%, transparent);
+  }
+
+  .ai-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 7px 9px;
+    border: 1px solid color-mix(in oklab, var(--primary) 28%, var(--border));
+    border-radius: 10px;
+    background: color-mix(in oklab, var(--primary) 8%, var(--card));
+  }
+
+  .ai-text {
+    flex: 1;
+    min-width: 0;
+    color: var(--foreground);
+    font-size: 12px;
+  }
+
+  .ai-action {
+    flex: none;
+    padding: 3px 8px;
+    border: 1px solid var(--input);
+    border-radius: 7px;
+    background: var(--card);
+    color: var(--foreground);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .ai-action:hover:not(:disabled) {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .ai-action:disabled {
+    opacity: 0.55;
+    cursor: default;
   }
 
   .body {

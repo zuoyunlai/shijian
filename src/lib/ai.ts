@@ -1,7 +1,7 @@
 // Pure helpers for the AI assistant view. These do not touch IPC or the shared
 // store so they can be unit tested in a plain Node environment.
 
-import type { AiProvider, NoteRecord, OrganizeResult } from "./ipc";
+import type { AiProvider, AiStatus, NoteRecord, OrganizeResult } from "./ipc";
 
 /** Identifies a "provider + base URL" pair for the encrypted-notes notice ack. */
 export function noticeFingerprint(provider: string, baseUrl: string): string {
@@ -109,6 +109,38 @@ export function mergeSearchResults(
     merged.push(record);
   }
   return merged;
+}
+
+/**
+ * Markers a classify suggestion may apply: only offer a flag the note does not
+ * already have. `excerpt` is an independent judgement from the model.
+ */
+export function classSuggestionActions(
+  kind: string | null,
+  excerpt: boolean,
+  note: { secret: boolean; excerpt?: boolean | null },
+): { secret: boolean; excerpt: boolean } {
+  return {
+    secret: kind === "secret" && !note.secret,
+    excerpt: excerpt && !note.excerpt,
+  };
+}
+
+/**
+ * Auto-classify a fresh capture only once the fast provider is configured,
+ * has a usable key, and its outbound notice was accepted. Otherwise the user
+ * gets the manual "让 AI 判断" button.
+ */
+export function shouldAutoClassify(
+  status: AiStatus | null,
+  enabled: boolean,
+): boolean {
+  return (
+    enabled &&
+    status !== null &&
+    status.fastReady &&
+    status.fastNoticeAccepted
+  );
 }
 
 /** Text of a Markdown task line, ignoring indentation and checkbox state. */

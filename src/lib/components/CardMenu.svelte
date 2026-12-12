@@ -2,10 +2,12 @@
   import type { NoteRecord } from "$lib/ipc";
   import { colorFor } from "$lib/colors";
   import {
+    classifyNote,
     decryptNoteRecord,
     deleteNote,
     duplicateNote,
     encryptNoteRecord,
+    openNote,
     saveNote,
     store,
   } from "$lib/stores.svelte";
@@ -94,6 +96,13 @@
       busy = false;
     }
   }
+
+  /** Open the note and ask AI for marker suggestions in its editor. */
+  function aiClassify(): void {
+    open = false;
+    openNote(record.relPath);
+    void classifyNote(record.relPath);
+  }
 </script>
 
 <div class="menu" bind:this={root}>
@@ -138,6 +147,17 @@
             ? t("cardMenu.unmarkExcerpt")
             : t("cardMenu.markExcerpt")}
         </button>
+        {#if store.settings?.ai.enabled}
+          <button
+            type="button"
+            class="item"
+            role="menuitem"
+            disabled={busy}
+            onclick={aiClassify}
+          >
+            {t("cardMenu.aiClassify")}
+          </button>
+        {/if}
       {/if}
       {#if unlocked}
         <button

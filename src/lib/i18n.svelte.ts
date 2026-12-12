@@ -51,6 +51,7 @@ const dict = {
     duplicateNote: { zh: "复制便签", en: "Duplicate note" },
     markExcerpt: { zh: "标记为摘录", en: "Mark as excerpt" },
     unmarkExcerpt: { zh: "取消摘录标记", en: "Unmark excerpt" },
+    aiClassify: { zh: "AI 判断", en: "AI classify" },
     delete: { zh: "删除", en: "Delete" },
   },
   noteEditor: {
@@ -70,6 +71,12 @@ const dict = {
     bodyPlaceholder: { zh: "记点什么…", en: "Write something…" },
     updated: { zh: "更新于", en: "Updated" },
     openLinkFailed: { zh: "打开链接失败", en: "Failed to open link" },
+    aiSuggestion: { zh: (reason: string) => `✨ AI 建议：${reason}`, en: (reason: string) => `✨ AI suggestion: ${reason}` },
+    markSecret: { zh: "标记为密钥", en: "Mark as secret" },
+    markExcerpt: { zh: "标记为摘录", en: "Mark as excerpt" },
+    aiClassify: { zh: "让 AI 判断", en: "Ask AI" },
+    aiClassifyFailed: { zh: "未能判断", en: "Could not classify" },
+    ignore: { zh: "忽略", en: "Ignore" },
   },
   settings: {
     title: { zh: "设置", en: "Settings" },

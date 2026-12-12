@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { NoteRecord } from "./ipc";
+import type { AiStatus, NoteRecord } from "./ipc";
 import {
   appendSummary,
   appendTodos,
   canApplyResult,
+  classSuggestionActions,
   defaultEmbeddingModelFor,
   mergeSearchResults,
   noticeFingerprint,
   resultMarkdown,
+  shouldAutoClassify,
 } from "./ai";
 
 describe("ai helpers", () => {
@@ -59,5 +61,22 @@ describe("ai helpers", () => {
       "b",
       "c",
     ]);
+  });
+
+  it("only offers markers the note does not already have", () => {
+    expect(classSuggestionActions("secret", false, { secret: false, excerpt: false }))
+      .toEqual({ secret: true, excerpt: false });
+    expect(classSuggestionActions("note", true, { secret: true, excerpt: true }))
+      .toEqual({ secret: false, excerpt: false });
+  });
+
+  it("only auto-classifies when the fast provider is ready and acknowledged", () => {
+    const status = (fastReady: boolean, fastNoticeAccepted: boolean) =>
+      ({ fastReady, fastNoticeAccepted }) as AiStatus;
+    expect(shouldAutoClassify(status(true, true), true)).toBe(true);
+    expect(shouldAutoClassify(status(true, false), true)).toBe(false);
+    expect(shouldAutoClassify(status(false, true), true)).toBe(false);
+    expect(shouldAutoClassify(status(true, true), false)).toBe(false);
+    expect(shouldAutoClassify(null, true)).toBe(false);
   });
 });

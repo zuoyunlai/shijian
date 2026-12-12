@@ -5,12 +5,13 @@
 import * as ipc from "./ipc";
 import { SvelteSet } from "svelte/reactivity";
 import { applyAppearance } from "./theme";
-import { appendSummary, appendTodos, canApplyResult, mergeSearchResults, resultMarkdown } from "./ai";
+import { appendSummary, appendTodos, canApplyResult, mergeSearchResults, resultMarkdown, shouldAutoClassify } from "./ai";
 import type {
   AiStatus,
   AppSettings,
   BatchResult,
   ChatMessage,
+  ClassifyReply,
   DataDirMode,
   DuplicateInfo,
   NotePatch,
@@ -87,6 +88,12 @@ export const store = $state({
     resultSource: null as string | null,
     /** Usage/skip info from the last chat reply; cleared with the chat. */
     lastMeta: null as AiChatMeta | null,
+    /** Latest capture-classify suggestion, tied to the note it belongs to. */
+    classSuggestion: null as { relPath: string; reply: ClassifyReply | null } | null,
+    /** `relPath` whose editor should show the manual "让 AI 判断" button. */
+    classPrompt: null as string | null,
+    /** A classify request is in flight. */
+    classBusy: false,
   },
 });
 
@@ -99,6 +106,16 @@ function sortByUpdated(notes: NoteRecord[]): NoteRecord[] {
   return notes.sort(
     (a, b) => Date.parse(b.note.updated) - Date.parse(a.note.updated),
   );
+}
+
+/**
+ * Best-effort semantic re-embed after a body change. Only fires for plaintext,
+ * unlocked, non-empty notes when auto-update is on, and never blocks the save.
+ */
+function triggerSemanticUpdate(record: NoteRecord): void {
+  if (!store.settings?.ai.semanticAutoUpdate) return;
+  if (record.encrypted || record.locked || record.body.trim() === "") return;
+  void ipc.semanticUpdate([record.relPath]).catch(() => {});
 }
 
 export function editingNote(): NoteRecord | null {
@@ -179,6 +196,7 @@ export async function createNote(body?: string): Promise<NoteRecord | null> {
     store.notes.unshift(record);
     store.screen = "notes";
     store.editingPath = record.relPath;
+    triggerSemanticUpdate(record);
     return record;
   } catch (error) {
     store.error = describeError(error);
@@ -245,6 +263,8 @@ export async function saveNote(
         store.duplicateBanner = null;
       }
     }
+    // Only a body change invalidates (and needs) a new embedding.
+    if (patch.body !== undefined) triggerSemanticUpdate(result.record);
     return result;
   } catch (error) {
     store.error = describeError(error);
@@ -463,6 +483,8 @@ export async function collapsePanel(): Promise<void> {
 let aiSeq = 0;
 /** In-flight organize/todos replies are dropped once the preview is cleared. */
 let aiResultSeq = 0;
+/** In-flight classify replies are dropped once a newer request supersedes them. */
+let classSeq = 0;
 /**
  * Which flow currently owns `store.ai.busy`. Closing the result preview must not
  * re-enable the composer while a chat reply is still in flight.
@@ -811,6 +833,71 @@ export function dismissAiResult(): void {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Capture classification (捕获判断)
+// ---------------------------------------------------------------------------
+
+/**
+ * Auto-classify a clipboard capture when the fast provider is ready and its
+ * outbound notice was accepted; otherwise leave the manual button for the
+ * editor to show. Never sends before the provider is acked.
+ */
+export async function classifyCapture(relPath: string): Promise<void> {
+  if (!store.ai.status) await refreshAiStatus();
+  const enabled = store.settings?.ai.enabled === true;
+  if (!shouldAutoClassify(store.ai.status, enabled)) {
+    store.ai.classPrompt = relPath;
+    return;
+  }
+  await runClassify(relPath);
+}
+
+/** Classify on explicit request (card menu / manual "让 AI 判断" button). */
+export function classifyNote(relPath: string): Promise<void> {
+  return runClassify(relPath);
+}
+
+async function runClassify(relPath: string): Promise<void> {
+  store.ai.classBusy = true;
+  const seq = ++classSeq;
+  try {
+    const reply = await ipc.aiClassify(relPath);
+    if (seq !== classSeq) return;
+    store.ai.classSuggestion = { relPath, reply };
+    store.ai.classPrompt = null;
+  } catch {
+    if (seq !== classSeq) return;
+    // The bar itself reports "未能判断"; a best-effort suggestion does not
+    // raise the global error banner.
+    store.ai.classSuggestion = { relPath, reply: null };
+    store.ai.classPrompt = null;
+  } finally {
+    if (seq === classSeq) store.ai.classBusy = false;
+  }
+}
+
+/**
+ * Apply one suggested marker. Suggestions only ever add a flag: the patch is
+ * `true`, never `false`, so an existing marker is never cleared.
+ */
+export async function applyClassSuggestion(
+  flag: "secret" | "excerpt",
+): Promise<void> {
+  const suggestion = store.ai.classSuggestion;
+  if (!suggestion) return;
+  const result = await saveNote(
+    suggestion.relPath,
+    flag === "secret" ? { secret: true } : { excerpt: true },
+  );
+  if (result) dismissClassSuggestion();
+}
+
+/** Close the suggestion bar and the manual prompt. */
+export function dismissClassSuggestion(): void {
+  store.ai.classSuggestion = null;
+  store.ai.classPrompt = null;
+}
+
 export function clearAiChat(): void {
   aiSeq++;
   aiResultSeq++;
@@ -825,6 +912,12 @@ export function clearAiChat(): void {
 /** Drop the transcript, reset the context and re-read status (data-dir switch / vault). */
 export function resetAi(): void {
   clearAiChat();
+  // A suggestion points at a note in the old root (or one that is now locked),
+  // so it must not survive a reset either.
+  classSeq++;
+  store.ai.classSuggestion = null;
+  store.ai.classPrompt = null;
+  store.ai.classBusy = false;
   // The frozen context may point at notes in the old root (or at notes that
   // are now locked), so it must not survive a reset either.
   store.ai.context = { kind: "none", relPath: null, searchPaths: [] };
@@ -935,7 +1028,9 @@ export async function encryptNoteRecord(relPath: string): Promise<boolean> {
 export async function decryptNoteRecord(relPath: string): Promise<boolean> {
   store.error = null;
   try {
-    await replaceRecord(await ipc.decryptNote(relPath));
+    const record = await ipc.decryptNote(relPath);
+    await replaceRecord(record);
+    triggerSemanticUpdate(record);
     return true;
   } catch (error) {
     store.error = describeError(error);

@@ -70,6 +70,16 @@ pub struct TodosReply {
     pub raw: String,
 }
 
+/// 捕获判断回复：解析失败时 `kind: None`，仍返回原始文本。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassifyReply {
+    pub kind: Option<String>,
+    pub excerpt: bool,
+    pub reason: String,
+    pub raw: String,
+}
+
 /// Settings 界面看到的语义索引状态。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -467,6 +477,21 @@ fn require_enabled(ai: &AiSettings) -> Result<(), String> {
     }
 }
 
+/// 便签外发前的统一检查：锁定的加密便签、未允许发送的加密便签与空正文都
+/// 拒绝。捕获判断与后续命令共用这一道闸。
+pub fn note_send_gate(record: &NoteRecord, allow_encrypted: bool) -> Result<(), String> {
+    if record.locked {
+        return Err("保险箱已锁定，无法使用该便签".into());
+    }
+    if record.encrypted && !allow_encrypted {
+        return Err("该便签已加密；如需发送，请在设置中允许 AI 处理加密便签".into());
+    }
+    if record.body.trim().is_empty() {
+        return Err("便签内容为空".into());
+    }
+    Ok(())
+}
+
 /// 调用聊天接口，`api_key` 为空（如 Ollama）时不带鉴权头。
 async fn send_chat(
     role: &AiRoleConfig,
@@ -600,6 +625,52 @@ pub async fn ai_extract_todos(
     Ok(TodosReply {
         todos,
         raw: reply.content,
+    })
+}
+
+/// 判断一条便签应当建议哪些标记（密钥 / 摘录）。只读取服务端加载的正文，
+/// 不接受前端直传文本；锁定与未允许的加密便签由 [`note_send_gate`] 拦截，
+/// 不会发出任何请求。解析失败不算错误：返回 `kind: None` 与原始文本。
+#[tauri::command]
+pub async fn ai_classify(
+    state: State<'_, AppState>,
+    rel_path: String,
+) -> Result<ClassifyReply, String> {
+    // 同步块内取齐配置/密钥/正文并释放锁，之后才 await。
+    let (cfg, key, messages) = {
+        let ai = current_settings(&state);
+        require_enabled(&ai)?;
+        let cfg = ai
+            .role(AiRoleKind::Fast)
+            .ok_or_else(|| MODEL_HINT.to_string())?;
+        let key = resolve_role_key(&state, &ai, AiRoleKind::Fast)?;
+        let record = {
+            let core = state.core.lock().unwrap();
+            core.get(&rel_path).map_err(|err| err.to_string())?
+        };
+        note_send_gate(&record, ai.allow_encrypted)?;
+        let messages = prompt::classify_messages(
+            record.note.source_title.as_deref(),
+            record.note.source_url.as_deref(),
+            &record.body,
+        );
+        (cfg, key, messages)
+    };
+
+    let reply = send_chat(&cfg, &key, &messages, 0.1, 200).await?;
+    Ok(match prompt::parse_classify(&reply.content) {
+        Some(result) => ClassifyReply {
+            kind: Some(result.kind),
+            excerpt: result.excerpt,
+            reason: result.reason,
+            raw: reply.content,
+        },
+        None => ClassifyReply {
+            kind: None,
+            excerpt: false,
+            reason: String::new(),
+            raw: reply.content,
+        },
     })
 }
 
@@ -905,5 +976,22 @@ mod tests {
         );
         assert_eq!(parse_role(None), Ok("chat".to_string()));
         assert!(parse_role(Some("image".to_string())).is_err());
+    }
+
+    #[test]
+    fn note_send_gate_rejects_locked_and_disallowed_encrypted_notes() {
+        let rec = |locked: bool, encrypted: bool, body: &str| NoteRecord {
+            rel_path: "notes/x.md".into(),
+            note: crate::note::Note::default(),
+            body: body.into(),
+            category: "note".into(),
+            encrypted,
+            locked,
+        };
+        assert!(note_send_gate(&rec(true, true, ""), true).is_err());
+        assert!(note_send_gate(&rec(false, true, "secret"), false).is_err());
+        assert!(note_send_gate(&rec(false, true, "secret"), true).is_ok());
+        assert!(note_send_gate(&rec(false, false, "  "), false).is_err());
+        assert!(note_send_gate(&rec(false, false, "plain"), false).is_ok());
     }
 }

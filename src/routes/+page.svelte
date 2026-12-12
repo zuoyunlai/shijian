@@ -12,6 +12,7 @@
   import SettingsView from "$lib/components/SettingsView.svelte";
   import UnlockDialog from "$lib/components/UnlockDialog.svelte";
   import {
+    classifyCapture,
     collapsePanel,
     createNote,
     editingNote,
@@ -64,7 +65,9 @@
     await expandPanel();
     try {
       const text = await readText();
-      if (text && text.trim()) await createNote(text);
+      if (!text || !text.trim()) return;
+      const record = await createNote(text);
+      if (record) void classifyCapture(record.relPath);
     } catch (error) {
       store.error = error instanceof Error ? error.message : String(error);
     }
