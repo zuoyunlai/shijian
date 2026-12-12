@@ -221,7 +221,6 @@ pub async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
     // 同步块内复制全部所需数据并释放锁，之后才 await。
     let (ai, key) = {
         let ai = current_settings(&state);
-        require_enabled(&ai)?;
         let key = resolve_key(&state, &ai)?;
         (ai, key)
     };
