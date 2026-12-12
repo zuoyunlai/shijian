@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { defaultDataDir, pickDirectory, scanDataDir } from "$lib/ipc";
   import type { ScanResult } from "$lib/ipc";
-  import { switchDataDir } from "$lib/stores.svelte";
+  import { switchDataDir, store } from "$lib/stores.svelte";
   import { t } from "$lib/i18n.svelte";
 
   /** `文档/StickyNotes`, resolved by the backend; `null` when unavailable. */
@@ -13,6 +13,15 @@
   let scanning = $state(false);
   let finishing = $state(false);
   let hint = $state<string | null>(null);
+  /** Asking whether to carry over notes captured before a folder was chosen. */
+  let askMigrate = $state(false);
+
+  /**
+   * Notes already in the list. Before a data directory is chosen the app reads
+   * the default root, so a note captured with the global hotkey lands there and
+   * is already loaded — it is simply invisible behind this wizard.
+   */
+  const pendingNotes = $derived(store.notes.length);
 
   onMount(() => {
     void loadDefault();
@@ -61,19 +70,46 @@
     if (chosenPath) await scanPath(chosenPath);
   }
 
+  /** Whether `path` is the default root notes were captured into pre-onboarding. */
+  function isDefaultDir(path: string): boolean {
+    if (!defaultPath) return false;
+    const normalize = (value: string) =>
+      value.replace(/[\\/]+/g, "/").replace(/\/+$/, "").toLowerCase();
+    return normalize(path) === normalize(defaultPath);
+  }
+
   async function finish(): Promise<void> {
     if (!chosenPath || finishing || scanning) return;
+    // Notes captured before the folder was chosen live in the default root.
+    // Picking a different folder with "use" would leave them behind, so ask
+    // instead of silently abandoning them.
+    if (pendingNotes > 0 && !isDefaultDir(chosenPath)) {
+      askMigrate = true;
+      return;
+    }
+    await applyFinish("use");
+  }
+
+  async function applyFinish(mode: "use" | "migrate"): Promise<void> {
+    if (!chosenPath || finishing) return;
     finishing = true;
-    // A successful switch updates `settings.dataDir`, which makes the app show
-    // the normal note view in place of this wizard.
-    await switchDataDir(chosenPath, "use");
-    finishing = false;
+    hint = null;
+    try {
+      // A successful switch updates `settings.dataDir`, which makes the app
+      // show the normal note view in place of this wizard.
+      const result = await switchDataDir(chosenPath, mode);
+      if (!result) hint = store.error ?? t("onboarding.settingUp");
+    } finally {
+      finishing = false;
+      askMigrate = false;
+    }
   }
 
   function reselect(): void {
     chosenPath = null;
     scan = null;
     hint = null;
+    askMigrate = false;
   }
 </script>
 
@@ -106,6 +142,9 @@
           </button>
         {/if}
       </div>
+      {#if pendingNotes > 0}
+        <p class="notice">{t("onboarding.pendingNotes", pendingNotes)}</p>
+      {/if}
       {#if hint}<p class="hint error">{hint}</p>{/if}
     </section>
   {:else}
@@ -137,24 +176,51 @@
 
       {#if hint}<p class="hint error">{hint}</p>{/if}
 
-      <div class="actions">
-        <button
-          type="button"
-          class="primary"
-          onclick={() => void finish()}
-          disabled={scanning || finishing}
-        >
-          {finishing ? t("onboarding.settingUp") : t("onboarding.done")}
-        </button>
-        <button
-          type="button"
-          class="ghost"
-          onclick={reselect}
-          disabled={finishing}
-        >
-          {t("onboarding.reselect")}
-        </button>
-      </div>
+      {#if askMigrate}
+        <div class="migrate-ask">
+          <p class="notice">{t("onboarding.migrateAsk", pendingNotes)}</p>
+          <div class="row">
+            <button
+              type="button"
+              class="primary"
+              onclick={() => void applyFinish("migrate")}
+              disabled={finishing}
+            >
+              {finishing ? t("onboarding.settingUp") : t("onboarding.migrateBring")}
+            </button>
+            <button
+              type="button"
+              class="secondary"
+              onclick={() => void applyFinish("use")}
+              disabled={finishing}
+            >
+              {t("onboarding.migrateLeave")}
+            </button>
+          </div>
+          <p class="hint">
+            {t("onboarding.migrateLeaveHint", defaultPath ?? "")}
+          </p>
+        </div>
+      {:else}
+        <div class="actions">
+          <button
+            type="button"
+            class="primary"
+            onclick={() => void finish()}
+            disabled={scanning || finishing}
+          >
+            {finishing ? t("onboarding.settingUp") : t("onboarding.done")}
+          </button>
+          <button
+            type="button"
+            class="ghost"
+            onclick={reselect}
+            disabled={finishing}
+          >
+            {t("onboarding.reselect")}
+          </button>
+        </div>
+      {/if}
     </section>
   {/if}
 </div>
@@ -247,6 +313,26 @@
 
   .hint.error {
     color: var(--destructive);
+  }
+
+  /* Something the user should know but does not have to act on right now. */
+  .notice {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--accent);
+    color: var(--accent-foreground);
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  .migrate-ask {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--primary);
+    border-radius: 10px;
   }
 
   .row {
