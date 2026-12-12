@@ -584,6 +584,9 @@
       <option value={id}>{providerLabel(id)}</option>
     {/each}
   </select>
+  {#if provider === "deepseek"}
+    <span class="hint">{t("aiSettings.providerNoEmbedding")}</span>
+  {/if}
 
   <label class="label" for="ai-base-url">{t("aiSettings.baseUrl")}</label>
   <input
@@ -623,23 +626,6 @@
     }}
   />
 
-  <label class="toggle" class:disabled={!vaultConfigured}>
-    <input
-      type="checkbox"
-      checked={remember}
-      disabled={!vaultConfigured}
-      onchange={(event) => {
-        rememberTouched = true;
-        remember = event.currentTarget.checked;
-      }}
-    />
-    <span>{t("aiSettings.remember")}</span>
-  </label>
-  <span class="hint">{t("aiSettings.rememberHint")}</span>
-  {#if !vaultConfigured}
-    <span class="hint warn">{t("aiSettings.vaultRequired")}</span>
-  {/if}
-
   <div class="row">
     <button
       type="button"
@@ -650,14 +636,6 @@
     >
       {t("aiSettings.saveKey")}
     </button>
-    <button
-      type="button"
-      class="secondary"
-      disabled={keyState === "none"}
-      onclick={() => void clearKey()}
-    >
-      {t("aiSettings.clearKey")}
-    </button>
   </div>
   {#if keyMessage}
     <span class="hint success">{keyMessage}</span>
@@ -666,37 +644,66 @@
     <span class="hint error">{keyError}</span>
   {/if}
 
-  <div class="row">
-    <button
-      type="button"
-      class="secondary"
-      disabled={testing}
-      onclick={() => void testConnection()}
-    >
-      {testing ? t("aiSettings.testing") : t("aiSettings.test")}
-    </button>
-  </div>
-  {#if testReply !== null}
-    <span class="hint success">{t("aiSettings.testOk")}</span>
-    {#if testReply}
-      <span class="hint reply">{testReply}</span>
+  <details class="advanced">
+    <summary>{t("aiSettings.advanced")}</summary>
+
+    <label class="toggle" class:disabled={!vaultConfigured}>
+      <input
+        type="checkbox"
+        checked={remember}
+        disabled={!vaultConfigured}
+        onchange={(event) => {
+          rememberTouched = true;
+          remember = event.currentTarget.checked;
+        }}
+      />
+      <span>{t("aiSettings.remember")}</span>
+    </label>
+    <span class="hint">{t("aiSettings.rememberHint")}</span>
+    {#if !vaultConfigured}
+      <span class="hint warn">{t("aiSettings.vaultRequired")}</span>
     {/if}
-  {/if}
-  {#if testError}
-    <span class="hint error">{testError}</span>
-  {/if}
 
-  <label class="toggle">
-    <input
-      type="checkbox"
-      checked={allowEncrypted}
-      onchange={(event) => toggleAllowEncrypted(event.currentTarget.checked)}
-    />
-    <span>{t("aiSettings.allowEncrypted")}</span>
-  </label>
-  <span class="hint">{t("aiSettings.allowEncryptedHint")}</span>
+    <div class="row">
+      <button
+        type="button"
+        class="secondary"
+        disabled={keyState === "none"}
+        onclick={() => void clearKey()}
+      >
+        {t("aiSettings.clearKey")}
+      </button>
+      <button
+        type="button"
+        class="secondary"
+        disabled={testing}
+        onclick={() => void testConnection()}
+      >
+        {testing ? t("aiSettings.testing") : t("aiSettings.test")}
+      </button>
+    </div>
+    {#if testReply !== null}
+      <span class="hint success">{t("aiSettings.testOk")}</span>
+      {#if testReply}
+        <span class="hint reply">{testReply}</span>
+      {/if}
+    {/if}
+    {#if testError}
+      <span class="hint error">{testError}</span>
+    {/if}
 
-  <span class="hint privacy">{t("aiSettings.privacy")}</span>
+    <label class="toggle">
+      <input
+        type="checkbox"
+        checked={allowEncrypted}
+        onchange={(event) => toggleAllowEncrypted(event.currentTarget.checked)}
+      />
+      <span>{t("aiSettings.allowEncrypted")}</span>
+    </label>
+    <span class="hint">{t("aiSettings.allowEncryptedHint")}</span>
+
+    <span class="hint privacy">{t("aiSettings.privacy")}</span>
+  </details>
 </section>
 
 {#snippet roleSection(
@@ -814,9 +821,12 @@
   {/if}
 {/snippet}
 
-<section class="field">
-  {@render roleSection(
-    "embedding",
+<details class="advanced">
+  <summary>{t("aiSettings.advancedSemantic")}</summary>
+
+  <section class="field">
+    {@render roleSection(
+      "embedding",
     embedding,
     t("aiSettings.embeddingTitle"),
     t("aiSettings.embeddingUseChat"),
@@ -904,19 +914,20 @@
     <span>{t("aiSettings.autoUpdate")}</span>
   </label>
   <span class="hint">{t("aiSettings.autoUpdateHint")}</span>
-</section>
+  </section>
 
-<section class="field">
-  {@render roleSection(
-    "fast",
-    fast,
-    t("aiSettings.fastTitle"),
-    t("aiSettings.fastUseChat"),
-    t("aiSettings.fastModel"),
-    t("aiSettings.fastModelHint"),
-    null,
-  )}
-</section>
+  <section class="field">
+    {@render roleSection(
+      "fast",
+      fast,
+      t("aiSettings.fastTitle"),
+      t("aiSettings.fastUseChat"),
+      t("aiSettings.fastModel"),
+      t("aiSettings.fastModelHint"),
+      null,
+    )}
+  </section>
+</details>
 
 <style>
   .field {
@@ -936,6 +947,26 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+  }
+
+  /* Collapsed groups: the default path is "pick a provider, paste a key" and
+     nothing else. Semantic search and the fast role stay one click away. */
+  .advanced {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .advanced > summary {
+    padding: 2px 0;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .advanced > summary:hover {
+    color: var(--foreground);
   }
 
   .label {

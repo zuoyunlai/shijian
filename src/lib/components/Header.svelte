@@ -10,6 +10,21 @@
   } from "$lib/stores.svelte";
   import SearchBar from "./SearchBar.svelte";
   import { t } from "$lib/i18n.svelte";
+
+  /**
+   * Whether the assistant is switched on at all. When it is not, the entry is
+   * shown as dormant and leads to Settings instead of opening an empty panel
+   * that only says "configure me first".
+   */
+  const aiEnabled = $derived(store.ai.status?.enabled === true);
+
+  function openAiEntry(): void {
+    if (!aiEnabled) {
+      void openSettings();
+      return;
+    }
+    void openAi();
+  }
 </script>
 
 <header class="header">
@@ -26,9 +41,10 @@
     <button
       type="button"
       class="ai"
-      title={t("ai.open")}
-      aria-label={t("ai.open")}
-      onclick={() => void openAi()}
+      class:off={!aiEnabled}
+      title={aiEnabled ? t("ai.open") : t("ai.dormant")}
+      aria-label={aiEnabled ? t("ai.open") : t("ai.dormant")}
+      onclick={openAiEntry}
     >
       <svg
         viewBox="0 0 24 24"
@@ -202,5 +218,15 @@
 
   .lock.open {
     color: var(--primary);
+  }
+
+  /* Dormant assistant: visibly not part of the default path, still reachable
+     (it opens Settings so the user can turn it on). */
+  .ai.off {
+    opacity: 0.4;
+  }
+
+  .ai.off:hover {
+    opacity: 0.7;
   }
 </style>

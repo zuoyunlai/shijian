@@ -297,6 +297,7 @@ const dict = {
   },
   ai: {
     open: { zh: "AI 助手", en: "AI assistant" },
+    dormant: { zh: "AI 未启用（点击去设置）", en: "AI is off (click to set up)" },
     title: { zh: "AI 助手", en: "AI Assistant" },
     back: { zh: "返回", en: "Back" },
     clear: { zh: "清空对话", en: "Clear chat" },
@@ -343,6 +344,9 @@ const dict = {
     title: { zh: "AI 助手", en: "AI assistant" },
     enabled: { zh: "启用 AI 助手", en: "Enable AI assistant" },
     enabledHint: { zh: "启用后在侧板中显示 AI 助手入口", en: "Shows the AI assistant entry in the panel" },
+    advanced: { zh: "高级选项（记住密钥、测试、隐私）", en: "Advanced (remember key, test, privacy)" },
+    advancedSemantic: { zh: "高级：语义检索与快速判断", en: "Advanced: semantic search and fast role" },
+    providerNoEmbedding: { zh: "DeepSeek 不提供 embedding。想用语义检索，请在上面换一个服务商。", en: "DeepSeek does not offer embeddings. Pick another provider above to use semantic search." },
     provider: { zh: "服务商", en: "Provider" },
     providerCustom: { zh: "自定义", en: "Custom" },
     baseUrl: { zh: "接口地址", en: "Base URL" },
