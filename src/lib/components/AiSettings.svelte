@@ -61,29 +61,44 @@
   let testReply = $state<string | null>(null);
   let testError = $state<string | null>(null);
 
-  // Embedding role. `provider`/`baseUrl` stay as persisted; when `useChat` is
-  // on, the effective values come from the chat connection.
-  let embeddingUseChat = $state(true);
-  let embeddingProvider = $state<AiProvider | "">("");
-  let embeddingBaseUrl = $state("");
-  let embeddingModel = $state("");
-  let embeddingKey = $state("");
-  let embeddingKeyBusy = $state(false);
-  let embeddingKeyMessage = $state<string | null>(null);
-  let embeddingKeyError = $state<string | null>(null);
+  /** One role's connection fields plus its write-only key draft state. */
+  interface RoleUi {
+    useChat: boolean;
+    provider: AiProvider | "";
+    baseUrl: string;
+    model: string;
+    key: string;
+    keyBusy: boolean;
+    keyMessage: string | null;
+    keyError: string | null;
+  }
 
-  // Fast role; a blank model means "use the chat model".
-  let fastUseChat = $state(true);
-  let fastProvider = $state<AiProvider | "">("");
-  let fastBaseUrl = $state("");
-  let fastModel = $state("");
-  let fastKey = $state("");
-  let fastKeyBusy = $state(false);
-  let fastKeyMessage = $state<string | null>(null);
-  let fastKeyError = $state<string | null>(null);
+  function roleUi(initial: AiRoleSettings): RoleUi {
+    return {
+      useChat: initial.useChat,
+      provider: initial.provider,
+      baseUrl: initial.baseUrl,
+      model: initial.model,
+      key: "",
+      keyBusy: false,
+      keyMessage: null,
+      keyError: null,
+    };
+  }
+
+  const EMPTY_ROLE: AiRoleSettings = {
+    useChat: true,
+    provider: "",
+    baseUrl: "",
+    model: "",
+  };
+
+  let embedding = $state<RoleUi>(roleUi(EMPTY_ROLE));
+  let fast = $state<RoleUi>(roleUi(EMPTY_ROLE));
 
   let autoUpdate = $state(false);
   let semantic = $state<SemanticStatus | null>(null);
+  let semanticLoaded = $state(false);
   let semanticError = $state<string | null>(null);
   let reindexBusy = $state(false);
   let reindexError = $state<string | null>(null);
@@ -93,12 +108,15 @@
 
   type PendingConfirm = "reindex" | "autoUpdate" | null;
   let pendingConfirm = $state<PendingConfirm>(null);
+  let confirming = $state(false);
+  /** Last effective embedding fingerprint, for invalidating a consent. */
+  let lastEmbeddingFingerprint = "";
 
   const effectiveEmbeddingProvider = $derived(
-    embeddingUseChat ? provider : embeddingProvider || provider,
+    embedding.useChat ? provider : embedding.provider || provider,
   );
   const effectiveEmbeddingBaseUrl = $derived(
-    embeddingUseChat ? baseUrl : embeddingBaseUrl,
+    embedding.useChat ? baseUrl : embedding.baseUrl,
   );
   const embeddingFingerprint = $derived(
     noticeFingerprint(effectiveEmbeddingProvider, effectiveEmbeddingBaseUrl),
@@ -109,18 +127,15 @@
   const embeddingNoDeepseek = $derived(
     effectiveEmbeddingProvider === "deepseek",
   );
-  const embeddingNeedsKey = $derived(
-    !embeddingUseChat &&
-      embeddingProvider !== "" &&
-      embeddingProvider !== "ollama" &&
-      embeddingProvider !== "custom",
-  );
-  const fastNeedsKey = $derived(
-    !fastUseChat &&
-      fastProvider !== "" &&
-      fastProvider !== "ollama" &&
-      fastProvider !== "custom",
-  );
+
+  function needsRoleKey(ui: RoleUi): boolean {
+    return (
+      !ui.useChat &&
+      ui.provider !== "" &&
+      ui.provider !== "ollama" &&
+      ui.provider !== "custom"
+    );
+  }
 
   const keyState = $derived(store.ai.status?.keyState ?? "none");
   const keyStateText = $derived(
@@ -147,16 +162,32 @@
       baseUrl = settings.ai.baseUrl;
       model = settings.ai.model;
       allowEncrypted = settings.ai.allowEncrypted;
-      embeddingUseChat = settings.ai.embedding.useChat;
-      embeddingProvider = settings.ai.embedding.provider;
-      embeddingBaseUrl = settings.ai.embedding.baseUrl;
-      embeddingModel = settings.ai.embedding.model;
-      fastUseChat = settings.ai.fast.useChat;
-      fastProvider = settings.ai.fast.provider;
-      fastBaseUrl = settings.ai.fast.baseUrl;
-      fastModel = settings.ai.fast.model;
+      embedding = roleUi(settings.ai.embedding);
+      fast = roleUi(settings.ai.fast);
       autoUpdate = settings.ai.semanticAutoUpdate;
+      lastEmbeddingFingerprint = noticeFingerprint(
+        settings.ai.embedding.useChat
+          ? settings.ai.provider
+          : settings.ai.embedding.provider || settings.ai.provider,
+        settings.ai.embedding.useChat
+          ? settings.ai.baseUrl
+          : settings.ai.embedding.baseUrl,
+      );
       initialized = true;
+    }
+  });
+
+  // A consent belongs to one provider; drop auto-update when the effective
+  // embedding endpoint changes. Initialization seeds the starting fingerprint,
+  // so loading settings never counts as a change.
+  $effect(() => {
+    const fingerprint = embeddingFingerprint;
+    if (!initialized) return;
+    if (fingerprint === lastEmbeddingFingerprint) return;
+    lastEmbeddingFingerprint = fingerprint;
+    if (autoUpdate) {
+      autoUpdate = false;
+      void persist({ semanticAutoUpdate: false });
     }
   });
 
@@ -176,8 +207,10 @@
     try {
       semantic = await semanticStatus();
       semanticError = null;
+      semanticLoaded = true;
     } catch (error) {
       semanticError = error instanceof Error ? error.message : String(error);
+      semanticLoaded = false;
     }
   }
 
@@ -229,6 +262,7 @@
   }
 
   function changeProvider(next: AiProvider): void {
+    const previous = provider;
     const preset = defaultAiSettingsFor(next);
     provider = next;
     baseUrl = preset.baseUrl;
@@ -236,91 +270,88 @@
     key = "";
     keyMessage = null;
     keyError = null;
-    void persist({
+    // Keep an inherited embedding model in step with the chat provider unless
+    // the user picked a model for another provider.
+    let embeddingModelChange: string | null = null;
+    if (embedding.useChat) {
+      const previousPreset = defaultEmbeddingModelFor(previous);
+      if (embedding.model.trim() === "" || embedding.model === previousPreset) {
+        embeddingModelChange = defaultEmbeddingModelFor(next);
+        embedding.model = embeddingModelChange;
+      }
+    }
+    void persistAi((ai) => ({
+      ...ai,
       provider: next,
       baseUrl: preset.baseUrl,
       model: preset.model,
-    });
+      ...(embeddingModelChange !== null
+        ? { embedding: { ...ai.embedding, model: embeddingModelChange } }
+        : {}),
+    }));
   }
 
   function commitEndpoint(): void {
     void persist({ baseUrl: baseUrl.trim(), model: model.trim() });
   }
 
-  function toggleEmbeddingUseChat(checked: boolean): void {
-    embeddingUseChat = checked;
-    embeddingKey = "";
-    embeddingKeyMessage = null;
-    embeddingKeyError = null;
+  function toggleRoleUseChat(
+    role: "embedding" | "fast",
+    ui: RoleUi,
+    checked: boolean,
+  ): void {
+    ui.useChat = checked;
+    ui.key = "";
+    ui.keyMessage = null;
+    ui.keyError = null;
     const patch: Partial<AiRoleSettings> = { useChat: checked };
     if (!checked) {
       // The first opt-out starts from the chat connection, then the user edits.
-      if (!embeddingProvider) {
-        embeddingProvider = provider;
+      if (!ui.provider) {
+        ui.provider = provider;
         patch.provider = provider;
       }
-      if (!embeddingBaseUrl) {
-        embeddingBaseUrl = baseUrl;
+      if (!ui.baseUrl) {
+        ui.baseUrl = baseUrl;
         patch.baseUrl = baseUrl;
       }
-      if (!embeddingModel) {
-        embeddingModel = defaultEmbeddingModelFor(embeddingProvider || provider);
-        patch.model = embeddingModel;
+      if (role === "embedding" && !ui.model) {
+        ui.model = defaultEmbeddingModelFor(ui.provider || provider);
+        patch.model = ui.model;
       }
     }
-    void persistRole("embedding", patch);
+    void persistRole(role, patch);
   }
 
-  function changeEmbeddingProvider(next: AiProvider): void {
-    const preset = defaultEmbeddingModelFor(next);
-    embeddingProvider = next;
-    embeddingModel = preset;
-    embeddingKey = "";
-    embeddingKeyMessage = null;
-    embeddingKeyError = null;
-    void persistRole("embedding", { provider: next, model: preset });
-  }
-
-  function commitEmbeddingEndpoint(): void {
-    void persistRole("embedding", {
-      baseUrl: embeddingBaseUrl.trim(),
-      model: embeddingModel.trim(),
+  function changeRoleProvider(
+    role: "embedding" | "fast",
+    ui: RoleUi,
+    next: AiProvider,
+  ): void {
+    const preset =
+      role === "embedding"
+        ? defaultEmbeddingModelFor(next)
+        : defaultAiSettingsFor(next).model;
+    ui.provider = next;
+    ui.baseUrl = defaultAiSettingsFor(next).baseUrl;
+    ui.model = preset;
+    ui.key = "";
+    ui.keyMessage = null;
+    ui.keyError = null;
+    void persistRole(role, {
+      provider: next,
+      baseUrl: ui.baseUrl,
+      model: preset,
     });
   }
 
-  function toggleFastUseChat(checked: boolean): void {
-    fastUseChat = checked;
-    fastKey = "";
-    fastKeyMessage = null;
-    fastKeyError = null;
-    const patch: Partial<AiRoleSettings> = { useChat: checked };
-    if (!checked) {
-      if (!fastProvider) {
-        fastProvider = provider;
-        patch.provider = provider;
-      }
-      if (!fastBaseUrl) {
-        fastBaseUrl = baseUrl;
-        patch.baseUrl = baseUrl;
-      }
-    }
-    void persistRole("fast", patch);
-  }
-
-  function changeFastProvider(next: AiProvider): void {
-    const preset = defaultAiSettingsFor(next).model;
-    fastProvider = next;
-    fastModel = preset;
-    fastKey = "";
-    fastKeyMessage = null;
-    fastKeyError = null;
-    void persistRole("fast", { provider: next, model: preset });
-  }
-
-  function commitFastEndpoint(): void {
-    void persistRole("fast", {
-      baseUrl: fastBaseUrl.trim(),
-      model: fastModel.trim(),
+  function commitRoleEndpoint(
+    role: "embedding" | "fast",
+    ui: RoleUi,
+  ): void {
+    void persistRole(role, {
+      baseUrl: ui.baseUrl.trim(),
+      model: ui.model.trim(),
     });
   }
 
@@ -365,67 +396,45 @@
   }
 
   async function saveRoleKey(role: "embedding" | "fast"): Promise<void> {
-    const isEmbedding = role === "embedding";
-    const input = isEmbedding ? embeddingKey : fastKey;
-    if (isEmbedding) {
-      embeddingKeyBusy = true;
-      embeddingKeyMessage = null;
-      embeddingKeyError = null;
-    } else {
-      fastKeyBusy = true;
-      fastKeyMessage = null;
-      fastKeyError = null;
-    }
+    const ui = role === "embedding" ? embedding : fast;
+    const draft = ui.key;
+    ui.keyBusy = true;
+    ui.keyMessage = null;
+    ui.keyError = null;
     try {
       // The backend binds a role key to the role's current provider/base URL.
       await persistChain;
       const status = await aiSetKey(
         role,
-        input.trim(),
+        draft.trim(),
         remember && vaultConfigured,
       );
       store.ai.status = status;
-      if (isEmbedding) {
-        embeddingKey = "";
-        embeddingKeyMessage = t("aiSettings.saved");
-      } else {
-        fastKey = "";
-        fastKeyMessage = t("aiSettings.saved");
-      }
+      ui.key = "";
+      ui.keyMessage = t("aiSettings.saved");
     } catch (error) {
-      const message = t(
+      ui.keyError = t(
         "aiSettings.keySaveFailed",
         error instanceof Error ? error.message : String(error),
       );
-      if (isEmbedding) embeddingKeyError = message;
-      else fastKeyError = message;
     } finally {
-      if (isEmbedding) embeddingKeyBusy = false;
-      else fastKeyBusy = false;
+      ui.keyBusy = false;
     }
   }
 
   async function clearRoleKey(role: "embedding" | "fast"): Promise<void> {
-    const isEmbedding = role === "embedding";
-    if (isEmbedding) {
-      embeddingKeyMessage = null;
-      embeddingKeyError = null;
-    } else {
-      fastKeyMessage = null;
-      fastKeyError = null;
-    }
+    const ui = role === "embedding" ? embedding : fast;
+    ui.keyMessage = null;
+    ui.keyError = null;
     try {
       await aiClearKey(role);
-      if (isEmbedding) embeddingKey = "";
-      else fastKey = "";
+      ui.key = "";
       await refreshAiStatus();
     } catch (error) {
-      const message = t(
+      ui.keyError = t(
         "aiSettings.keySaveFailed",
         error instanceof Error ? error.message : String(error),
       );
-      if (isEmbedding) embeddingKeyError = message;
-      else fastKeyError = message;
     }
   }
 
@@ -447,8 +456,10 @@
   }
 
   async function startReindex(): Promise<void> {
+    if (reindexBusy) return;
     reindexError = null;
-    if (!semantic) await refreshSemantic();
+    if (!semanticLoaded) await refreshSemantic();
+    if (!semanticLoaded) return;
     pendingConfirm = "reindex";
   }
 
@@ -461,25 +472,34 @@
    * one confirmation bar. Confirming records the provider ack first.
    */
   async function confirmPending(): Promise<void> {
+    if (confirming) return;
     const action = pendingConfirm;
     if (!action || !store.settings) return;
     pendingConfirm = null;
-    const fingerprint = embeddingFingerprint;
-    const acknowledged = await persistAi((ai) =>
-      ai.noticeAcks.includes(fingerprint)
-        ? ai
-        : { ...ai, noticeAcks: [...ai.noticeAcks, fingerprint] },
-    );
-    if (!acknowledged) return;
-    if (action === "autoUpdate") {
-      autoUpdate = true;
-      if (!(await persist({ semanticAutoUpdate: true }))) autoUpdate = false;
-      return;
+    // Without a fresh status the consent text cannot state the note count.
+    if (!semanticLoaded) return;
+    confirming = true;
+    try {
+      const fingerprint = embeddingFingerprint;
+      const acknowledged = await persistAi((ai) =>
+        ai.noticeAcks.includes(fingerprint)
+          ? ai
+          : { ...ai, noticeAcks: [...ai.noticeAcks, fingerprint] },
+      );
+      if (!acknowledged) return;
+      if (action === "autoUpdate") {
+        autoUpdate = true;
+        if (!(await persist({ semanticAutoUpdate: true }))) autoUpdate = false;
+        return;
+      }
+      await runReindex();
+    } finally {
+      confirming = false;
     }
-    await runReindex();
   }
 
   async function runReindex(): Promise<void> {
+    if (reindexBusy) return;
     reindexBusy = true;
     reindexError = null;
     try {
@@ -495,7 +515,7 @@
     }
   }
 
-  function toggleAutoUpdate(checked: boolean): void {
+  async function toggleAutoUpdate(checked: boolean): Promise<void> {
     if (!checked) {
       autoUpdate = false;
       void persist({ semanticAutoUpdate: false });
@@ -507,9 +527,12 @@
       void persist({ semanticAutoUpdate: true }).then((ok) => {
         if (!ok) autoUpdate = false;
       });
-    } else {
-      pendingConfirm = "autoUpdate";
+      return;
     }
+    // The confirmation shows the outbound note count, so it needs a status read.
+    if (!semanticLoaded) await refreshSemantic();
+    if (!semanticLoaded) return;
+    pendingConfirm = "autoUpdate";
   }
 
   async function testEmbedding(): Promise<void> {
@@ -676,84 +699,91 @@
   <span class="hint privacy">{t("aiSettings.privacy")}</span>
 </section>
 
-<section class="field">
-  <span class="label">{t("aiSettings.embeddingTitle")}</span>
+{#snippet roleSection(
+  role: "embedding" | "fast",
+  ui: RoleUi,
+  title: string,
+  useChatLabel: string,
+  modelLabel: string,
+  modelHint: string,
+  warning: string | null,
+)}
+  <span class="label">{title}</span>
 
   <label class="toggle">
     <input
       type="checkbox"
-      checked={embeddingUseChat}
-      onchange={(event) => toggleEmbeddingUseChat(event.currentTarget.checked)}
+      checked={ui.useChat}
+      onchange={(event) =>
+        toggleRoleUseChat(role, ui, event.currentTarget.checked)}
     />
-    <span>{t("aiSettings.embeddingUseChat")}</span>
+    <span>{useChatLabel}</span>
   </label>
 
-  {#if embeddingUseChat}
+  {#if ui.useChat}
     <span class="hint">
       {t("aiSettings.providerSource", providerLabel(provider), baseUrl || "—")}
     </span>
   {:else}
-    <label class="label" for="ai-embedding-provider">
+    <label class="label" for={`ai-${role}-provider`}>
       {t("aiSettings.provider")}
     </label>
     <select
-      id="ai-embedding-provider"
+      id={`ai-${role}-provider`}
       class="input"
-      value={embeddingProvider || provider}
+      value={ui.provider || provider}
       onchange={(event) =>
-        changeEmbeddingProvider(event.currentTarget.value as AiProvider)}
+        changeRoleProvider(role, ui, event.currentTarget.value as AiProvider)}
     >
       {#each PROVIDERS as id (id)}
         <option value={id}>{providerLabel(id)}</option>
       {/each}
     </select>
 
-    <label class="label" for="ai-embedding-base-url">
+    <label class="label" for={`ai-${role}-base-url`}>
       {t("aiSettings.baseUrl")}
     </label>
     <input
-      id="ai-embedding-base-url"
+      id={`ai-${role}-base-url`}
       class="input"
       type="text"
-      bind:value={embeddingBaseUrl}
+      bind:value={ui.baseUrl}
       spellcheck="false"
       autocomplete="off"
-      onchange={commitEmbeddingEndpoint}
+      onchange={() => commitRoleEndpoint(role, ui)}
     />
   {/if}
 
-  <label class="label" for="ai-embedding-model">
-    {t("aiSettings.embeddingModel")}
-  </label>
+  <label class="label" for={`ai-${role}-model`}>{modelLabel}</label>
   <input
-    id="ai-embedding-model"
+    id={`ai-${role}-model`}
     class="input"
     type="text"
-    bind:value={embeddingModel}
+    bind:value={ui.model}
     spellcheck="false"
     autocomplete="off"
-    onchange={commitEmbeddingEndpoint}
+    onchange={() => commitRoleEndpoint(role, ui)}
   />
-  {#if embeddingNoDeepseek}
-    <span class="hint warn">{t("aiSettings.embeddingNoDeepseek")}</span>
+  {#if warning}
+    <span class="hint warn">{warning}</span>
   {/if}
-  <span class="hint">{t("aiSettings.embeddingHint")}</span>
+  <span class="hint">{modelHint}</span>
 
-  {#if embeddingNeedsKey}
-    <label class="label" for="ai-embedding-key">
+  {#if needsRoleKey(ui)}
+    <label class="label" for={`ai-${role}-key`}>
       {t("aiSettings.roleKey")}
     </label>
     <input
-      id="ai-embedding-key"
+      id={`ai-${role}-key`}
       class="input"
       type="password"
-      bind:value={embeddingKey}
+      bind:value={ui.key}
       placeholder={t("aiSettings.keyPlaceholder")}
       autocomplete="off"
       onkeydown={(event) => {
         if (event.key === "Enter") {
           event.preventDefault();
-          void saveRoleKey("embedding");
+          void saveRoleKey(role);
         }
       }}
     />
@@ -762,26 +792,38 @@
       <button
         type="button"
         class="primary"
-        disabled={embeddingKeyBusy || !embeddingKey.trim()}
-        onclick={() => void saveRoleKey("embedding")}
+        disabled={ui.keyBusy || !ui.key.trim()}
+        onclick={() => void saveRoleKey(role)}
       >
         {t("aiSettings.save")}
       </button>
       <button
         type="button"
         class="secondary"
-        onclick={() => void clearRoleKey("embedding")}
+        onclick={() => void clearRoleKey(role)}
       >
         {t("aiSettings.clear")}
       </button>
     </div>
-    {#if embeddingKeyMessage}
-      <span class="hint success">{embeddingKeyMessage}</span>
+    {#if ui.keyMessage}
+      <span class="hint success">{ui.keyMessage}</span>
     {/if}
-    {#if embeddingKeyError}
-      <span class="hint error">{embeddingKeyError}</span>
+    {#if ui.keyError}
+      <span class="hint error">{ui.keyError}</span>
     {/if}
   {/if}
+{/snippet}
+
+<section class="field">
+  {@render roleSection(
+    "embedding",
+    embedding,
+    t("aiSettings.embeddingTitle"),
+    t("aiSettings.embeddingUseChat"),
+    t("aiSettings.embeddingModel"),
+    t("aiSettings.embeddingHint"),
+    embeddingNoDeepseek ? t("aiSettings.embeddingNoDeepseek") : null,
+  )}
 
   <span class="label">{t("aiSettings.indexTitle")}</span>
   {#if semantic}
@@ -796,7 +838,7 @@
     <button
       type="button"
       class="secondary"
-      disabled={reindexBusy}
+      disabled={reindexBusy || !semanticLoaded}
       onclick={() => void startReindex()}
     >
       {reindexBusy ? t("aiSettings.reindexing") : t("aiSettings.reindex")}
@@ -841,6 +883,7 @@
         <button
           type="button"
           class="primary"
+          disabled={confirming}
           onclick={() => void confirmPending()}
         >
           {t("aiSettings.confirmSend")}
@@ -856,7 +899,7 @@
     <input
       type="checkbox"
       checked={autoUpdate}
-      onchange={(event) => toggleAutoUpdate(event.currentTarget.checked)}
+      onchange={(event) => void toggleAutoUpdate(event.currentTarget.checked)}
     />
     <span>{t("aiSettings.autoUpdate")}</span>
   </label>
@@ -864,102 +907,15 @@
 </section>
 
 <section class="field">
-  <span class="label">{t("aiSettings.fastTitle")}</span>
-
-  <label class="toggle">
-    <input
-      type="checkbox"
-      checked={fastUseChat}
-      onchange={(event) => toggleFastUseChat(event.currentTarget.checked)}
-    />
-    <span>{t("aiSettings.fastUseChat")}</span>
-  </label>
-
-  {#if fastUseChat}
-    <span class="hint">
-      {t("aiSettings.providerSource", providerLabel(provider), baseUrl || "—")}
-    </span>
-  {:else}
-    <label class="label" for="ai-fast-provider">
-      {t("aiSettings.provider")}
-    </label>
-    <select
-      id="ai-fast-provider"
-      class="input"
-      value={fastProvider || provider}
-      onchange={(event) =>
-        changeFastProvider(event.currentTarget.value as AiProvider)}
-    >
-      {#each PROVIDERS as id (id)}
-        <option value={id}>{providerLabel(id)}</option>
-      {/each}
-    </select>
-
-    <label class="label" for="ai-fast-base-url">{t("aiSettings.baseUrl")}</label>
-    <input
-      id="ai-fast-base-url"
-      class="input"
-      type="text"
-      bind:value={fastBaseUrl}
-      spellcheck="false"
-      autocomplete="off"
-      onchange={commitFastEndpoint}
-    />
-  {/if}
-
-  <label class="label" for="ai-fast-model">{t("aiSettings.fastModel")}</label>
-  <input
-    id="ai-fast-model"
-    class="input"
-    type="text"
-    bind:value={fastModel}
-    spellcheck="false"
-    autocomplete="off"
-    onchange={commitFastEndpoint}
-  />
-  <span class="hint">{t("aiSettings.fastModelHint")}</span>
-
-  {#if fastNeedsKey}
-    <label class="label" for="ai-fast-key">{t("aiSettings.roleKey")}</label>
-    <input
-      id="ai-fast-key"
-      class="input"
-      type="password"
-      bind:value={fastKey}
-      placeholder={t("aiSettings.keyPlaceholder")}
-      autocomplete="off"
-      onkeydown={(event) => {
-        if (event.key === "Enter") {
-          event.preventDefault();
-          void saveRoleKey("fast");
-        }
-      }}
-    />
-    <span class="hint">{t("aiSettings.roleKeyHint")}</span>
-    <div class="row">
-      <button
-        type="button"
-        class="primary"
-        disabled={fastKeyBusy || !fastKey.trim()}
-        onclick={() => void saveRoleKey("fast")}
-      >
-        {t("aiSettings.save")}
-      </button>
-      <button
-        type="button"
-        class="secondary"
-        onclick={() => void clearRoleKey("fast")}
-      >
-        {t("aiSettings.clear")}
-      </button>
-    </div>
-    {#if fastKeyMessage}
-      <span class="hint success">{fastKeyMessage}</span>
-    {/if}
-    {#if fastKeyError}
-      <span class="hint error">{fastKeyError}</span>
-    {/if}
-  {/if}
+  {@render roleSection(
+    "fast",
+    fast,
+    t("aiSettings.fastTitle"),
+    t("aiSettings.fastUseChat"),
+    t("aiSettings.fastModel"),
+    t("aiSettings.fastModelHint"),
+    null,
+  )}
 </section>
 
 <style>
