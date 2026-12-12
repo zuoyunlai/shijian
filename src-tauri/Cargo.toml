@@ -1,6 +1,6 @@
 [package]
 name = "shijian"
-version = "0.3.1"
+version = "0.3.2"
 description = "拾笺 — 常驻屏幕边缘的便签工具"
 authors = ["you"]
 edition = "2024"
