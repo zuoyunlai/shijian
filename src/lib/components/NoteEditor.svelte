@@ -385,6 +385,9 @@
     flex: 1;
     flex-direction: column;
     min-height: 0;
+    /* The textarea scrolls itself; this only guards very short windows where
+       the fixed rows exceed the panel height. */
+    overflow-y: auto;
   }
 
   .bar {

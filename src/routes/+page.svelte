@@ -138,7 +138,11 @@
     box-sizing: border-box;
     width: 100%;
     max-width: 480px;
-    min-height: 100vh;
+    /* The webview root clips overflow; the panel must be exactly viewport
+       height so its scrollable regions (list, settings, editor) can scroll. */
+    height: 100vh;
+    min-height: 0;
+    overflow: hidden;
     margin: 0 auto;
     padding: 12px 14px 20px;
     background: var(--background);

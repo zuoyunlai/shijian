@@ -20,67 +20,86 @@
   const searching = $derived(store.query.trim().length > 0);
 </script>
 
-<div class="toolbar">
-  <div class="chips" role="group" aria-label={t("noteList.filterByCategory")}>
-    {#each CHIPS as chip (chip.key)}
+<div class="screen">
+  <div class="toolbar">
+    <div class="chips" role="group" aria-label={t("noteList.filterByCategory")}>
+      {#each CHIPS as chip (chip.key)}
+        <button
+          type="button"
+          class="chip"
+          class:active={store.filter === chip.key}
+          aria-pressed={store.filter === chip.key}
+          onclick={() => (store.filter = chip.key)}
+        >
+          {t(chip.labelKey)}
+        </button>
+      {/each}
+    </div>
+    <div class="views" role="group" aria-label={t("noteList.viewToggle")}>
       <button
         type="button"
-        class="chip"
-        class:active={store.filter === chip.key}
-        aria-pressed={store.filter === chip.key}
-        onclick={() => (store.filter = chip.key)}
+        class="view"
+        class:active={store.view === "list"}
+        aria-pressed={store.view === "list"}
+        onclick={() => (store.view = "list")}
       >
-        {t(chip.labelKey)}
+        {t("noteList.cardFlow")}
       </button>
-    {/each}
+      <button
+        type="button"
+        class="view"
+        class:active={store.view === "timeline"}
+        aria-pressed={store.view === "timeline"}
+        onclick={() => (store.view = "timeline")}
+      >
+        {t("noteList.timeline")}
+      </button>
+    </div>
   </div>
-  <div class="views" role="group" aria-label={t("noteList.viewToggle")}>
-    <button
-      type="button"
-      class="view"
-      class:active={store.view === "list"}
-      aria-pressed={store.view === "list"}
-      onclick={() => (store.view = "list")}
-    >
-      {t("noteList.cardFlow")}
-    </button>
-    <button
-      type="button"
-      class="view"
-      class:active={store.view === "timeline"}
-      aria-pressed={store.view === "timeline"}
-      onclick={() => (store.view = "timeline")}
-    >
-      {t("noteList.timeline")}
-    </button>
+
+  <div class="scroll">
+    {#if store.notes.length === 0}
+      <p class="hint">
+        {store.loading ? t("noteList.loading") : t("noteList.emptyHint")}
+      </p>
+    {:else if visible.length === 0}
+      <p class="hint">
+        {searching ? t("noteList.noMatch") : t("noteList.emptyCategory")}
+      </p>
+    {:else if store.view === "timeline"}
+      <Timeline notes={visible} onopen={openNote} />
+    {:else}
+      <div class="list">
+        {#each visible as record (record.relPath)}
+          <NoteCard
+            {record}
+            duplicate={store.duplicatePaths.has(record.relPath)}
+            onopen={() => openNote(record.relPath)}
+          />
+        {/each}
+      </div>
+    {/if}
   </div>
 </div>
 
-{#if store.notes.length === 0}
-  <p class="hint">
-    {store.loading ? t("noteList.loading") : t("noteList.emptyHint")}
-  </p>
-{:else if visible.length === 0}
-  <p class="hint">
-    {searching ? t("noteList.noMatch") : t("noteList.emptyCategory")}
-  </p>
-{:else if store.view === "timeline"}
-  <Timeline notes={visible} onopen={openNote} />
-{:else}
-  <div class="list">
-    {#each visible as record (record.relPath)}
-      <NoteCard
-        {record}
-        duplicate={store.duplicatePaths.has(record.relPath)}
-        onopen={() => openNote(record.relPath)}
-      />
-    {/each}
-  </div>
-{/if}
-
 <style>
+  .screen {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+
   .toolbar {
     display: flex;
+    flex: none;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
