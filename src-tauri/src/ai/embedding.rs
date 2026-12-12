@@ -25,7 +25,8 @@ pub fn build_request(model: &str, inputs: &[String]) -> serde_json::Value {
 }
 
 /// 从回复 JSON 中取 `data[].embedding`，先按 `data[].index` 排序再返回。
-/// 空 `data`、缺 `index`/`embedding`、或向量为空都视为格式无效。
+/// 空 `data`、缺 `index`/`embedding`、向量为空，或 `index` 不是连续的
+/// `0..len-1`（缺失或重复）都视为格式无效。
 pub fn parse_reply(body: &str) -> Result<Vec<Vec<f32>>, AiError> {
     let invalid = || AiError::Parse(INVALID_REPLY.into());
     let value: serde_json::Value = serde_json::from_str(body).map_err(|_| invalid())?;
@@ -53,6 +54,15 @@ pub fn parse_reply(body: &str) -> Result<Vec<Vec<f32>>, AiError> {
         items.push((index, vector));
     }
     items.sort_by_key(|(index, _)| *index);
+    // Indices must be exactly 0..len-1: a gap or duplicate would otherwise let a
+    // vector be associated with the wrong input.
+    if items
+        .iter()
+        .enumerate()
+        .any(|(expected, (index, _))| *index != expected as u64)
+    {
+        return Err(invalid());
+    }
     Ok(items.into_iter().map(|(_, vector)| vector).collect())
 }
 
@@ -140,6 +150,28 @@ mod tests {
             parse_reply(r#"{"data":[{"index":0}]}"#),
             Err(AiError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn parse_reply_rejects_missing_or_duplicate_index() {
+        // Missing index 1.
+        assert!(matches!(
+            parse_reply(r#"{"data":[{"index":0,"embedding":[1.0]},{"index":2,"embedding":[2.0]}]}"#),
+            Err(AiError::Parse(_))
+        ));
+        // Duplicate index 0.
+        assert!(matches!(
+            parse_reply(r#"{"data":[{"index":0,"embedding":[1.0]},{"index":0,"embedding":[2.0]}]}"#),
+            Err(AiError::Parse(_))
+        ));
+        // Contiguous 0,1 stays valid and is returned in index order.
+        assert_eq!(
+            parse_reply(
+                r#"{"data":[{"index":1,"embedding":[2.0]},{"index":0,"embedding":[1.0]}]}"#
+            )
+            .unwrap(),
+            vec![vec![1.0], vec![2.0]]
+        );
     }
 
     #[test]

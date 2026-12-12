@@ -165,19 +165,35 @@ export async function search(query: string): Promise<void> {
   }
 
   const seq = ++searchSeq;
+  store.semanticUsed = false;
+
+  // Keyword and semantic requests run in parallel, but the keyword results are
+  // shown as soon as they arrive so a slow embedding round-trip cannot block
+  // plain search. Semantic hits are merged only if this search is still current.
+  const keywordPromise = ipc.searchNotes(q);
+  const semanticPromise = ipc.semanticSearch(q, 20).catch(() => []);
+
+  let keyword: NoteRecord[];
   try {
-    const [keyword, semantic] = await Promise.all([
-      ipc.searchNotes(q),
-      ipc.semanticSearch(q, 20).catch(() => []),
-    ]);
-    if (seq !== searchSeq) return;
+    keyword = await keywordPromise;
+  } catch (error) {
+    if (seq === searchSeq) {
+      store.error = describeError(error);
+      store.semanticUsed = false;
+    }
+    return;
+  }
+  if (seq !== searchSeq) return;
+  store.searchResults = keyword;
+
+  const semantic = await semanticPromise;
+  if (seq !== searchSeq) return;
+  if (semantic.length > 0) {
     store.searchResults = mergeSearchResults(
       keyword,
       semantic.map((hit) => hit.record),
     );
-    store.semanticUsed = semantic.length > 0;
-  } catch (error) {
-    if (seq === searchSeq) store.error = describeError(error);
+    store.semanticUsed = true;
   }
 }
 
