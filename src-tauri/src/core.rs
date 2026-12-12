@@ -121,7 +121,33 @@ pub struct DuplicateInfo {
 pub struct TrashEntryDto {
     pub trash_name: String,
     pub deleted_at: String,
+    /// One-line plaintext excerpt for the trash list. `None` for encrypted
+    /// notes, so a locked body never reaches the UI through the trash either.
+    pub preview: Option<String>,
     pub note: Option<Note>,
+}
+
+/// Characters kept in [`TrashEntryDto::preview`]; enough to recognise a note
+/// in a narrow panel without shipping its body to the frontend.
+const TRASH_PREVIEW_CHARS: usize = 60;
+
+/// Flattens a note body to one line and truncates it, or `None` when there is
+/// nothing safe to show (encrypted, empty, or whitespace-only).
+fn trash_preview(note: &Note) -> Option<String> {
+    if note.encrypted {
+        return None;
+    }
+    let flattened = note
+        .body
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if flattened.is_empty() {
+        return None;
+    }
+    Some(flattened.chars().take(TRASH_PREVIEW_CHARS).collect())
 }
 
 /// File store plus SQLite index, kept consistent by this service.
@@ -1006,9 +1032,11 @@ impl Core {
 
 impl From<TrashEntry> for TrashEntryDto {
     fn from(entry: TrashEntry) -> Self {
+        let preview = entry.note.as_ref().and_then(trash_preview);
         TrashEntryDto {
             trash_name: entry.trash_name,
             deleted_at: DateTime::<Local>::from(entry.deleted_at).to_rfc3339(),
+            preview,
             note: entry.note,
         }
     }

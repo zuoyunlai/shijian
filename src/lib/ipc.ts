@@ -84,6 +84,11 @@ export interface TrashEntry {
   trashName: string;
   /** RFC3339 local timestamp of when the note was trashed. */
   deletedAt: string;
+  /**
+   * One-line plaintext excerpt for the list. Absent for encrypted notes, so a
+   * locked body never reaches the UI through the trash.
+   */
+  preview?: string | null;
   note: Note | null;
 }
 

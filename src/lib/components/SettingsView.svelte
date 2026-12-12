@@ -1,7 +1,10 @@
 <script lang="ts">
   import CleanupView from "./CleanupView.svelte";
+  import TrashView from "./TrashView.svelte";
   import VaultSettings from "./VaultSettings.svelte";
   import AiSettings from "./AiSettings.svelte";
+  import { revealItemInDir } from "@tauri-apps/plugin-opener";
+  import { writeText } from "@tauri-apps/plugin-clipboard-manager";
   import { pickDirectory, scanDataDir } from "$lib/ipc";
   import type { Edge, PaletteId, ScanResult, ThemeMode } from "$lib/ipc";
   import {
@@ -31,6 +34,39 @@
   let saved = $state(false);
   /** The cleanup screen replaces the settings form until "返回" is pressed. */
   let showCleanup = $state(false);
+  /** The trash screen likewise replaces the settings form. */
+  let showTrash = $state(false);
+  /** Transient feedback for the open-folder / copy-path buttons. */
+  let pathCopied = $state(false);
+  let pathError = $state<string | null>(null);
+
+  /** The configured data directory, or "" when onboarding has not run yet. */
+  const resolvedDataDir = $derived(store.settings?.dataDir?.trim() ?? "");
+  const hasDataDir = $derived(resolvedDataDir.length > 0);
+
+  /** Shows the data directory in the OS file explorer, selected. */
+  async function revealDataDir(): Promise<void> {
+    if (!hasDataDir) return;
+    pathError = null;
+    try {
+      await revealItemInDir(resolvedDataDir);
+    } catch (err) {
+      pathError = t("settings.openFolderFailed", describeError(err));
+    }
+  }
+
+  /** Copies the data directory path so it can be pasted into a sync client. */
+  async function copyDataDir(): Promise<void> {
+    if (!hasDataDir) return;
+    pathError = null;
+    try {
+      await writeText(resolvedDataDir);
+      pathCopied = true;
+      window.setTimeout(() => (pathCopied = false), 2000);
+    } catch (err) {
+      pathError = t("settings.copyPathFailed", describeError(err));
+    }
+  }
 
   /** Change-data-directory flow: pick → scan → migrate/switch. */
   let changingDir = $state(false);
@@ -176,6 +212,8 @@
 
 {#if showCleanup}
   <CleanupView onback={() => (showCleanup = false)} />
+{:else if showTrash}
+  <TrashView onback={() => (showTrash = false)} />
 {:else}
 <div class="settings">
   <div class="bar">
@@ -217,6 +255,28 @@
       >
         {t("settings.changeDir")}
       </button>
+      <div class="actions">
+        <button
+          type="button"
+          class="secondary"
+          onclick={() => void revealDataDir()}
+          disabled={!hasDataDir}
+        >
+          {t("settings.openFolder")}
+        </button>
+        <button
+          type="button"
+          class="secondary"
+          onclick={() => void copyDataDir()}
+          disabled={!hasDataDir}
+        >
+          {pathCopied ? t("settings.pathCopied") : t("settings.copyPath")}
+        </button>
+      </div>
+      <span class="hint">{t("settings.syncHint")}</span>
+      {#if pathError}
+        <span class="hint error">{pathError}</span>
+      {/if}
       {#if dirError}
         <span class="hint error">{dirError}</span>
       {/if}
@@ -400,6 +460,20 @@
     </button>
     <span class="hint">
       {t("settings.cleanupHint")}
+    </span>
+  </section>
+
+  <section class="field">
+    <span class="label">{t("trash.title")}</span>
+    <button
+      type="button"
+      class="link"
+      onclick={() => (showTrash = true)}
+    >
+      {t("settings.trashAction")}
+    </button>
+    <span class="hint">
+      {t("settings.trashHint")}
     </span>
   </section>
 
