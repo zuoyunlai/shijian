@@ -671,9 +671,7 @@ git commit -m "feat(ai): configure embedding and fast roles plus semantic index 
 #[test]
 fn parse_classify_reads_kind_excerpt_and_reason() {
     let r = parse_classify(
-        r#"```json
-{"kind":"secret","excerpt":false,"reason":"包含 API token"}
-```"#,
+        r#"{"kind":"secret","excerpt":false,"reason":"包含 API token"}"#,
     )
     .unwrap();
     assert_eq!(r.kind, "secret");
