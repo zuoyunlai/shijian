@@ -688,6 +688,15 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
         }
     }
 
+    // A note may have been encrypted or deleted while we waited on the
+    // network; the notes table already reflects that, so drop any vector the
+    // batch writes just resurrected. Also covers a mid-run `switch_root`,
+    // whose notes table no longer holds the old root's paths.
+    {
+        let core = state.core.lock().unwrap();
+        core.index.prune_vectors();
+    }
+
     if indexed == 0 && failed > 0 {
         return Err(first_error.unwrap_or_else(|| "语义索引失败".into()));
     }
@@ -750,6 +759,13 @@ pub async fn semantic_update(
                 }
             }
         }
+    }
+
+    // Same post-run guard as `semantic_reindex`: encryption/deletion or a root
+    // switch during the network calls must not leave a resurrected vector.
+    {
+        let core = state.core.lock().unwrap();
+        core.index.prune_vectors();
     }
 
     Ok(SemanticResult {
