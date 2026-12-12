@@ -3,8 +3,14 @@
 
 import type { NoteRecord } from "./ipc";
 
-/** Category filter for the note list, plus the excerpt axis. */
-export type CategoryFilter = "all" | "secret" | "link" | "note" | "excerpt";
+/** Category filter for the note list, plus the excerpt and pinned axes. */
+export type CategoryFilter =
+  | "all"
+  | "secret"
+  | "link"
+  | "note"
+  | "excerpt"
+  | "pinned";
 
 /**
  * Whether a note belongs under `filter`.
@@ -26,6 +32,7 @@ export function matchesFilter(
 ): boolean {
   if (filter === "all") return true;
   if (filter === "excerpt") return record.note.excerpt === true;
+  if (filter === "pinned") return record.note.pinned === true;
   if (filter === "secret") {
     return record.category === "secret" || record.note.secret === true;
   }
@@ -39,4 +46,18 @@ export function filterNotes(
 ): NoteRecord[] {
   if (filter === "all") return notes;
   return notes.filter((record) => matchesFilter(record, filter));
+}
+
+/**
+ * Pinned notes first, both groups keeping the incoming order.
+ *
+ * Pinning is the only "importance" the product has: a bag of fragments has no
+ * other way to say "these three matter this week". It must survive the sort,
+ * or the pin silently does nothing after the next edit.
+ */
+export function pinnedFirst(notes: NoteRecord[]): NoteRecord[] {
+  const pinned = notes.filter((record) => record.note.pinned === true);
+  if (pinned.length === 0) return notes;
+  const rest = notes.filter((record) => record.note.pinned !== true);
+  return [...pinned, ...rest];
 }

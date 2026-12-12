@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterNotes, matchesFilter } from "./filter";
+import { filterNotes, matchesFilter, pinnedFirst } from "./filter";
 import type { NoteRecord } from "./ipc";
 
 /** Minimal record: the filter only reads `category` and `note.secret`. */
@@ -7,17 +7,25 @@ function record(overrides: {
   category?: string;
   secret?: boolean;
   excerpt?: boolean;
+  pinned?: boolean;
+  relPath?: string;
 }): NoteRecord {
-  const { category = "note", secret = false, excerpt = false } = overrides;
+  const {
+    category = "note",
+    secret = false,
+    excerpt = false,
+    pinned = false,
+    relPath = `notes/${category}.md`,
+  } = overrides;
   return {
-    relPath: `notes/${category}.md`,
+    relPath,
     category,
     body: "",
     note: {
       id: "01J",
       created: "2026-12-13T00:00:00+08:00",
       updated: "2026-12-13T00:00:00+08:00",
-      pinned: false,
+      pinned,
       secret,
       excerpt,
     },
@@ -96,5 +104,39 @@ describe("filterNotes", () => {
   it("returns the same array for the all chip", () => {
     const notes = [record({})];
     expect(filterNotes(notes, "all")).toBe(notes);
+  });
+});
+
+describe("matchesFilter on the pinned axis", () => {
+  it("shows only pinned notes under the pinned chip", () => {
+    expect(matchesFilter(record({ pinned: true }), "pinned")).toBe(true);
+    expect(matchesFilter(record({ pinned: false }), "pinned")).toBe(false);
+  });
+
+  it("does not let pinned leak into the other chips", () => {
+    const pinnedLink = record({ category: "link", pinned: true });
+    expect(matchesFilter(pinnedLink, "link")).toBe(true);
+    expect(matchesFilter(pinnedLink, "note")).toBe(false);
+  });
+});
+
+describe("pinnedFirst", () => {
+  it("moves pinned notes ahead and keeps the order inside each group", () => {
+    const a = record({ relPath: "notes/a.md" });
+    const b = record({ relPath: "notes/b.md", pinned: true });
+    const c = record({ relPath: "notes/c.md" });
+    const d = record({ relPath: "notes/d.md", pinned: true });
+
+    expect(pinnedFirst([a, b, c, d]).map((n) => n.relPath)).toEqual([
+      "notes/b.md",
+      "notes/d.md",
+      "notes/a.md",
+      "notes/c.md",
+    ]);
+  });
+
+  it("returns the input untouched when nothing is pinned", () => {
+    const notes = [record({ relPath: "notes/a.md" })];
+    expect(pinnedFirst(notes)).toBe(notes);
   });
 });

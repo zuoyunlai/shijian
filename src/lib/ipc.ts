@@ -66,6 +66,8 @@ export interface NotePatch {
   excerpt?: boolean | null;
   /** Mark or unmark the note as secret (metadata only; never touches the body). */
   secret?: boolean | null;
+  /** Pin the note to the top of the list. */
+  pinned?: boolean | null;
 }
 
 export interface DuplicateInfo {

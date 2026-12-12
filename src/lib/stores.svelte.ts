@@ -4,7 +4,7 @@
 
 import * as ipc from "./ipc";
 import { SvelteSet } from "svelte/reactivity";
-import { filterNotes } from "./filter";
+import { filterNotes, pinnedFirst } from "./filter";
 import type { CategoryFilter } from "./filter";
 import { applyAppearance } from "./theme";
 import { appendSummary, appendTodos, canApplyResult, mergeSearchResults, noticeAccepted, noticeFingerprint, resultMarkdown, shouldAutoClassify } from "./ai";
@@ -153,7 +153,7 @@ export function editingNote(): NoteRecord | null {
 /** Notes currently shown: search hits (when searching) narrowed by the chip. */
 export function visibleNotes(): NoteRecord[] {
   const base = store.searchResults ?? store.notes;
-  return filterNotes(base, store.filter);
+  return pinnedFirst(filterNotes(base, store.filter));
 }
 
 // Later searches win: an in-flight response is dropped when a newer query or

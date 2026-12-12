@@ -90,6 +90,8 @@ pub struct NotePatch {
     pub color: Option<String>,
     pub excerpt: Option<bool>,
     pub secret: Option<bool>,
+    /// Pin the note to the top of the list.
+    pub pinned: Option<bool>,
 }
 
 /// Source captured from the foreground window when a note is created, applied
@@ -434,7 +436,8 @@ impl Core {
             || patch.source_app.is_some()
             || patch.color.is_some()
             || patch.excerpt.is_some()
-            || patch.secret.is_some();
+            || patch.secret.is_some()
+            || patch.pinned.is_some();
         if body_empty && !has_metadata {
             // Nothing to persist: keep the stored body and timestamps.
             return Ok(SaveResult {
@@ -469,6 +472,9 @@ impl Core {
         }
         if let Some(secret) = patch.secret {
             note.secret = secret;
+        }
+        if let Some(pinned) = patch.pinned {
+            note.pinned = pinned;
         }
         note.updated = now_rfc3339();
 
@@ -1168,6 +1174,7 @@ mod tests {
                     color: None,
                     excerpt: None,
                     secret: None,
+                    pinned: None,
                 },
             )
             .unwrap();
@@ -1175,6 +1182,44 @@ mod tests {
         assert_eq!(c.list().len(), 1);
         c.delete(&rec.rel_path).unwrap();
         assert!(c.list().is_empty());
+    }
+
+    #[test]
+    fn pinning_is_written_to_the_note_file() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(Some("pin me".into()), None).unwrap();
+        assert!(!rec.note.pinned);
+
+        let saved = c
+            .save(
+                &rec.rel_path,
+                NotePatch {
+                    body: "pin me".into(),
+                    pinned: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(saved.record.note.pinned);
+
+        // The flag lives in the front matter, so it survives a restart and the
+        // file is the only thing that has to say so.
+        let reloaded = c.store.load(&rec.rel_path).unwrap();
+        assert!(reloaded.pinned);
+
+        // Un-pinning is a normal patch too, not a special case.
+        let cleared = c
+            .save(
+                &rec.rel_path,
+                NotePatch {
+                    body: "pin me".into(),
+                    pinned: Some(false),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!cleared.record.note.pinned);
     }
 
     #[test]
@@ -1327,6 +1372,7 @@ mod tests {
                     color: None,
                     excerpt: None,
                     secret: None,
+                    pinned: None,
                 },
             )
             .unwrap();

@@ -98,6 +98,18 @@
     }
   }
 
+  /** Pin or unpin this note; pinned notes sort to the top of the list. */
+  async function togglePinned(): Promise<void> {
+    if (busy) return;
+    busy = true;
+    open = false;
+    try {
+      await saveNote(record.relPath, { pinned: !record.note.pinned });
+    } finally {
+      busy = false;
+    }
+  }
+
   /** Open the note and ask AI for marker suggestions in its editor. */
   function aiClassify(): void {
     open = false;
@@ -143,6 +155,17 @@
           onclick={() => void duplicate()}
         >
           {t("cardMenu.duplicateNote")}
+        </button>
+        <button
+          type="button"
+          class="item"
+          role="menuitem"
+          disabled={busy}
+          onclick={() => void togglePinned()}
+        >
+          {record.note.pinned
+            ? t("cardMenu.unpin")
+            : t("cardMenu.pin")}
         </button>
         <button
           type="button"
