@@ -35,6 +35,7 @@ export interface AiChatMeta {
   promptTokens: number | null;
   completionTokens: number | null;
   skippedEncrypted: number;
+  skippedLocked: number;
   truncated: boolean;
 }
 
@@ -489,6 +490,7 @@ export function closeAi(): void {
   aiResultSeq++;
   store.ai.result = null;
   store.ai.resultSource = null;
+  store.ai.busy = false;
 }
 
 /**
@@ -544,10 +546,10 @@ function isEncrypted(relPath: string): boolean {
   );
 }
 
-/** Send one chat turn to the assistant with the current context. */
-export async function askAi(text: string): Promise<void> {
+/** Send one chat turn to the assistant; `true` when the reply was accepted. */
+export async function askAi(text: string): Promise<boolean> {
   const content = text.trim();
-  if (!content || store.ai.busy) return;
+  if (!content || store.ai.busy) return false;
   store.error = null;
   store.ai.messages.push({ role: "user", content });
   store.ai.busy = true;
@@ -556,17 +558,19 @@ export async function askAi(text: string): Promise<void> {
   const relPaths = aiContextPaths();
   try {
     const reply = await ipc.aiChat([...store.ai.messages], relPaths);
-    if (seq === aiSeq) {
-      store.ai.messages.push({ role: "assistant", content: reply.content });
-      store.ai.lastMeta = {
-        promptTokens: reply.usage?.promptTokens ?? null,
-        completionTokens: reply.usage?.completionTokens ?? null,
-        skippedEncrypted: reply.skippedEncrypted,
-        truncated: reply.truncated,
-      };
-    }
+    if (seq !== aiSeq) return false;
+    store.ai.messages.push({ role: "assistant", content: reply.content });
+    store.ai.lastMeta = {
+      promptTokens: reply.usage?.promptTokens ?? null,
+      completionTokens: reply.usage?.completionTokens ?? null,
+      skippedEncrypted: reply.skippedEncrypted,
+      skippedLocked: reply.skippedLocked,
+      truncated: reply.truncated,
+    };
+    return true;
   } catch (error) {
     if (seq === aiSeq) store.error = describeError(error);
+    return false;
   } finally {
     if (seq === aiSeq) store.ai.busy = false;
   }
@@ -575,8 +579,9 @@ export async function askAi(text: string): Promise<void> {
 /** Summarize + extract todos from the open note. */
 export async function organizeCurrent(): Promise<void> {
   const relPath = store.editingPath;
-  if (!relPath) return;
+  if (!relPath || store.ai.busy) return;
   store.error = null;
+  store.ai.busy = true;
   const seq = ++aiResultSeq;
   try {
     const reply = await ipc.aiOrganize(relPath);
@@ -585,14 +590,17 @@ export async function organizeCurrent(): Promise<void> {
     store.ai.resultSource = relPath;
   } catch (error) {
     if (seq === aiResultSeq) store.error = describeError(error);
+  } finally {
+    if (seq === aiResultSeq) store.ai.busy = false;
   }
 }
 
 /** Extract open todos from the open note as an organize-shaped result. */
 export async function extractTodosCurrent(): Promise<void> {
   const relPath = store.editingPath;
-  if (!relPath) return;
+  if (!relPath || store.ai.busy) return;
   store.error = null;
+  store.ai.busy = true;
   const seq = ++aiResultSeq;
   try {
     const reply = await ipc.aiExtractTodos(relPath);
@@ -604,6 +612,8 @@ export async function extractTodosCurrent(): Promise<void> {
     store.ai.resultSource = relPath;
   } catch (error) {
     if (seq === aiResultSeq) store.error = describeError(error);
+  } finally {
+    if (seq === aiResultSeq) store.ai.busy = false;
   }
 }
 
@@ -647,6 +657,21 @@ export async function applyTodos(): Promise<void> {
 }
 
 /**
+ * Remove a just-created card for good: deleting it moves it to `.trash/`, so
+ * the matching trash entry is purged too — no plaintext copy may survive.
+ */
+async function purgeNewCard(relPath: string, noteId: string): Promise<void> {
+  const before = await ipc.listTrash();
+  await ipc.deleteNote(relPath);
+  const after = await ipc.listTrash();
+  const known = new Set(before.map((entry) => entry.trashName));
+  const added = after.filter((entry) => !known.has(entry.trashName));
+  const entry =
+    added.find((candidate) => candidate.note?.id === noteId) ?? added[0];
+  if (entry) await ipc.purgeTrashEntry(entry.trashName);
+}
+
+/**
  * Create a note from AI text without leaving the AI screen, tag it as
  * AI-authored, mirror the context's encryption, and refresh the list.
  */
@@ -654,17 +679,34 @@ async function saveAsCard(text: string): Promise<NoteRecord | null> {
   const body = text.trim();
   if (!body) return null;
   store.error = null;
+  const mirrorEncryption = aiContextHasEncrypted();
+  // Never write AI output derived from an encrypted note as a plaintext card
+  // while the vault is locked: the card could not be encrypted afterwards.
+  if (mirrorEncryption && store.ai.status?.vaultLocked) {
+    store.error = "保险箱已锁定，无法将 AI 结果保存为加密卡片";
+    return null;
+  }
   try {
     const created = await ipc.createNote(body);
     const saved = await saveNote(created.relPath, {
       sourceTitle: "AI 助手",
       sourceApp: "shijian",
     });
-    if (aiContextHasEncrypted()) {
+    if (mirrorEncryption) {
       try {
         await ipc.encryptNote(created.relPath);
       } catch (error) {
-        store.error = describeError(error);
+        const message = describeError(error);
+        try {
+          await purgeNewCard(created.relPath, created.note.id);
+          await refreshNotes();
+        } catch (cleanupError) {
+          // Report both: the card may still exist as plaintext on disk.
+          store.error = `${message}；明文卡片清理失败：${describeError(cleanupError)}`;
+          return null;
+        }
+        store.error = message;
+        return null;
       }
     }
     await refreshNotes();
@@ -693,6 +735,7 @@ export function dismissAiResult(): void {
   aiResultSeq++;
   store.ai.result = null;
   store.ai.resultSource = null;
+  store.ai.busy = false;
 }
 
 export function clearAiChat(): void {
@@ -705,9 +748,12 @@ export function clearAiChat(): void {
   store.ai.lastMeta = null;
 }
 
-/** Drop the transcript and re-read status (vault lock / data-dir switch). */
+/** Drop the transcript, reset the context and re-read status (data-dir switch / vault). */
 export function resetAi(): void {
   clearAiChat();
+  // The frozen context may point at notes in the old root (or at notes that
+  // are now locked), so it must not survive a reset either.
+  store.ai.context = { kind: "none", relPath: null, searchPaths: [] };
   void refreshAiStatus();
 }
 

@@ -279,6 +279,7 @@ const dict = {
     resultTodos: { zh: "待办", en: "Todos" },
     usage: { zh: (prompt: number, completion: number) => `用量：${prompt} / ${completion} tokens`, en: (prompt: number, completion: number) => `Usage: ${prompt} / ${completion} tokens` },
     skippedEncrypted: { zh: "部分加密便签已跳过。", en: "Some encrypted notes were skipped." },
+    skippedLocked: { zh: "部分已锁定的加密便签已跳过。", en: "Some locked encrypted notes were skipped." },
     truncated: { zh: "上下文过长，已截断。", en: "Context was truncated." },
     saveCard: { zh: "存为卡片", en: "Save as card" },
     append: { zh: "追加到便签", en: "Append to note" },

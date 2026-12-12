@@ -171,7 +171,8 @@
 
   async function doSend(text: string): Promise<void> {
     input = "";
-    await askAi(text);
+    // A failed send keeps the draft so the user can retry (spec §10.4).
+    if (!(await askAi(text))) input = text;
   }
 
   async function confirmNotice(): Promise<void> {
@@ -331,6 +332,9 @@
         {/if}
         {#if lastMeta.skippedEncrypted > 0}
           <span>{t("ai.skippedEncrypted")}</span>
+        {/if}
+        {#if lastMeta.skippedLocked > 0}
+          <span>{t("ai.skippedLocked")}</span>
         {/if}
         {#if lastMeta.truncated}
           <span>{t("ai.truncated")}</span>
