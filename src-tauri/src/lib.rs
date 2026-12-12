@@ -1,3 +1,4 @@
+mod ai;
 mod capture;
 mod classify;
 mod commands;
@@ -76,6 +77,9 @@ pub struct AppState {
     /// When auto-lock timing started (panel collapsed or vault unlocked).
     /// `None` while the panel is expanded; an expanded panel never auto-locks.
     pub collapsed_at: Mutex<Option<Instant>>,
+    /// The chat role's API key for this session; `None` until the user
+    /// configures (or unlocks) one. Never persisted in plaintext.
+    pub ai_session: Mutex<Option<ai::config::AiKey>>,
 }
 
 /// Handle to the tray's checkable autostart item so settings changes made from
@@ -380,6 +384,7 @@ pub fn run() {
                 watcher: Mutex::new(None),
                 expanded: AtomicBool::new(false),
                 collapsed_at: Mutex::new(None),
+                ai_session: Mutex::new(None),
             });
 
             // External edits (another device syncing the folder, an outside

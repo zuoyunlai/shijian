@@ -10,6 +10,33 @@ pub enum Edge {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct AiSettings {
+    pub enabled: bool,
+    /// "deepseek" | "openai" | "custom".
+    pub provider: String,
+    pub base_url: String,
+    pub model: String,
+    /// Allow the assistant to read the plaintext of encrypted notes.
+    pub allow_encrypted: bool,
+    /// The "encrypted notes stay hidden" notice key the user already acknowledged.
+    pub notice_ack_for: Option<String>,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: "deepseek".into(),
+            base_url: "https://api.deepseek.com/v1".into(),
+            model: "deepseek-chat".into(),
+            allow_encrypted: false,
+            notice_ack_for: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub data_dir: Option<String>,
     pub edge: Edge,
@@ -29,6 +56,8 @@ pub struct AppSettings {
     pub auto_lock_minutes: u32,
     /// Clear the clipboard 30s after copying sensitive content.
     pub clipboard_clear: bool,
+    #[serde(default)]
+    pub ai: AiSettings,
 }
 
 impl Default for AppSettings {
@@ -47,6 +76,7 @@ impl Default for AppSettings {
             locale: "zh".into(),
             auto_lock_minutes: 5,
             clipboard_clear: true,
+            ai: AiSettings::default(),
         }
     }
 }
@@ -100,6 +130,17 @@ pub fn save(path: &Path, s: &AppSettings) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_settings_defaults() {
+        let s = AppSettings::default();
+        assert!(!s.ai.enabled);
+        assert_eq!(s.ai.provider, "deepseek");
+        assert_eq!(s.ai.base_url, "https://api.deepseek.com/v1");
+        assert_eq!(s.ai.model, "deepseek-chat");
+        assert!(!s.ai.allow_encrypted);
+        assert_eq!(s.ai.notice_ack_for, None);
+    }
 
     #[test]
     fn defaults_when_file_missing() {
