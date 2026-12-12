@@ -76,7 +76,7 @@
 **Interfaces:**
 - Consumes: `vault::state::Vault`（`is_unlocked`、`encrypt_bytes`、`decrypt_bytes`）。
 - Produces:
-  - `pub struct AiSettings { pub enabled: bool, pub provider: String, pub base_url: String, pub model: String, pub allow_encrypted: bool, pub notice_ack_for: Option<String> }`（`#[serde(rename_all="camelCase", default)]`，默认：deepseek / `https://api.deepseek.com/v1` / `deepseek-chat` / 关闭 / false / None）。
+  - `pub struct AiSettings { pub enabled: bool, pub provider: String, pub base_url: String, pub model: String, pub allow_encrypted: bool, pub notice_ack_for: Option<String> }`（`#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]` + `#[serde(rename_all="camelCase", default)]`，默认：deepseek / `https://api.deepseek.com/v1` / `deepseek-chat` / 关闭 / false / None）。
   - `AppSettings.ai: AiSettings`。
   - `pub struct AiKey { pub provider: String, pub base_url: String, pub api_key: String }`（Clone）。
   - `pub const AI_FILE: &str = "ai.json.enc";`
@@ -287,6 +287,7 @@ Expected: 编译失败（client 模块未定义）。
   - `ai_set_key`：`remember` 且（保险箱未配置或锁定）→ `Err("请先设置并解锁保险箱，或选择仅本次会话使用")`；`remember` → `save_stored` 并把 session 置 None；否则 session = `Some(AiKey{...})`；返回 `ai_status`。
   - `ai_clear_key`：清 session + `clear_stored`。
   - `ai_test`：取配置与 key；校验绑定（session/stored 的 `matches`，不匹配 → `ProviderMismatch`）；调用 `chat`（`[用户消息 "ping"]`，8 tokens）；返回 `reply.content`。
+  - **异步命令的锁纪律**：async 命令里先在同步块内复制出 `AiSettings`、`AiKey`、上下文等所有需要的数据并释放 `std::sync::MutexGuard`，再 `await`；绝不跨 `await` 持有 guard。
   - `AppState.ai_session` 字段在 Task 1 已加。
 - `lib.rs`：注册 4 个命令（`ai::commands::ai_status` 等）。
 
@@ -316,7 +317,7 @@ git commit -m "feat(ai): openai-compatible client and key lifecycle commands"
 - Produces:
   - `pub const MAX_NOTE_CHARS: usize = 6000; pub const MAX_TOTAL_CHARS: usize = 12000;`
   - `pub struct NoteContext { pub rel_path: String, pub title: Option<String>, pub body: String }`
-  - `pub struct ContextBundle { pub notes: Vec<NoteContext>, pub skipped_locked: usize, pub skipped_encrypted: usize, pub skipped_unreadable: usize, pub truncated: bool }`
+  - `pub struct ContextBundle { pub notes: Vec<NoteContext>, pub skipped_locked: usize, pub skipped_encrypted: usize, pub truncated: bool }`
   - `pub fn build_context(core: &Core, rel_paths: &[String], allow_encrypted: bool) -> ContextBundle`
   - `pub fn system_message(bundle: &ContextBundle) -> ChatMessage`
   - `pub struct OrganizeResult { pub summary: String, pub keywords: Vec<String>, pub todos: Vec<String> }`（camelCase，Serialize/Deserialize）。
@@ -399,6 +400,21 @@ fn encrypted_notes_need_explicit_all_spec_allowance() {
     let allowed = build_context(&core, &[rel], true);
     assert_eq!(allowed.notes[0].body, "secret body");
 }
+
+#[test]
+fn total_context_is_capped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = Core::open(dir.path(), &dir.path().join("index.sqlite")).unwrap();
+    let mut paths = Vec::new();
+    for _ in 0..3 {
+        let rec = core.create(Some("x".repeat(5000)), None).unwrap();
+        paths.push(rec.rel_path);
+    }
+    let bundle = build_context(&core, &paths, false);
+    let total: usize = bundle.notes.iter().map(|n| n.body.chars().count()).sum();
+    assert!(total <= MAX_TOTAL_CHARS);
+    assert!(bundle.truncated);
+}
 ```
 
 - [ ] **Step 2: 运行测试确认失败**
@@ -413,7 +429,7 @@ Expected: 编译失败（模块/函数未定义）。
   - `rec.encrypted && !allow_encrypted` → `skipped_encrypted += 1`；
   - 否则截断正文（按 `chars().take(MAX_NOTE_CHARS)`），标题取 `rec.note.source_title`；
   - 总计超过 `MAX_TOTAL_CHARS` 时停止追加并置 `truncated = true`；
-  - 加载失败的路径计入 `skipped_locked`? 否——单独跳过并计入 `skipped_encrypted` 不合适；新增 `skipped_unreadable: usize` 或在命令层忽略。**实现加 `pub skipped_unreadable: usize`**。
+  - 读取失败的路径直接跳过（不计数）。
 - `system_message`：中文系统提示 + 每条便签的 `【来源标题】\n正文`，末尾声明「只依据以上便签回答，不编造；不知道就说不知道」。
 - `prompt.rs`：
   - 整理提示：只输出 JSON `{"summary","keywords","todos"}`，摘要 ≤80 字。
@@ -423,6 +439,7 @@ Expected: 编译失败（模块/函数未定义）。
   - `parse_todos`：extract array → `Vec<String>`。
 - `commands.rs`（在 Task 2 基础上扩展）：
   - 公共取 key：`fn resolve_key(state) -> Result<Option<AiKey>, AiError>`：session 优先；否则 `load_stored`（锁定 → Locked）；校验 `matches(settings.provider, settings.base_url)`。
+  - **锁纪律**：`ai_chat`/`ai_organize`/`ai_extract_todos` 均为 async，必须在同步块内取完 settings、key、`ContextBundle` 并释放 guard 后再 `await`。
   - `ai_chat`：
     1. 同步块内取 `settings`、`allow_encrypted`、key、`build_context(&core, &rel_paths, allow_encrypted)`；
     2. 若 `rel_paths.len()==1 && bundle.notes.is_empty()`：`skipped_locked>0` → `Err("保险箱已锁定，无法使用该便签作为上下文")`；`skipped_encrypted>0` → `Err("该便签已加密；如需发送，请在设置中允许 AI 处理加密便签")`；否则 `Err("便签内容为空")`；
@@ -641,6 +658,20 @@ Expected: 0 errors。
 - [ ] **Step 2: 托盘「从剪贴板新建卡片」与迁移复制**
 
 `lib.rs`：新增托盘项与事件；`+page.svelte` 监听并读取剪贴板文本后 `createNote`；`store.rs::copy_store_to` 复制 `ai.json.enc`。
+
+新增 store 测试（与 `migrate_copies_vault_config_with_the_notes` 同风格）：
+
+```rust
+#[test]
+fn migrate_copies_ai_key_file() {
+    let src = tempfile::tempdir().unwrap();
+    let dst = tempfile::tempdir().unwrap();
+    let s = NoteStore::new(src.path().to_path_buf());
+    std::fs::write(src.path().join("ai.json.enc"), b"{\"version\":1}").unwrap();
+    s.copy_store_to(dst.path()).unwrap();
+    assert!(dst.path().join("ai.json.enc").exists());
+}
+```
 
 Run: `NO_PROXY='*' cargo test --manifest-path src-tauri/Cargo.toml && npx svelte-check --tsconfig ./tsconfig.json`
 Expected: 全绿。
