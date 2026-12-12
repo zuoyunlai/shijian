@@ -4,6 +4,7 @@ import {
   appendSummary,
   appendTodos,
   canApplyResult,
+  defaultEmbeddingModelFor,
   mergeSearchResults,
   noticeFingerprint,
   resultMarkdown,
@@ -13,6 +14,14 @@ describe("ai helpers", () => {
   it("fingerprints provider and normalized base url", () => {
     expect(noticeFingerprint("deepseek", "https://api.deepseek.com/v1/"))
       .toBe("deepseek|https://api.deepseek.com/v1");
+  });
+
+  it("suggests an embedding model per provider", () => {
+    expect(defaultEmbeddingModelFor("siliconflow")).toBe("BAAI/bge-m3");
+    expect(defaultEmbeddingModelFor("openai")).toBe("text-embedding-3-small");
+    expect(defaultEmbeddingModelFor("ollama")).toBe("nomic-embed-text");
+    expect(defaultEmbeddingModelFor("deepseek")).toBe("");
+    expect(defaultEmbeddingModelFor("custom")).toBe("");
   });
 
   it("builds result markdown", () => {

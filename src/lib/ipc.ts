@@ -115,7 +115,8 @@ export type AiProvider =
 /** One optional role override; `useChat` inherits the chat connection. */
 export interface AiRoleSettings {
   useChat: boolean;
-  provider: AiProvider;
+  /** Empty while the role inherits (or was never configured). */
+  provider: AiProvider | "";
   baseUrl: string;
   model: string;
 }
@@ -221,6 +222,27 @@ export interface TodosReply {
 export interface SemanticHit {
   record: NoteRecord;
   score: number;
+}
+
+/** Settings-screen view of the semantic index. `total` counts indexable notes. */
+export interface SemanticStatus {
+  configured: boolean;
+  modelKey: string;
+  indexed: number;
+  total: number;
+}
+
+/** Outcome of one index build/update run. */
+export interface SemanticResult {
+  indexed: number;
+  skipped: number;
+  failed: number;
+}
+
+/** Embedding connection test: vector dimension and model name. */
+export interface EmbeddingTest {
+  dim: number;
+  model: string;
 }
 
 /** Number of `notes/*.md` files found in a candidate data directory. */
@@ -478,4 +500,22 @@ export function semanticSearch(
   limit: number,
 ): Promise<SemanticHit[]> {
   return invoke<SemanticHit[]>("semantic_search", { query, limit });
+}
+
+/** Indexed vectors for the current embedding model and the indexable total. */
+export function semanticStatus(): Promise<SemanticStatus> {
+  return invoke<SemanticStatus>("semantic_status");
+}
+
+/**
+ * Re-embed every indexable note. Sends all plaintext note bodies to the
+ * configured embedding provider; callers confirm before invoking.
+ */
+export function semanticReindex(): Promise<SemanticResult> {
+  return invoke<SemanticResult>("semantic_reindex");
+}
+
+/** Send a ping to the configured embedding endpoint and report its vector. */
+export function aiTestEmbedding(): Promise<EmbeddingTest> {
+  return invoke<EmbeddingTest>("ai_test_embedding");
 }

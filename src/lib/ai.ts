@@ -31,6 +31,21 @@ export function defaultAiSettingsFor(provider: AiProvider): {
   }
 }
 
+/** Preset embedding model for each provider; only some offer embeddings. */
+export function defaultEmbeddingModelFor(provider: AiProvider): string {
+  switch (provider) {
+    case "siliconflow":
+      return "BAAI/bge-m3";
+    case "openai":
+      return "text-embedding-3-small";
+    case "ollama":
+      return "nomic-embed-text";
+    case "deepseek":
+    case "custom":
+      return "";
+  }
+}
+
 const SUMMARY_MARKER = "> AI 摘要：";
 
 /**
