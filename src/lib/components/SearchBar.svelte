@@ -41,7 +41,8 @@
 
 <style>
   .search {
-    flex: 1;
+    box-sizing: border-box;
+    width: 100%;
     min-width: 0;
     padding: 7px 12px;
     border: 1px solid var(--input);

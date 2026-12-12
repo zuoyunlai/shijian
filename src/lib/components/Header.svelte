@@ -12,49 +12,57 @@
 </script>
 
 <header class="header">
-  <button
-    type="button"
-    class="new"
-    title={t("header.newNote")}
-    onclick={() => void createNote()}
-  >
-    <span class="plus" aria-hidden="true">+</span> {t("header.new")}
-  </button>
-  <SearchBar />
-  <button
-    type="button"
-    class="collapse"
-    title={t("header.collapse")}
-    aria-label={t("header.collapseAria")}
-    onclick={() => void collapsePanel()}
-  >
-    <svg
-      viewBox="0 0 24 24"
-      width="18"
-      height="18"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.8"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M9 6l6 6-6 6" />
-    </svg>
-  </button>
-  {#if store.vaultStatus?.configured}
+  <div class="row">
     <button
       type="button"
-      class="lock"
-      class:open={store.vaultStatus.unlocked}
-      title={store.vaultStatus.unlocked
-        ? t("vault.lockAction")
-        : t("vault.unlockAction")}
-      aria-label={store.vaultStatus.unlocked
-        ? t("vault.lockAction")
-        : t("vault.unlockAction")}
-      onclick={() =>
-        store.vaultStatus?.unlocked ? void lockVault() : requestUnlock()}
+      class="new"
+      title={t("header.newNote")}
+      onclick={() => void createNote()}
+    >
+      <span class="plus" aria-hidden="true">+</span> {t("header.new")}
+    </button>
+    <span class="spacer"></span>
+    {#if store.vaultStatus?.configured}
+      <button
+        type="button"
+        class="lock"
+        class:open={store.vaultStatus.unlocked}
+        title={store.vaultStatus.unlocked
+          ? t("vault.lockAction")
+          : t("vault.unlockAction")}
+        aria-label={store.vaultStatus.unlocked
+          ? t("vault.lockAction")
+          : t("vault.unlockAction")}
+        onclick={() =>
+          store.vaultStatus?.unlocked ? void lockVault() : requestUnlock()}
+      >
+        <svg
+          viewBox="0 0 24 24"
+          width="18"
+          height="18"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          {#if store.vaultStatus.unlocked}
+            <rect x="5" y="11" width="14" height="10" rx="2" />
+            <path d="M8 11V7a4 4 0 0 1 7.6-2" />
+          {:else}
+            <rect x="5" y="11" width="14" height="10" rx="2" />
+            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+          {/if}
+        </svg>
+      </button>
+    {/if}
+    <button
+      type="button"
+      class="collapse"
+      title={t("header.collapse")}
+      aria-label={t("header.collapseAria")}
+      onclick={() => void collapsePanel()}
     >
       <svg
         viewBox="0 0 24 24"
@@ -67,48 +75,53 @@
         stroke-linejoin="round"
         aria-hidden="true"
       >
-        {#if store.vaultStatus.unlocked}
-          <rect x="5" y="11" width="14" height="10" rx="2" />
-          <path d="M8 11V7a4 4 0 0 1 7.6-2" />
-        {:else}
-          <rect x="5" y="11" width="14" height="10" rx="2" />
-          <path d="M8 11V7a4 4 0 0 1 8 0v4" />
-        {/if}
+        <path d="M9 6l6 6-6 6" />
       </svg>
     </button>
-  {/if}
-  <button
-    type="button"
-    class="gear"
-    title={t("header.settings")}
-    aria-label={t("header.settings")}
-    onclick={() => void openSettings()}
-  >
-    <svg
-      viewBox="0 0 24 24"
-      width="18"
-      height="18"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.8"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
+    <button
+      type="button"
+      class="gear"
+      title={t("header.settings")}
+      aria-label={t("header.settings")}
+      onclick={() => void openSettings()}
     >
-      <circle cx="12" cy="12" r="3" />
-      <path
-        d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1.03z"
-      />
-    </svg>
-  </button>
+      <svg
+        viewBox="0 0 24 24"
+        width="18"
+        height="18"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="3" />
+        <path
+          d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1.03z"
+        />
+      </svg>
+    </button>
+  </div>
+  <SearchBar />
 </header>
 
 <style>
   .header {
     display: flex;
-    align-items: center;
+    flex-direction: column;
     gap: 8px;
     padding-bottom: 12px;
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .spacer {
+    flex: 1;
   }
 
   .new {
