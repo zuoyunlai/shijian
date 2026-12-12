@@ -1,6 +1,7 @@
 <script lang="ts">
   import NoteCard from "./NoteCard.svelte";
   import Timeline from "./Timeline.svelte";
+  import TodoView from "./TodoView.svelte";
   import {
     openNote,
     store,
@@ -55,6 +56,15 @@
       >
         {t("noteList.timeline")}
       </button>
+      <button
+        type="button"
+        class="view"
+        class:active={store.view === "todo"}
+        aria-pressed={store.view === "todo"}
+        onclick={() => (store.view = "todo")}
+      >
+        {t("noteList.todo")}
+      </button>
     </div>
   </div>
 
@@ -69,6 +79,8 @@
       </p>
     {:else if store.view === "timeline"}
       <Timeline notes={visible} onopen={openNote} />
+    {:else if store.view === "todo"}
+      <TodoView notes={visible} onopen={openNote} />
     {:else}
       <div class="list">
         {#each visible as record (record.relPath)}

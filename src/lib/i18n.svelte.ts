@@ -25,6 +25,7 @@ const dict = {
     excerpt: { zh: "摘录", en: "Excerpts" },
     cardFlow: { zh: "卡片流", en: "Cards" },
     timeline: { zh: "时间线", en: "Timeline" },
+    todo: { zh: "待办", en: "Todos" },
     filterByCategory: { zh: "按分类筛选", en: "Filter by category" },
     viewToggle: { zh: "视图切换", en: "View toggle" },
     loading: { zh: "加载中…", en: "Loading…" },
@@ -230,6 +231,11 @@ const dict = {
     earlier: { zh: "更早", en: "Earlier" },
     duplicate: { zh: "重复", en: "Duplicate" },
     emptyNote: { zh: "（空便签）", en: "(empty note)" },
+  },
+  todo: {
+    empty: { zh: "没有未完成的待办。", en: "No open todos." },
+    complete: { zh: "完成", en: "Complete" },
+    untitled: { zh: "（未命名待办）", en: "(untitled todo)" },
   },
   dup: {
     sameContent: { zh: "内容相同", en: "Same content" },

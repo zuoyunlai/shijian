@@ -19,7 +19,7 @@ import type {
   VaultStatus,
 } from "./ipc";
 
-export type PanelView = "list" | "timeline";
+export type PanelView = "list" | "timeline" | "todo";
 export type PanelScreen = "notes" | "settings";
 /** Category filter for the note list (`record.category`), plus excerpt. */
 export type CategoryFilter = "all" | "secret" | "link" | "note" | "excerpt";

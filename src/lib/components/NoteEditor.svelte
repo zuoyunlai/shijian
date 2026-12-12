@@ -17,6 +17,7 @@
     renderMarkdown,
     renderMarkdownWith,
   } from "$lib/editor";
+  import { enableTaskCheckboxes, toggleTask } from "$lib/todos";
   import { formatCardTime } from "$lib/format";
   import { t } from "$lib/i18n.svelte";
 
@@ -52,19 +53,14 @@
   let textarea: HTMLTextAreaElement | undefined;
   let detachPaste: (() => void) | null = null;
 
-  // Markdown preview ("预览" toggle). It is display-only: the textarea keeps
-  // the source, and the preview renders `body` with attachment images resolved
-  // to asset URLs.
+  // Markdown preview ("预览" toggle). The textarea keeps the source; the
+  // preview renders `body` and its task checkboxes toggle the Markdown.
   let previewing = $state(false);
   let previewHtml = $state("");
   let previewRoot: string | null = null;
+  let previewEl: HTMLDivElement | undefined = $state();
 
-  async function togglePreview(): Promise<void> {
-    if (previewing) {
-      previewing = false;
-      textarea?.focus();
-      return;
-    }
+  async function buildPreviewHtml(): Promise<string> {
     if (record.encrypted) {
       // Encrypted attachments exist on disk only as ciphertext: fetch each
       // referenced image as an in-memory data URL.
@@ -82,9 +78,9 @@
           }
         }),
       );
-      previewHtml = renderMarkdownWith(body, (href) => urls.get(href) ?? "");
-      previewing = true;
-      return;
+      return enableTaskCheckboxes(
+        renderMarkdownWith(body, (href) => urls.get(href) ?? ""),
+      );
     }
     if (previewRoot === null) {
       try {
@@ -93,8 +89,26 @@
         previewRoot = "";
       }
     }
-    previewHtml = renderMarkdown(body, previewRoot);
+    return enableTaskCheckboxes(renderMarkdown(body, previewRoot));
+  }
+
+  async function togglePreview(): Promise<void> {
+    if (previewing) {
+      previewing = false;
+      textarea?.focus();
+      return;
+    }
+    previewHtml = await buildPreviewHtml();
     previewing = true;
+  }
+
+  /** Toggle the `index`-th task checkbox from the rendered preview. */
+  async function togglePreviewTask(index: number): Promise<void> {
+    const next = toggleTask(body, index);
+    if (next === body) return;
+    body = next;
+    await flush();
+    previewHtml = await buildPreviewHtml();
   }
 
   function clearTimer(): void {
@@ -104,9 +118,25 @@
     }
   }
 
-  /** Preview links go to the OS browser; the webview itself must not navigate. */
+  /** Preview links go to the OS browser; task checkboxes edit the Markdown. */
   function onPreviewClick(event: MouseEvent): void {
-    const anchor = (event.target as HTMLElement | null)?.closest("a");
+    const target = event.target as HTMLElement | null;
+    if (
+      target instanceof HTMLInputElement &&
+      target.type === "checkbox" &&
+      previewEl
+    ) {
+      event.preventDefault();
+      const boxes = Array.from(
+        previewEl.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+      );
+      const index = boxes.indexOf(target);
+      if (index >= 0) {
+        void togglePreviewTask(index);
+      }
+      return;
+    }
+    const anchor = target?.closest("a");
     if (!anchor) return;
     event.preventDefault();
     const href = anchor.getAttribute("href") ?? "";
@@ -373,7 +403,7 @@
   ></textarea>
 
   {#if previewing}
-    <div class="preview" use:previewLinks>{@html previewHtml}</div>
+    <div class="preview" bind:this={previewEl} use:previewLinks>{@html previewHtml}</div>
   {/if}
 
   <div class="foot">{t("noteEditor.updated")} {formatCardTime(record.note.updated, new Date())}</div>
