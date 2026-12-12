@@ -5,13 +5,17 @@
 import * as ipc from "./ipc";
 import { SvelteSet } from "svelte/reactivity";
 import { applyAppearance } from "./theme";
+import { appendSummary, appendTodos, resultMarkdown } from "./ai";
 import type {
+  AiStatus,
   AppSettings,
   BatchResult,
+  ChatMessage,
   DataDirMode,
   DuplicateInfo,
   NotePatch,
   NoteRecord,
+  OrganizeReply,
   PaletteId,
   SaveResult,
   ScanResult,
@@ -20,7 +24,9 @@ import type {
 } from "./ipc";
 
 export type PanelView = "list" | "timeline" | "todo";
-export type PanelScreen = "notes" | "settings";
+export type PanelScreen = "notes" | "settings" | "ai";
+/** What the AI chat sends along: nothing, the open note, or the search hits. */
+export type AiContextKind = "none" | "note" | "search";
 /** Category filter for the note list (`record.category`), plus excerpt. */
 export type CategoryFilter = "all" | "secret" | "link" | "note" | "excerpt";
 
@@ -55,6 +61,18 @@ export const store = $state({
    * unlock (e.g. opening the locked note the user clicked).
    */
   unlockPrompt: null as { onSuccess?: () => void } | null,
+  /** AI assistant screen state: status, transcript and current context. */
+  ai: {
+    status: null as AiStatus | null,
+    messages: [] as ChatMessage[],
+    context: {
+      kind: "none" as AiContextKind,
+      relPath: null as string | null,
+      searchPaths: [] as string[],
+    },
+    busy: false,
+    result: null as OrganizeReply | null,
+  },
 });
 
 function describeError(error: unknown): string {
@@ -341,6 +359,7 @@ export async function switchDataDir(
     store.duplicatePaths.clear();
     store.duplicateBanner = null;
     store.unlockPrompt = null;
+    resetAi();
     // The new directory has its own vault (possibly configured), and the
     // backend starts it locked.
     await refreshVaultStatus();
@@ -409,6 +428,213 @@ export async function collapsePanel(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// AI assistant (AI 助手)
+// ---------------------------------------------------------------------------
+
+/** In-flight chat replies are dropped once the chat is reset or retargeted. */
+let aiSeq = 0;
+
+/** Read the assistant's configuration/readiness. */
+export async function refreshAiStatus(): Promise<void> {
+  try {
+    store.ai.status = await ipc.aiStatus();
+  } catch (error) {
+    store.error = describeError(error);
+  }
+}
+
+/** Flush the open editor, then open the AI screen. */
+export async function openAi(): Promise<void> {
+  store.error = null;
+  try {
+    await editorFlush?.();
+  } catch (error) {
+    store.error = describeError(error);
+  }
+  store.screen = "ai";
+  await refreshAiStatus();
+}
+
+export function closeAi(): void {
+  store.screen = "notes";
+}
+
+/**
+ * Point the assistant at no context, the open note, or a frozen snapshot of
+ * the current search hits. Any transcript belongs to the old context.
+ */
+export function setAiContext(kind: AiContextKind): void {
+  if (kind === "note") {
+    store.ai.context = {
+      kind,
+      relPath: store.editingPath,
+      searchPaths: [],
+    };
+  } else if (kind === "search") {
+    store.ai.context = {
+      kind,
+      relPath: null,
+      searchPaths: (store.searchResults ?? []).map((record) => record.relPath),
+    };
+  } else {
+    store.ai.context = { kind: "none", relPath: null, searchPaths: [] };
+  }
+  clearAiChat();
+}
+
+/** Notes to send as context, derived from the frozen context snapshot. */
+function aiContextPaths(): string[] {
+  const context = store.ai.context;
+  if (context.kind === "note") {
+    return context.relPath ? [context.relPath] : [];
+  }
+  if (context.kind === "search") {
+    return [...context.searchPaths];
+  }
+  return [];
+}
+
+/** Whether any note in the current context is stored encrypted. */
+function aiContextHasEncrypted(): boolean {
+  const context = store.ai.context;
+  if (context.kind === "note" && context.relPath) {
+    return isEncrypted(context.relPath);
+  }
+  if (context.kind === "search") {
+    return context.searchPaths.some(isEncrypted);
+  }
+  return false;
+}
+
+function isEncrypted(relPath: string): boolean {
+  return (
+    store.notes.find((record) => record.relPath === relPath)?.encrypted === true
+  );
+}
+
+/** Send one chat turn to the assistant with the current context. */
+export async function askAi(text: string): Promise<void> {
+  const content = text.trim();
+  if (!content || store.ai.busy) return;
+  store.error = null;
+  store.ai.messages.push({ role: "user", content });
+  store.ai.busy = true;
+  const seq = ++aiSeq;
+  const relPaths = aiContextPaths();
+  try {
+    const reply = await ipc.aiChat([...store.ai.messages], relPaths);
+    if (seq === aiSeq) {
+      store.ai.messages.push({ role: "assistant", content: reply.content });
+    }
+  } catch (error) {
+    if (seq === aiSeq) store.error = describeError(error);
+  } finally {
+    if (seq === aiSeq) store.ai.busy = false;
+  }
+}
+
+/** Summarize + extract todos from the open note. */
+export async function organizeCurrent(): Promise<void> {
+  const relPath = store.editingPath;
+  if (!relPath) return;
+  store.error = null;
+  try {
+    store.ai.result = await ipc.aiOrganize(relPath);
+  } catch (error) {
+    store.error = describeError(error);
+  }
+}
+
+/** Extract open todos from the open note as an organize-shaped result. */
+export async function extractTodosCurrent(): Promise<void> {
+  const relPath = store.editingPath;
+  if (!relPath) return;
+  store.error = null;
+  try {
+    const reply = await ipc.aiExtractTodos(relPath);
+    store.ai.result = {
+      result: { summary: "", keywords: [], todos: reply.todos },
+      raw: reply.raw,
+    };
+  } catch (error) {
+    store.error = describeError(error);
+  }
+}
+
+/** Append (or replace) the AI summary callout in the open note. */
+export async function applySummary(): Promise<void> {
+  const relPath = store.editingPath;
+  const summary = store.ai.result?.result?.summary?.trim();
+  const record = relPath ? editingNote() : null;
+  if (!relPath || !summary || !record) return;
+  await saveNote(relPath, { body: appendSummary(record.body, summary) });
+}
+
+/** Append the result's todos to the open note, skipping existing tasks. */
+export async function applyTodos(): Promise<void> {
+  const relPath = store.editingPath;
+  const todos = store.ai.result?.result?.todos ?? [];
+  const record = relPath ? editingNote() : null;
+  if (!relPath || !todos.length || !record) return;
+  await saveNote(relPath, { body: appendTodos(record.body, todos) });
+}
+
+/**
+ * Create a note from AI text without leaving the AI screen, tag it as
+ * AI-authored, mirror the context's encryption, and refresh the list.
+ */
+async function saveAsCard(text: string): Promise<NoteRecord | null> {
+  const body = text.trim();
+  if (!body) return null;
+  store.error = null;
+  try {
+    const created = await ipc.createNote(body);
+    const saved = await saveNote(created.relPath, {
+      sourceTitle: "AI 助手",
+      sourceApp: "shijian",
+    });
+    if (aiContextHasEncrypted()) {
+      try {
+        await ipc.encryptNote(created.relPath);
+      } catch (error) {
+        store.error = describeError(error);
+      }
+    }
+    await refreshNotes();
+    return saved?.record ?? created;
+  } catch (error) {
+    store.error = describeError(error);
+    return null;
+  }
+}
+
+/** Save one assistant answer as a note card. */
+export function saveAnswerAsCard(text: string): Promise<NoteRecord | null> {
+  return saveAsCard(text);
+}
+
+/** Save the current organize/todos result as a note card. */
+export function saveResultAsCard(): Promise<NoteRecord | null> {
+  const reply = store.ai.result;
+  if (!reply) return Promise.resolve(null);
+  const text = reply.result ? resultMarkdown(reply.result) : reply.raw;
+  return saveAsCard(text);
+}
+
+export function clearAiChat(): void {
+  aiSeq++;
+  store.ai.messages = [];
+  store.ai.result = null;
+  store.ai.busy = false;
+}
+
+/** Drop the transcript and re-read status (vault lock / data-dir switch). */
+export function resetAi(): void {
+  clearAiChat();
+  void refreshAiStatus();
+}
+
+// ---------------------------------------------------------------------------
 // Vault (保险箱)
 // ---------------------------------------------------------------------------
 
@@ -466,6 +692,7 @@ export async function lockVault(): Promise<boolean> {
   try {
     await ipc.vaultLock();
     store.editingPath = null;
+    resetAi();
     await refreshAfterVaultChange();
     return true;
   } catch (error) {
@@ -548,6 +775,7 @@ export async function batchDecryptVault(): Promise<BatchResult | null> {
 export async function onVaultAutoLocked(): Promise<void> {
   store.editingPath = null;
   store.unlockPrompt = null;
+  resetAi();
   await refreshVaultStatus();
   await refreshNotes();
 }

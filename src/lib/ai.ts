@@ -1,0 +1,94 @@
+// Pure helpers for the AI assistant view. These do not touch IPC or the shared
+// store so they can be unit tested in a plain Node environment.
+
+import type { AiProvider, OrganizeResult } from "./ipc";
+
+/** Identifies a "provider + base URL" pair for the encrypted-notes notice ack. */
+export function noticeFingerprint(provider: string, baseUrl: string): string {
+  const normalized = baseUrl.trim().replace(/\/+$/, "");
+  return `${provider}|${normalized}`;
+}
+
+/** Preset base URL and model for each provider; `custom` starts blank. */
+export function defaultAiSettingsFor(provider: AiProvider): {
+  baseUrl: string;
+  model: string;
+} {
+  switch (provider) {
+    case "deepseek":
+      return { baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" };
+    case "siliconflow":
+      return {
+        baseUrl: "https://api.siliconflow.cn/v1",
+        model: "deepseek-ai/DeepSeek-V3",
+      };
+    case "openai":
+      return { baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" };
+    case "ollama":
+      return { baseUrl: "http://localhost:11434/v1", model: "llama3.1" };
+    case "custom":
+      return { baseUrl: "", model: "" };
+  }
+}
+
+const SUMMARY_MARKER = "> AI 摘要：";
+
+/** Render an organize result as Markdown, omitting empty sections. */
+export function resultMarkdown(result: OrganizeResult): string {
+  const parts: string[] = [];
+  const summary = result.summary.trim();
+  if (summary) parts.push(`## AI 摘要\n\n${summary}`);
+  const keywords = result.keywords.map((k) => k.trim()).filter(Boolean);
+  if (keywords.length) parts.push(`**关键词**：${keywords.join("、")}`);
+  const todos = result.todos.map((t) => t.trim()).filter(Boolean);
+  if (todos.length) {
+    parts.push(`## 待办\n\n${todos.map((t) => `- [ ] ${t}`).join("\n")}`);
+  }
+  return parts.join("\n\n");
+}
+
+/**
+ * Append an AI summary callout, replacing the existing one (a line starting
+ * with `> AI 摘要：`) when the note already has one.
+ */
+export function appendSummary(body: string, summary: string): string {
+  const lines = body.split("\n");
+  const index = lines.findIndex((line) =>
+    line.trimStart().startsWith(SUMMARY_MARKER),
+  );
+  const block = `${SUMMARY_MARKER}${summary}`;
+  if (index !== -1) {
+    lines[index] = block;
+    return lines.join("\n");
+  }
+  const base = body.replace(/\s+$/, "");
+  return base ? `${base}\n\n${block}` : block;
+}
+
+/** Text of a Markdown task line, ignoring indentation and checkbox state. */
+function taskText(line: string): string | null {
+  const match = /^\s*(?:[-*+]|\d+\.)\s+\[[ xX]\]\s+(.*)$/.exec(line);
+  return match ? match[1].trim() : null;
+}
+
+/**
+ * Append `- [ ] text` for each new todo. Existing task lines and earlier
+ * entries with the same text (ignoring indentation and done state) are skipped.
+ */
+export function appendTodos(body: string, todos: string[]): string {
+  const seen = new Set<string>();
+  for (const line of body.split("\n")) {
+    const text = taskText(line);
+    if (text) seen.add(text);
+  }
+  const added: string[] = [];
+  for (const todo of todos) {
+    const text = todo.trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    added.push(`- [ ] ${text}`);
+  }
+  if (!added.length) return body;
+  const base = body.replace(/\s+$/, "");
+  return base ? `${base}\n${added.join("\n")}` : added.join("\n");
+}

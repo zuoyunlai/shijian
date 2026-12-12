@@ -105,6 +105,25 @@ export type ThemeMode = "light" | "dark" | "system";
 /** Accent palette for the whole panel. */
 export type PaletteId = "ink" | "amber" | "forest" | "indigo" | "violet";
 
+export type AiProvider =
+  | "deepseek"
+  | "siliconflow"
+  | "openai"
+  | "ollama"
+  | "custom";
+
+/** AI assistant configuration persisted alongside the other settings. */
+export interface AiSettings {
+  enabled: boolean;
+  provider: AiProvider;
+  baseUrl: string;
+  model: string;
+  /** Allow the assistant to read the plaintext of encrypted notes. */
+  allowEncrypted: boolean;
+  /** Fingerprint of the provider + base URL whose notice the user acked. */
+  noticeAckFor: string | null;
+}
+
 export interface AppSettings {
   dataDir: string | null;
   edge: Edge;
@@ -121,6 +140,56 @@ export interface AppSettings {
   autoLockMinutes: number;
   /** Clear the clipboard 30s after copying sensitive content. */
   clipboardClear: boolean;
+  ai: AiSettings;
+}
+
+/** Where the API key currently lives; `locked` means the vault is locked. */
+export type AiKeyState = "stored" | "session" | "locked" | "none";
+
+/** Settings-screen view of the assistant's readiness. */
+export interface AiStatus {
+  enabled: boolean;
+  provider: string;
+  baseUrl: string;
+  model: string;
+  allowEncrypted: boolean;
+  keyState: AiKeyState;
+  ready: boolean;
+  vaultLocked: boolean;
+}
+
+/** The frontend only ever sends user/assistant turns. */
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AiReply {
+  content: string;
+  usage?: {
+    promptTokens?: number;
+    completionTokens?: number;
+  } | null;
+  skippedLocked: number;
+  skippedEncrypted: number;
+  truncated: boolean;
+}
+
+export interface OrganizeResult {
+  summary: string;
+  keywords: string[];
+  todos: string[];
+}
+
+/** `result` is `null` when the model's output could not be parsed. */
+export interface OrganizeReply {
+  result: OrganizeResult | null;
+  raw: string;
+}
+
+export interface TodosReply {
+  todos: string[];
+  raw: string;
 }
 
 /** Number of `notes/*.md` files found in a candidate data directory. */
@@ -318,4 +387,48 @@ export function initDataDir(
 /** Resize the window into the expanded panel or the collapsed edge handle. */
 export function setPanelExpanded(expanded: boolean): Promise<void> {
   return invoke<void>("set_panel_expanded", { expanded });
+}
+
+// ---------------------------------------------------------------------------
+// AI assistant
+// ---------------------------------------------------------------------------
+
+export function aiStatus(): Promise<AiStatus> {
+  return invoke<AiStatus>("ai_status");
+}
+
+/**
+ * Save the API key for the current provider/base URL. `remember` needs a
+ * configured, unlocked vault; otherwise the key lives in memory only.
+ */
+export function aiSetKey(key: string, remember: boolean): Promise<AiStatus> {
+  return invoke<AiStatus>("ai_set_key", { key, remember });
+}
+
+/** Clear both the session and stored API keys. */
+export function aiClearKey(): Promise<void> {
+  return invoke<void>("ai_clear_key");
+}
+
+/** Send a ping with the current configuration; resolves with the reply. */
+export function aiTest(): Promise<string> {
+  return invoke<string>("ai_test");
+}
+
+/** Chat with the given notes as context (`relPaths` may be empty). */
+export function aiChat(
+  messages: ChatMessage[],
+  relPaths: string[],
+): Promise<AiReply> {
+  return invoke<AiReply>("ai_chat", { messages, relPaths });
+}
+
+/** Summarize and extract keywords/todos from one note. */
+export function aiOrganize(relPath: string): Promise<OrganizeReply> {
+  return invoke<OrganizeReply>("ai_organize", { relPath });
+}
+
+/** Extract open todos from one note. */
+export function aiExtractTodos(relPath: string): Promise<TodosReply> {
+  return invoke<TodosReply>("ai_extract_todos", { relPath });
 }
