@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import type { NoteRecord } from "./ipc";
 import {
   appendSummary,
   appendTodos,
   canApplyResult,
+  mergeSearchResults,
   noticeFingerprint,
   resultMarkdown,
 } from "./ai";
@@ -37,5 +39,16 @@ describe("ai helpers", () => {
     expect(canApplyResult(null, "a.md")).toBe(false);
     expect(canApplyResult("a.md", null)).toBe(false);
     expect(canApplyResult(null, null)).toBe(false);
+  });
+
+  it("merges semantic hits after keyword hits without duplicates", () => {
+    const rec = (relPath: string) => ({ relPath }) as NoteRecord;
+    const kw = [rec("a"), rec("b")];
+    const sem = [rec("b"), rec("c")];
+    expect(mergeSearchResults(kw, sem).map((r) => r.relPath)).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
   });
 });

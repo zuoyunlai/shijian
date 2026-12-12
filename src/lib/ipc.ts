@@ -217,6 +217,12 @@ export interface TodosReply {
   raw: string;
 }
 
+/** One semantic search hit: a visible note and its cosine similarity score. */
+export interface SemanticHit {
+  record: NoteRecord;
+  score: number;
+}
+
 /** Number of `notes/*.md` files found in a candidate data directory. */
 export interface ScanResult {
   noteCount: number;
@@ -460,4 +466,16 @@ export function aiOrganize(relPath: string): Promise<OrganizeReply> {
 /** Extract open todos from one note. */
 export function aiExtractTodos(relPath: string): Promise<TodosReply> {
   return invoke<TodosReply>("ai_extract_todos", { relPath });
+}
+
+/**
+ * Semantic search over the indexed plaintext notes. Rejects when AI is
+ * disabled/unconfigured/locked or the embedding request fails; callers must
+ * degrade silently to keyword results.
+ */
+export function semanticSearch(
+  query: string,
+  limit: number,
+): Promise<SemanticHit[]> {
+  return invoke<SemanticHit[]>("semantic_search", { query, limit });
 }

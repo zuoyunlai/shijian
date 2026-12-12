@@ -12,6 +12,7 @@ use super::context::{self, ContextBundle};
 use super::prompt::{self, OrganizeResult};
 use super::{embedding, semantic};
 use crate::AppState;
+use crate::core::NoteRecord;
 use crate::settings::{AiRoleConfig, AiRoleKind, AiSettings};
 
 const REMEMBER_HINT: &str = "请先设置并解锁保险箱，或选择仅本次会话使用";
@@ -86,6 +87,14 @@ pub struct SemanticResult {
     pub indexed: usize,
     pub skipped: usize,
     pub failed: usize,
+}
+
+/// 一条语义检索命中：可见便签记录与余弦相似度得分。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticHit {
+    pub record: NoteRecord,
+    pub score: f32,
 }
 
 /// Embedding 连接测试结果：向量维度与模型名。
@@ -773,6 +782,45 @@ pub async fn semantic_update(
         skipped,
         failed,
     })
+}
+
+/// 语义搜索：嵌入查询后按余弦相似度取前 `limit` 条可见便签。AI 未启用、
+/// 未配置、未确认外发提示、锁定或密钥不可用时返回错误，前端静默退化为
+/// 关键词搜索。查询正文按 [`context::MAX_NOTE_CHARS`] 截断。
+#[tauri::command]
+pub async fn semantic_search(
+    state: State<'_, AppState>,
+    query: String,
+    limit: usize,
+) -> Result<Vec<SemanticHit>, String> {
+    // 同步前置检查与拥有的值：guard 不跨 await。
+    let (cfg, key, model_key) = embedding_setup(&state)?;
+
+    let input: String = query.chars().take(context::MAX_NOTE_CHARS).collect();
+    let embedded = embedding::embed(&cfg.base_url, &cfg.model, key_secret(&key), &[input])
+        .await
+        .map_err(|err| err.to_string())?;
+    let query_vector = embedded
+        .into_iter()
+        .next()
+        .ok_or_else(|| "嵌入模型没有返回向量".to_string())?;
+
+    let core = state.core.lock().unwrap();
+    let vectors = core.index.load_vectors(&model_key);
+    if vectors.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut hits = Vec::new();
+    for (rel, score) in semantic::rank(vectors, &query_vector, limit) {
+        // 错误（已删除/读取失败）与锁定、加密便签都不进入结果。
+        let Ok(record) = core.get(&rel) else {
+            continue;
+        };
+        if semantic::hit_visible(&record) {
+            hits.push(SemanticHit { record, score });
+        }
+    }
+    Ok(hits)
 }
 
 /// 用 embedding 角色嵌入一条 “ping”，返回向量维度与模型名。与 `ai_test` 一样

@@ -5,7 +5,7 @@
 import * as ipc from "./ipc";
 import { SvelteSet } from "svelte/reactivity";
 import { applyAppearance } from "./theme";
-import { appendSummary, appendTodos, canApplyResult, resultMarkdown } from "./ai";
+import { appendSummary, appendTodos, canApplyResult, mergeSearchResults, resultMarkdown } from "./ai";
 import type {
   AiStatus,
   AppSettings,
@@ -45,6 +45,8 @@ export const store = $state({
   query: "",
   /** Search hits, or `null` when the list shows every note (empty query). */
   searchResults: null as NoteRecord[] | null,
+  /** `true` when the last search merged in at least one semantic hit. */
+  semanticUsed: false,
   /** Active category chip; `all` disables filtering. */
   filter: "all" as CategoryFilter,
   view: "list" as PanelView,
@@ -117,20 +119,33 @@ export function visibleNotes(): NoteRecord[] {
 // an emptied box has superseded it.
 let searchSeq = 0;
 
-/** Run `search_notes`; an empty query returns to the full list. */
+/**
+ * Run `search_notes` and semantic search in parallel; an empty query returns to
+ * the full list. Semantic failures (AI disabled/unconfigured/locked/request
+ * error) degrade silently to keyword results.
+ */
 export async function search(query: string): Promise<void> {
   const q = query.trim();
   store.error = null;
   if (!q) {
     searchSeq++;
     store.searchResults = null;
+    store.semanticUsed = false;
     return;
   }
 
   const seq = ++searchSeq;
   try {
-    const results = await ipc.searchNotes(q);
-    if (seq === searchSeq) store.searchResults = results;
+    const [keyword, semantic] = await Promise.all([
+      ipc.searchNotes(q),
+      ipc.semanticSearch(q, 20).catch(() => []),
+    ]);
+    if (seq !== searchSeq) return;
+    store.searchResults = mergeSearchResults(
+      keyword,
+      semantic.map((hit) => hit.record),
+    );
+    store.semanticUsed = semantic.length > 0;
   } catch (error) {
     if (seq === searchSeq) store.error = describeError(error);
   }

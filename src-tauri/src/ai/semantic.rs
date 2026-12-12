@@ -31,7 +31,6 @@ pub fn indexable(core: &Core) -> Vec<(String, String)> {
 }
 
 /// 按余弦相似度降序排序；与查询维度不同的向量直接跳过。`limit` 截断结果。
-#[allow(dead_code)] // Task 3 的 semantic_search 使用。
 pub fn rank(vectors: Vec<(String, Vec<f32>)>, query: &[f32], limit: usize) -> Vec<(String, f32)> {
     let mut scored: Vec<(String, f32)> = vectors
         .into_iter()
@@ -60,7 +59,6 @@ pub fn validate_batch(vectors: &[Vec<f32>], expected: usize) -> bool {
 }
 
 /// 语义命中只展示可见便签：未锁定且未加密。
-#[allow(dead_code)] // Task 3 的 semantic_search 使用。
 pub fn hit_visible(record: &NoteRecord) -> bool {
     !record.locked && !record.encrypted
 }
@@ -134,5 +132,20 @@ mod tests {
         assert!(!validate_batch(&[vec![1.0, 2.0]], 2));
         assert!(!validate_batch(&[vec![1.0, 2.0], vec![3.0]], 2));
         assert!(!validate_batch(&[vec![]], 1));
+    }
+
+    #[test]
+    fn hits_hide_locked_and_encrypted_notes() {
+        let rec = |locked: bool, encrypted: bool| NoteRecord {
+            rel_path: "notes/x.md".into(),
+            note: crate::note::Note::default(),
+            body: String::new(),
+            category: "note".into(),
+            encrypted,
+            locked,
+        };
+        assert!(hit_visible(&rec(false, false)));
+        assert!(!hit_visible(&rec(true, false)));
+        assert!(!hit_visible(&rec(false, true)));
     }
 }

@@ -16,6 +16,7 @@ const dict = {
   search: {
     placeholder: { zh: "搜索…", en: "Search…" },
     ariaLabel: { zh: "搜索便签", en: "Search notes" },
+    semantic: { zh: "含语义检索结果", en: "Includes semantic matches" },
   },
   noteList: {
     all: { zh: "全部", en: "All" },

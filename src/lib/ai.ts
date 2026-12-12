@@ -1,7 +1,7 @@
 // Pure helpers for the AI assistant view. These do not touch IPC or the shared
 // store so they can be unit tested in a plain Node environment.
 
-import type { AiProvider, OrganizeResult } from "./ipc";
+import type { AiProvider, NoteRecord, OrganizeResult } from "./ipc";
 
 /** Identifies a "provider + base URL" pair for the encrypted-notes notice ack. */
 export function noticeFingerprint(provider: string, baseUrl: string): string {
@@ -76,6 +76,24 @@ export function appendSummary(body: string, summary: string): string {
   }
   const base = body.replace(/\s+$/, "");
   return base ? `${base}\n\n${block}` : block;
+}
+
+/**
+ * Merge semantic-only hits after the keyword hits, deduped by `relPath`.
+ * Keyword order is preserved; semantic hits keep the backend score order.
+ */
+export function mergeSearchResults(
+  keyword: NoteRecord[],
+  semantic: NoteRecord[],
+): NoteRecord[] {
+  const seen = new Set(keyword.map((record) => record.relPath));
+  const merged = [...keyword];
+  for (const record of semantic) {
+    if (seen.has(record.relPath)) continue;
+    seen.add(record.relPath);
+    merged.push(record);
+  }
+  return merged;
 }
 
 /** Text of a Markdown task line, ignoring indentation and checkbox state. */

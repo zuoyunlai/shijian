@@ -18,7 +18,6 @@ pub fn decode(bytes: &[u8]) -> Vec<f32> {
 }
 
 /// 余弦相似度。长度不同、空向量或零范数都返回 `0.0`。
-#[allow(dead_code)] // 由 Task 3 的排序（经 rank）使用。
 pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() || a.is_empty() {
         return 0.0;

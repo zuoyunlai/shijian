@@ -69,6 +69,9 @@
   </div>
 
   <div class="scroll">
+    {#if searching && store.semanticUsed}
+      <p class="semantic-hint">{t("search.semantic")}</p>
+    {/if}
     {#if store.notes.length === 0}
       <p class="hint">
         {store.loading ? t("noteList.loading") : t("noteList.emptyHint")}
@@ -165,5 +168,11 @@
     color: var(--muted-foreground);
     font-size: 13px;
     text-align: center;
+  }
+
+  .semantic-hint {
+    margin: 0 0 8px;
+    color: var(--muted-foreground);
+    font-size: 12px;
   }
 </style>

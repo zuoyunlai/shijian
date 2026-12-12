@@ -484,6 +484,7 @@ pub fn run() {
             ai::commands::semantic_status,
             ai::commands::semantic_reindex,
             ai::commands::semantic_update,
+            ai::commands::semantic_search,
             window::set_panel_expanded,
         ])
         .run(tauri::generate_context!())
