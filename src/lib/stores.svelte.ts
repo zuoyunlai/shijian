@@ -51,6 +51,12 @@ export const store = $state({
   searchResults: null as NoteRecord[] | null,
   /** `true` when the last search merged in at least one semantic hit. */
   semanticUsed: false,
+  /**
+   * Why semantic search failed on the last query, when the user had a working
+   * embedding setup. `null` when it worked, or when no semantic search was
+   * expected in the first place.
+   */
+  semanticError: null as string | null,
   /** Active category chip; `all` disables filtering. */
   filter: "all" as CategoryFilter,
   view: "list" as PanelView,
@@ -156,12 +162,15 @@ let searchSeq = 0;
 
 /**
  * Run `search_notes` and semantic search in parallel; an empty query returns to
- * the full list. Semantic failures (AI disabled/unconfigured/locked/request
- * error) degrade silently to keyword results.
+ * the full list. Semantic failures degrade to keyword results — the keyword
+ * list stays correct either way — but a failure is recorded when the user had a
+ * working embedding setup, so "no semantic hits" is distinguishable from
+ * "semantic search is broken".
  */
 export async function search(query: string): Promise<void> {
   const q = query.trim();
   store.error = null;
+  store.semanticError = null;
   if (!q) {
     searchSeq++;
     store.searchResults = null;
@@ -176,7 +185,15 @@ export async function search(query: string): Promise<void> {
   // shown as soon as they arrive so a slow embedding round-trip cannot block
   // plain search. Semantic hits are merged only if this search is still current.
   const keywordPromise = ipc.searchNotes(q);
-  const semanticPromise = ipc.semanticSearch(q, 20).catch(() => []);
+  const semanticExpected = store.ai.status?.embeddingReady === true;
+  const semanticPromise = ipc.semanticSearch(q, 20).catch((error) => {
+    // An unconfigured assistant fails here too; that case must stay silent
+    // because the user never expected semantic results.
+    if (seq === searchSeq && semanticExpected) {
+      store.semanticError = describeError(error);
+    }
+    return [];
+  });
 
   let keyword: NoteRecord[];
   try {

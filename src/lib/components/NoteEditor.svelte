@@ -411,12 +411,12 @@
       <span class="state">{saving ? t("noteEditor.saving") : t("noteEditor.autoSave")}</span>
       <button
         type="button"
-        class="preview-toggle"
+        class="todo-action"
         title={t("noteEditor.todoHint")}
         disabled={previewing}
         onclick={() => convertTasks()}
       >
-        {t("noteEditor.todo")}
+        ☑ {t("noteEditor.todo")}
       </button>
       <button
         type="button"
@@ -425,15 +425,6 @@
       >
         {previewing ? t("noteEditor.edit") : t("noteEditor.preview")}
       </button>
-      {#if store.settings?.ai?.enabled}
-        <button
-          type="button"
-          class="preview-toggle"
-          onclick={() => void translateNote(record.relPath)}
-        >
-          {t("translation.translate")}
-        </button>
-      {/if}
     </div>
   </div>
 
@@ -715,6 +706,29 @@
   }
 
   .preview-toggle:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  /* Editing action, not a view toggle: it rewrites the body, so it must not
+     look like the button beside it that only changes what you are looking at. */
+  .todo-action {
+    padding: 3px 9px;
+    border: 1px solid var(--primary);
+    border-radius: 8px;
+    background: var(--primary-surface, var(--card));
+    color: var(--primary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .todo-action:hover:not(:disabled) {
+    background: var(--primary-surface-hover, var(--accent));
+    color: var(--accent-foreground);
+  }
+
+  .todo-action:disabled {
     opacity: 0.5;
     cursor: default;
   }

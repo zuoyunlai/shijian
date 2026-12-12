@@ -5,6 +5,7 @@
   import {
     openNote,
     refreshHealth,
+    search,
     store,
     visibleNotes,
   } from "$lib/stores.svelte";
@@ -23,6 +24,15 @@
   const searching = $derived(store.query.trim().length > 0);
   /** Files on disk the last scan could not read (cloud placeholders, damage). */
   const unreadable = $derived(store.health?.skipped.length ?? 0);
+  /** Encrypted notes exist and the vault is locked, so their bodies are not searchable. */
+  const encryptedCount = $derived(
+    store.notes.filter((record) => record.note.encrypted === true).length,
+  );
+  const vaultLocked = $derived(
+    store.vaultStatus?.configured === true &&
+      store.vaultStatus?.unlocked === false,
+  );
+  const lockedHidden = $derived(searching && vaultLocked && encryptedCount > 0);
   let healthDismissed = $state(false);
   let retryingHealth = $state(false);
 
@@ -33,6 +43,11 @@
     } finally {
       retryingHealth = false;
     }
+  }
+
+  /** Unlock, then re-run the search so encrypted bodies are included. */
+  function unlockAndSearch(): void {
+    store.unlockPrompt = { onSuccess: () => void search(store.query) };
   }
 </script>
 
@@ -86,6 +101,11 @@
     {#if searching && store.semanticUsed}
       <p class="semantic-hint">{t("search.semantic")}</p>
     {/if}
+    {#if searching && store.semanticError}
+      <p class="semantic-hint warn" title={store.semanticError}>
+        {t("search.semanticFailed")}
+      </p>
+    {/if}
     {#if unreadable > 0 && !healthDismissed}
       <div class="health" role="status">
         <p class="health-title">{t("noteList.unreadableTitle", unreadable)}</p>
@@ -118,9 +138,18 @@
         {/if}
       </p>
     {:else if visible.length === 0}
-      <p class="hint">
-        {searching ? t("noteList.noMatch") : t("noteList.emptyCategory")}
-      </p>
+      {#if lockedHidden}
+        <p class="hint">
+          {t("noteList.lockedHidden", encryptedCount)}
+          <button type="button" class="unlock-link" onclick={unlockAndSearch}>
+            {t("noteList.unlockToSearch")}
+          </button>
+        </p>
+      {:else}
+        <p class="hint">
+          {searching ? t("noteList.noMatch") : t("noteList.emptyCategory")}
+        </p>
+      {/if}
     {:else if store.view === "timeline"}
       <Timeline notes={visible} onopen={openNote} />
     {:else if store.view === "todo"}
@@ -272,5 +301,23 @@
     margin: 0 0 8px;
     color: var(--muted-foreground);
     font-size: 12px;
+  }
+
+  /* A broken semantic search is worth noticing, but it is not an error state
+     for the user's data: keyword results are still correct. */
+  .semantic-hint.warn {
+    color: var(--destructive);
+    opacity: 0.85;
+  }
+
+  .unlock-link {
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--primary);
+    font: inherit;
+    font-size: 12px;
+    text-decoration: underline;
+    cursor: pointer;
   }
 </style>

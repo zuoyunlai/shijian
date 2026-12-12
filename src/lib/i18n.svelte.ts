@@ -17,6 +17,7 @@ const dict = {
     placeholder: { zh: "搜索…", en: "Search…" },
     ariaLabel: { zh: "搜索便签", en: "Search notes" },
     semantic: { zh: "含语义检索结果", en: "Includes semantic matches" },
+    semanticFailed: { zh: "语义检索暂时不可用，当前只显示关键词结果", en: "Semantic search is unavailable; showing keyword results only" },
   },
   noteList: {
     all: { zh: "全部", en: "All" },
@@ -39,6 +40,8 @@ const dict = {
     retrying: { zh: "重试中…", en: "Retrying…" },
     dismiss: { zh: "知道了", en: "Got it" },
     emptyButUnreadable: { zh: (n: number) => `有 ${n} 条便签文件在，但读不出来——它们没有丢，见上方说明。`, en: (n: number) => `${n} note file(s) exist but could not be read — nothing is lost, see the note above.` },
+    lockedHidden: { zh: (n: number) => `有 ${n} 条加密便签，锁定时搜索不到它们的正文。`, en: (n: number) => `${n} encrypted note(s) are locked, so their text is not searchable.` },
+    unlockToSearch: { zh: "解锁后重新搜索", en: "Unlock and search again" },
   },
   noteCard: {
     emptyNote: { zh: "（空便签）", en: "(empty note)" },
