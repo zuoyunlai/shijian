@@ -314,6 +314,7 @@
       <button
         type="button"
         class="link"
+        disabled={composerDisabled}
         onclick={() => refreshSearchContext()}
       >
         {t("ai.refreshContext")}
@@ -344,7 +345,7 @@
   {/if}
 
   <div class="messages" bind:this={messagesEl} use:assistantLinks>
-    {#if messages.length === 0 && !store.ai.busy}
+    {#if messages.length === 0 && !composerDisabled}
       <p class="empty">{t("ai.empty")}</p>
     {/if}
     {#each messages as message, index (index)}
@@ -920,8 +921,13 @@
     cursor: pointer;
   }
 
-  .link:hover {
+  .link:hover:not(:disabled) {
     text-decoration: underline;
+  }
+
+  .link:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
 
   .hint {
