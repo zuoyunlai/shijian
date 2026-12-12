@@ -120,6 +120,20 @@ describe("matchesFilter on the pinned axis", () => {
   });
 });
 
+describe("matchesFilter on the source axis", () => {
+  it("finds anything with a recorded origin", () => {
+    const clipped = record({});
+    clipped.note.sourceUrl = "https://example.com/a";
+    expect(matchesFilter(clipped, "sourced")).toBe(true);
+
+    const imported = record({});
+    imported.note.sourceApp = "Windows 便笺";
+    expect(matchesFilter(imported, "sourced")).toBe(true);
+
+    expect(matchesFilter(record({}), "sourced")).toBe(false);
+  });
+});
+
 describe("pinnedFirst", () => {
   it("moves pinned notes ahead and keeps the order inside each group", () => {
     const a = record({ relPath: "notes/a.md" });

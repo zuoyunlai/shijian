@@ -20,6 +20,7 @@
     { key: "note", labelKey: "noteList.note" },
     { key: "excerpt", labelKey: "noteList.excerpt" },
     { key: "pinned", labelKey: "noteList.pinned" },
+    { key: "sourced", labelKey: "noteList.sourced" },
   ];
 
   const visible = $derived(visibleNotes());

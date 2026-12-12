@@ -3,14 +3,15 @@
 
 import type { NoteRecord } from "./ipc";
 
-/** Category filter for the note list, plus the excerpt and pinned axes. */
+/** Category filter for the note list, plus the excerpt, pinned and source axes. */
 export type CategoryFilter =
   | "all"
   | "secret"
   | "link"
   | "note"
   | "excerpt"
-  | "pinned";
+  | "pinned"
+  | "sourced";
 
 /**
  * Whether a note belongs under `filter`.
@@ -33,6 +34,13 @@ export function matchesFilter(
   if (filter === "all") return true;
   if (filter === "excerpt") return record.note.excerpt === true;
   if (filter === "pinned") return record.note.pinned === true;
+  if (filter === "sourced") {
+    // Anything with a recorded origin: a clipped page, an imported note, or a
+    // capture whose app was known. This is how the imported batch is found.
+    return Boolean(
+      record.note.sourceUrl || record.note.sourceApp || record.note.sourceTitle,
+    );
+  }
   if (filter === "secret") {
     return record.category === "secret" || record.note.secret === true;
   }

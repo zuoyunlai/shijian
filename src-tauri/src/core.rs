@@ -622,6 +622,22 @@ impl Core {
             })
             .collect();
 
+        // The body/title FTS does not cover the source URL, so a clipped note is
+        // otherwise unfindable by the page it came from.
+        for indexed in self.index.search_source_url(q, LIST_LIMIT) {
+            if records.iter().any(|record| record.rel_path == indexed.rel_path) {
+                continue;
+            }
+            let record = if indexed.note.encrypted {
+                self.record_from_disk(&indexed.rel_path).ok()
+            } else {
+                self.record(indexed.rel_path, indexed.note).ok()
+            };
+            if let Some(record) = record {
+                records.push(record);
+            }
+        }
+
         let needle = q.to_lowercase();
         if !needle.is_empty() && !self.decrypted.is_empty() {
             for (rel, body) in &self.decrypted {
@@ -1182,6 +1198,30 @@ mod tests {
         assert_eq!(c.list().len(), 1);
         c.delete(&rec.rel_path).unwrap();
         assert!(c.list().is_empty());
+    }
+
+    #[test]
+    fn search_finds_notes_by_their_source_url() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(Some("这段正文里没有网址".into()), None).unwrap();
+        c.save(
+            &rec.rel_path,
+            NotePatch {
+                body: "这段正文里没有网址".into(),
+                source_url: Some("https://cookbook.example/chapter-3".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // The body does not contain this string; only the stored source URL does.
+        let hits = c.search("cookbook.example");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rel_path, rec.rel_path);
+
+        // A miss stays a miss.
+        assert!(c.search("nowhere.example").is_empty());
     }
 
     #[test]

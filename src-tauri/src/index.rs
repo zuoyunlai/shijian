@@ -330,6 +330,32 @@ impl Index {
         }
     }
 
+    /// Notes whose stored source URL matches `q`, newest first.
+    ///
+    /// `source_url` is in the `notes` table but not in the FTS index, and adding
+    /// it there would mean rebuilding the virtual table for existing libraries.
+    /// A LIKE query over the column keeps "which page did I take this from"
+    /// answerable without touching the schema.
+    pub fn search_source_url(&self, q: &str, limit: usize) -> Vec<IndexedNote> {
+        self.try_search_source_url(q, limit).unwrap_or_else(|err| {
+            eprintln!("索引读取失败（来源搜索）: {err}");
+            Vec::new()
+        })
+    }
+
+    /// Fallible variant of [`Self::search_source_url`].
+    pub fn try_search_source_url(&self, q: &str, limit: usize) -> rusqlite::Result<Vec<IndexedNote>> {
+        let pattern = format!("%{}%", escape_like(q));
+        self.try_query_notes(
+            &format!(
+                "SELECT {SELECT_COLUMNS} FROM notes n \
+                 WHERE n.source_url LIKE ?1 ESCAPE '\\' \
+                 ORDER BY n.updated DESC, n.path ASC LIMIT ?2"
+            ),
+            params![pattern, limit as i64],
+        )
+    }
+
     /// First note (other than `exclude_path`) whose content hash matches.
     pub fn find_by_hash(&self, hash: &str, exclude_path: &str) -> Option<IndexedNote> {
         self.try_find_by_hash(hash, exclude_path).unwrap_or_else(|err| {

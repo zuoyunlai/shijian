@@ -26,6 +26,7 @@ const dict = {
     note: { zh: "随笔", en: "Notes" },
     excerpt: { zh: "摘录", en: "Excerpts" },
     pinned: { zh: "置顶", en: "Pinned" },
+    sourced: { zh: "有来源", en: "With source" },
     cardFlow: { zh: "卡片流", en: "Cards" },
     timeline: { zh: "时间线", en: "Timeline" },
     todo: { zh: "待办", en: "Todos" },
