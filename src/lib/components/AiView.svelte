@@ -14,6 +14,7 @@
     openSettings,
     organizeCurrent,
     refreshAiStatus,
+    requestUnlock,
     saveResultAsCard,
     saveSettings,
     setAiContext,
@@ -25,8 +26,8 @@
   let messagesEl = $state<HTMLDivElement | null>(null);
   /** Context the user picked that still waits for the "clear chat" confirmation. */
   let pendingContext = $state<AiContextKind | null>(null);
-  /** The first-send notice is showing; the pending text stays in the composer. */
-  let noticePending = $state(false);
+  /** Outbound action waiting for the provider notice acknowledgement. */
+  let pendingAction = $state<(() => void | Promise<void>) | null>(null);
   let saving = $state(false);
   let saved = $state(false);
   let appended = $state(false);
@@ -34,6 +35,7 @@
   const messages = $derived(store.ai.messages);
   const result = $derived(store.ai.result);
   const resultData = $derived(result?.result ?? null);
+  const lastMeta = $derived(store.ai.lastMeta);
   /** The action row only applies to a single-note context. */
   const noteContext = $derived(
     store.ai.context.kind === "note" && store.ai.context.relPath !== null,
@@ -47,10 +49,18 @@
       resultApplies &&
       (resultData.summary.trim().length > 0 || resultData.todos.length > 0),
   );
-  const notConfigured = $derived(store.settings?.ai?.enabled === false);
+  const notEnabled = $derived(store.settings?.ai?.enabled === false);
   const vaultLocked = $derived(store.ai.status?.vaultLocked === true);
+  /** Enabled but keyless/model-less: the backend reports `ready === false`. */
+  const notReady = $derived(
+    !notEnabled &&
+      !vaultLocked &&
+      store.ai.status !== null &&
+      !store.ai.status.ready,
+  );
+  const unavailable = $derived(notEnabled || notReady);
   const composerDisabled = $derived(
-    store.ai.busy || notConfigured || vaultLocked,
+    store.ai.busy || unavailable || vaultLocked,
   );
   const noticeFingerprintValue = $derived(
     store.settings?.ai
@@ -106,12 +116,17 @@
   }
 
   function chooseContext(kind: AiContextKind): void {
-    if (kind === store.ai.context.kind) {
+    const sameKind = kind === store.ai.context.kind;
+    // Re-selecting "current note" retargets it; the frozen path may be stale.
+    const changed =
+      !sameKind ||
+      (kind === "note" && store.ai.context.relPath !== store.editingPath);
+    if (!changed) {
       pendingContext = null;
       return;
     }
-    // A transcript belongs to its context; ask before discarding it.
-    if (store.ai.messages.length > 0) {
+    // A transcript or result belongs to its context; ask before discarding.
+    if (store.ai.messages.length > 0 || store.ai.result !== null) {
       pendingContext = kind;
       return;
     }
@@ -126,38 +141,63 @@
   }
 
   function refreshSearchContext(): void {
+    // Re-freezing the search hits is a context change too.
+    if (store.ai.messages.length > 0 || store.ai.result !== null) {
+      pendingContext = "search";
+      return;
+    }
     setAiContext("search");
   }
 
   function clearChat(): void {
     clearAiChat();
     pendingContext = null;
-    noticePending = false;
+    pendingAction = null;
+  }
+
+  /** Every outbound action (chat, organize, todos) passes the notice gate. */
+  function noticeGate(action: () => void | Promise<void>): boolean {
+    if (!noticeNeeded) return true;
+    pendingAction = action;
+    return false;
   }
 
   async function send(): Promise<void> {
     const text = input.trim();
     if (!text || composerDisabled) return;
-    if (noticeNeeded) {
-      // Reuse the composer text once the user accepts the notice.
-      noticePending = true;
-      return;
-    }
+    if (!noticeGate(() => doSend(text))) return;
+    await doSend(text);
+  }
+
+  async function doSend(text: string): Promise<void> {
     input = "";
     await askAi(text);
   }
 
   async function confirmNotice(): Promise<void> {
     if (!store.settings?.ai || !noticeFingerprintValue) return;
-    const text = input.trim();
-    noticePending = false;
+    const action = pendingAction;
+    pendingAction = null;
     const ok = await saveSettings({
       ...store.settings,
       ai: { ...store.settings.ai, noticeAckFor: noticeFingerprintValue },
     });
-    if (!ok || !text) return;
-    input = "";
-    await askAi(text);
+    if (!ok) return;
+    await action?.();
+  }
+
+  function summarize(): void {
+    if (composerDisabled) return;
+    const run = (): Promise<void> => organizeCurrent();
+    if (!noticeGate(run)) return;
+    void run();
+  }
+
+  function extractTodos(): void {
+    if (composerDisabled) return;
+    const run = (): Promise<void> => extractTodosCurrent();
+    if (!noticeGate(run)) return;
+    void run();
   }
 
   function onComposerKeyDown(event: KeyboardEvent): void {
@@ -282,6 +322,21 @@
     {#if store.ai.busy}
       <div class="msg assistant typing">{t("ai.generating")}</div>
     {/if}
+    {#if lastMeta}
+      <div class="meta">
+        {#if lastMeta.promptTokens !== null || lastMeta.completionTokens !== null}
+          <span>
+            {t("ai.usage", lastMeta.promptTokens ?? 0, lastMeta.completionTokens ?? 0)}
+          </span>
+        {/if}
+        {#if lastMeta.skippedEncrypted > 0}
+          <span>{t("ai.skippedEncrypted")}</span>
+        {/if}
+        {#if lastMeta.truncated}
+          <span>{t("ai.truncated")}</span>
+        {/if}
+      </div>
+    {/if}
   </div>
 
   {#if result}
@@ -297,7 +352,7 @@
           <div class="result-section">
             <span class="result-label">{t("ai.resultKeywords")}</span>
             <div class="chips">
-              {#each resultData.keywords as keyword (keyword)}
+              {#each resultData.keywords as keyword, keywordIndex (keywordIndex)}
                 <span class="chip">{keyword}</span>
               {/each}
             </div>
@@ -307,7 +362,7 @@
           <div class="result-section">
             <span class="result-label">{t("ai.resultTodos")}</span>
             <ul class="todos">
-              {#each resultData.todos as todo (todo)}
+              {#each resultData.todos as todo, todoIndex (todoIndex)}
                 <li>{todo}</li>
               {/each}
             </ul>
@@ -360,23 +415,34 @@
       <button
         type="button"
         class="button"
-        onclick={() => void organizeCurrent()}
-        disabled={store.ai.busy}
+        onclick={() => summarize()}
+        disabled={composerDisabled}
       >
         {t("ai.summarize")}
       </button>
       <button
         type="button"
         class="button"
-        onclick={() => void extractTodosCurrent()}
-        disabled={store.ai.busy}
+        onclick={() => extractTodos()}
+        disabled={composerDisabled}
       >
         {t("ai.extractTodos")}
       </button>
     </div>
   {/if}
 
-  {#if notConfigured}
+  {#if vaultLocked}
+    <div class="notice">
+      <span>{t("ai.locked")} {t("ai.unlockHint")}</span>
+      <button
+        type="button"
+        class="link"
+        onclick={() => requestUnlock()}
+      >
+        {t("vault.unlockAction")}
+      </button>
+    </div>
+  {:else if notEnabled}
     <div class="notice">
       <span>{t("ai.notConfigured")}</span>
       <button
@@ -387,13 +453,20 @@
         {t("ai.goSettings")}
       </button>
     </div>
-  {:else if vaultLocked}
+  {:else if notReady}
     <div class="notice">
-      <span>{t("ai.locked")}</span>
+      <span>{t("ai.notReady")}</span>
+      <button
+        type="button"
+        class="link"
+        onclick={() => void openSettings()}
+      >
+        {t("ai.goSettings")}
+      </button>
     </div>
   {/if}
 
-  {#if noticePending}
+  {#if pendingAction}
     <div class="notice warn-notice">
       <strong>{t("ai.noticeTitle")}</strong>
       <p>{t("ai.noticeBody", store.settings?.ai?.provider ?? "")}</p>
@@ -408,7 +481,7 @@
         <button
           type="button"
           class="ghost"
-          onclick={() => (noticePending = false)}
+          onclick={() => (pendingAction = null)}
         >
           {t("ai.noticeCancel")}
         </button>
@@ -602,6 +675,14 @@
   .msg.typing {
     color: var(--muted-foreground);
     font-style: italic;
+  }
+
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    color: var(--muted-foreground);
+    font-size: 11px;
   }
 
   .msg.assistant :global(p) {

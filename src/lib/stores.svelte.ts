@@ -30,6 +30,14 @@ export type AiContextKind = "none" | "note" | "search";
 /** Category filter for the note list (`record.category`), plus excerpt. */
 export type CategoryFilter = "all" | "secret" | "link" | "note" | "excerpt";
 
+/** Usage/skip info from the last chat reply, surfaced under the transcript. */
+export interface AiChatMeta {
+  promptTokens: number | null;
+  completionTokens: number | null;
+  skippedEncrypted: number;
+  truncated: boolean;
+}
+
 export const store = $state({
   notes: [] as NoteRecord[],
   settings: null as AppSettings | null,
@@ -74,6 +82,8 @@ export const store = $state({
     result: null as OrganizeReply | null,
     /** `relPath` of the note `result` was generated from; guards apply. */
     resultSource: null as string | null,
+    /** Usage/skip info from the last chat reply; cleared with the chat. */
+    lastMeta: null as AiChatMeta | null,
   },
 });
 
@@ -455,6 +465,21 @@ export async function openAi(): Promise<void> {
   } catch (error) {
     store.error = describeError(error);
   }
+  // "This note" context is frozen; follow the note that is now open. A
+  // transcript or result belongs to the old target, so it is dropped.
+  if (
+    store.ai.context.kind === "note" &&
+    store.ai.context.relPath !== store.editingPath
+  ) {
+    if (store.ai.messages.length > 0 || store.ai.result !== null) {
+      clearAiChat();
+    }
+    store.ai.context = {
+      kind: "note",
+      relPath: store.editingPath,
+      searchPaths: [],
+    };
+  }
   store.screen = "ai";
   await refreshAiStatus();
 }
@@ -526,12 +551,19 @@ export async function askAi(text: string): Promise<void> {
   store.error = null;
   store.ai.messages.push({ role: "user", content });
   store.ai.busy = true;
+  store.ai.lastMeta = null;
   const seq = ++aiSeq;
   const relPaths = aiContextPaths();
   try {
     const reply = await ipc.aiChat([...store.ai.messages], relPaths);
     if (seq === aiSeq) {
       store.ai.messages.push({ role: "assistant", content: reply.content });
+      store.ai.lastMeta = {
+        promptTokens: reply.usage?.promptTokens ?? null,
+        completionTokens: reply.usage?.completionTokens ?? null,
+        skippedEncrypted: reply.skippedEncrypted,
+        truncated: reply.truncated,
+      };
     }
   } catch (error) {
     if (seq === aiSeq) store.error = describeError(error);
@@ -670,6 +702,7 @@ export function clearAiChat(): void {
   store.ai.result = null;
   store.ai.resultSource = null;
   store.ai.busy = false;
+  store.ai.lastMeta = null;
 }
 
 /** Drop the transcript and re-read status (vault lock / data-dir switch). */
