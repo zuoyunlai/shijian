@@ -187,7 +187,7 @@ mod platform {
         }
 
         let path = String::from_utf16_lossy(&buffer[..size as usize]);
-        path.rsplit(|c| c == '\\' || c == '/')
+        path.rsplit(['\\', '/'])
             .next()
             .unwrap_or(&path)
             .to_owned()

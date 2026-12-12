@@ -62,15 +62,6 @@ pub fn classify(body: &str) -> Category {
     Category::Note
 }
 
-/// Default sticky color for a category.
-pub fn default_color(c: Category) -> &'static str {
-    match c {
-        Category::Secret => "purple",
-        Category::Link => "blue",
-        Category::Note => "yellow",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +79,5 @@ mod tests {
         assert!(matches!(classify("https://cocodot.co/api/ai/v1"), Category::Link));
         assert!(matches!(classify("今天想到一个点子：做一个便签侧板"), Category::Note));
         assert!(matches!(classify("看这个 https://example.com 挺好"), Category::Note)); // 混文本
-        assert_eq!(default_color(Category::Secret), "purple");
     }
 }

@@ -521,7 +521,7 @@ impl Core {
         let field_empty = |value: &Option<String>| {
             value
                 .as_deref()
-                .map_or(true, |text| text.trim().is_empty())
+                .is_none_or(|text| text.trim().is_empty())
         };
         let source_empty = field_empty(&note.source_url)
             && field_empty(&note.source_title)

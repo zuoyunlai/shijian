@@ -131,13 +131,13 @@ pub(crate) fn watch_root(app: &AppHandle, root: PathBuf) {
             // Our own autosaves/renames are already reflected in the index;
             // reacting to them would rebuild and reload on every keystroke burst.
             let mut self_write = false;
-            if let Some(state) = handle.try_state::<AppState>() {
-                if let Ok(mut core) = state.core.lock() {
-                    if core.is_self_write(&paths) {
-                        self_write = true;
-                    } else {
-                        core.rebuild_index();
-                    }
+            if let Some(state) = handle.try_state::<AppState>()
+                && let Ok(mut core) = state.core.lock()
+            {
+                if core.is_self_write(&paths) {
+                    self_write = true;
+                } else {
+                    core.rebuild_index();
                 }
             }
             if !self_write {
@@ -145,10 +145,10 @@ pub(crate) fn watch_root(app: &AppHandle, root: PathBuf) {
             }
         },
     );
-    if let Some(state) = app.try_state::<AppState>() {
-        if let Some(previous) = state.watcher.lock().unwrap().replace(watcher) {
-            previous.stop();
-        }
+    if let Some(state) = app.try_state::<AppState>()
+        && let Some(previous) = state.watcher.lock().unwrap().replace(watcher)
+    {
+        previous.stop();
     }
 }
 

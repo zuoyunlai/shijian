@@ -108,7 +108,7 @@ pub fn find_configs(dir: &Path) -> Vec<PathBuf> {
             Some((modified, entry.path()))
         })
         .collect();
-    configs.sort_by(|a, b| b.0.cmp(&a.0));
+    configs.sort_by_key(|a| std::cmp::Reverse(a.0));
     configs.into_iter().map(|(_, path)| path).collect()
 }
 

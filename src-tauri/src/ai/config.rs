@@ -50,8 +50,6 @@ pub fn normalize_base_url(url: &str) -> String {
 
 #[derive(Debug, Error)]
 pub enum AiKeyError {
-    #[error("AI 密钥未配置")]
-    NotConfigured,
     #[error("保险箱已锁定")]
     Locked,
     #[error("AI 密钥已损坏")]
