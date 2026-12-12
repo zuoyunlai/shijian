@@ -33,6 +33,19 @@ export function defaultAiSettingsFor(provider: AiProvider): {
 
 const SUMMARY_MARKER = "> AI 摘要：";
 
+/**
+ * An organize result may only be applied to the note it was generated from:
+ * both paths must be present and identical.
+ */
+export function canApplyResult(
+  resultSource: string | null,
+  editingPath: string | null,
+): boolean {
+  return (
+    resultSource !== null && editingPath !== null && resultSource === editingPath
+  );
+}
+
 /** Render an organize result as Markdown, omitting empty sections. */
 export function resultMarkdown(result: OrganizeResult): string {
   const parts: string[] = [];

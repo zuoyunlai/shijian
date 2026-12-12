@@ -5,7 +5,7 @@
 import * as ipc from "./ipc";
 import { SvelteSet } from "svelte/reactivity";
 import { applyAppearance } from "./theme";
-import { appendSummary, appendTodos, resultMarkdown } from "./ai";
+import { appendSummary, appendTodos, canApplyResult, resultMarkdown } from "./ai";
 import type {
   AiStatus,
   AppSettings,
@@ -72,6 +72,8 @@ export const store = $state({
     },
     busy: false,
     result: null as OrganizeReply | null,
+    /** `relPath` of the note `result` was generated from; guards apply. */
+    resultSource: null as string | null,
   },
 });
 
@@ -433,6 +435,8 @@ export async function collapsePanel(): Promise<void> {
 
 /** In-flight chat replies are dropped once the chat is reset or retargeted. */
 let aiSeq = 0;
+/** In-flight organize/todos replies are dropped once the preview is cleared. */
+let aiResultSeq = 0;
 
 /** Read the assistant's configuration/readiness. */
 export async function refreshAiStatus(): Promise<void> {
@@ -457,6 +461,9 @@ export async function openAi(): Promise<void> {
 
 export function closeAi(): void {
   store.screen = "notes";
+  aiResultSeq++;
+  store.ai.result = null;
+  store.ai.resultSource = null;
 }
 
 /**
@@ -538,10 +545,14 @@ export async function organizeCurrent(): Promise<void> {
   const relPath = store.editingPath;
   if (!relPath) return;
   store.error = null;
+  const seq = ++aiResultSeq;
   try {
-    store.ai.result = await ipc.aiOrganize(relPath);
+    const reply = await ipc.aiOrganize(relPath);
+    if (seq !== aiResultSeq) return;
+    store.ai.result = reply;
+    store.ai.resultSource = relPath;
   } catch (error) {
-    store.error = describeError(error);
+    if (seq === aiResultSeq) store.error = describeError(error);
   }
 }
 
@@ -550,21 +561,36 @@ export async function extractTodosCurrent(): Promise<void> {
   const relPath = store.editingPath;
   if (!relPath) return;
   store.error = null;
+  const seq = ++aiResultSeq;
   try {
     const reply = await ipc.aiExtractTodos(relPath);
+    if (seq !== aiResultSeq) return;
     store.ai.result = {
       result: { summary: "", keywords: [], todos: reply.todos },
       raw: reply.raw,
     };
+    store.ai.resultSource = relPath;
   } catch (error) {
-    store.error = describeError(error);
+    if (seq === aiResultSeq) store.error = describeError(error);
   }
 }
 
+/** Guard message when the previewed result no longer belongs to the open note. */
+const AI_RESULT_STALE = "AI 结果来自另一条便签，已失效";
+
 /** Append (or replace) the AI summary callout in the open note. */
 export async function applySummary(): Promise<void> {
+  store.error = null;
   const relPath = store.editingPath;
-  const summary = store.ai.result?.result?.summary?.trim();
+  if (!store.ai.result) {
+    store.error = "暂无 AI 结果可应用";
+    return;
+  }
+  if (!canApplyResult(store.ai.resultSource, relPath)) {
+    store.error = AI_RESULT_STALE;
+    return;
+  }
+  const summary = store.ai.result.result?.summary?.trim();
   const record = relPath ? editingNote() : null;
   if (!relPath || !summary || !record) return;
   await saveNote(relPath, { body: appendSummary(record.body, summary) });
@@ -572,8 +598,17 @@ export async function applySummary(): Promise<void> {
 
 /** Append the result's todos to the open note, skipping existing tasks. */
 export async function applyTodos(): Promise<void> {
+  store.error = null;
   const relPath = store.editingPath;
-  const todos = store.ai.result?.result?.todos ?? [];
+  if (!store.ai.result) {
+    store.error = "暂无 AI 结果可应用";
+    return;
+  }
+  if (!canApplyResult(store.ai.resultSource, relPath)) {
+    store.error = AI_RESULT_STALE;
+    return;
+  }
+  const todos = store.ai.result.result?.todos ?? [];
   const record = relPath ? editingNote() : null;
   if (!relPath || !todos.length || !record) return;
   await saveNote(relPath, { body: appendTodos(record.body, todos) });
@@ -623,8 +658,10 @@ export function saveResultAsCard(): Promise<NoteRecord | null> {
 
 export function clearAiChat(): void {
   aiSeq++;
+  aiResultSeq++;
   store.ai.messages = [];
   store.ai.result = null;
+  store.ai.resultSource = null;
   store.ai.busy = false;
 }
 

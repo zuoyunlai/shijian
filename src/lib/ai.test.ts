@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { appendSummary, appendTodos, noticeFingerprint, resultMarkdown } from "./ai";
+import {
+  appendSummary,
+  appendTodos,
+  canApplyResult,
+  noticeFingerprint,
+  resultMarkdown,
+} from "./ai";
 
 describe("ai helpers", () => {
   it("fingerprints provider and normalized base url", () => {
@@ -23,5 +29,13 @@ describe("ai helpers", () => {
     const body = "- [ ] buy milk\n- [x] done";
     expect(appendTodos(body, ["buy milk", "write report"]))
       .toBe("- [ ] buy milk\n- [x] done\n- [ ] write report");
+  });
+
+  it("only applies a result to its source note", () => {
+    expect(canApplyResult("a.md", "a.md")).toBe(true);
+    expect(canApplyResult("a.md", "b.md")).toBe(false);
+    expect(canApplyResult(null, "a.md")).toBe(false);
+    expect(canApplyResult("a.md", null)).toBe(false);
+    expect(canApplyResult(null, null)).toBe(false);
   });
 });
