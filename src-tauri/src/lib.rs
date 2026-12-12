@@ -457,6 +457,10 @@ pub fn run() {
             commands::default_data_dir,
             commands::scan_data_dir,
             commands::init_data_dir,
+            ai::commands::ai_status,
+            ai::commands::ai_set_key,
+            ai::commands::ai_clear_key,
+            ai::commands::ai_test,
             window::set_panel_expanded,
         ])
         .run(tauri::generate_context!())
