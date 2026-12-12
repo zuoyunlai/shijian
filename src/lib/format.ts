@@ -38,3 +38,11 @@ export function previewText(body: string, maxLen: number): string {
   if (text.length <= maxLen) return text;
   return `${text.slice(0, Math.max(0, maxLen))}…`;
 }
+
+/** File name of the first `attachments/...` image referenced by `body`. */
+export function firstAttachmentImage(body: string): string | null {
+  const match = /!\[[^\]]*\]\((attachments[\\/][^)\s]+)\)/.exec(body);
+  if (!match) return null;
+  const segments = match[1].replaceAll("\\", "/").split("/");
+  return segments.pop() ?? null;
+}

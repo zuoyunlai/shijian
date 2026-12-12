@@ -1,10 +1,16 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-  import { copySensitive, type Note, type NoteRecord } from "$lib/ipc";
+  import {
+    attachmentDataUrl,
+    copySensitive,
+    type Note,
+    type NoteRecord,
+  } from "$lib/ipc";
   import { requestUnlock } from "$lib/stores.svelte";
   import { colorFor } from "$lib/colors";
-  import { formatCardTime, previewText } from "$lib/format";
+  import { firstAttachmentImage, formatCardTime, previewText } from "$lib/format";
+  import { imageMime } from "$lib/editor";
   import CardMenu from "./CardMenu.svelte";
   import { t } from "$lib/i18n.svelte";
 
@@ -43,11 +49,36 @@
   const sensitive = $derived(
     record.note.secret || record.encrypted || record.category === "secret",
   );
+  const textPreview = $derived(previewText(record.body, 90));
+  const imageName = $derived(
+    locked ? null : firstAttachmentImage(record.body),
+  );
   const preview = $derived(
     locked
       ? t("vault.masked")
-      : previewText(record.body, 90) || t("noteCard.emptyNote"),
+      : textPreview || (imageName ? "" : t("noteCard.emptyNote")),
   );
+
+  /** Thumbnail for an image-only note, read through the backend (works for
+   * encrypted notes too: the attachment is decrypted in memory). */
+  let thumb = $state<string | null>(null);
+
+  $effect(() => {
+    const name = imageName;
+    thumb = null;
+    if (!name) return;
+    let cancelled = false;
+    attachmentDataUrl(record.relPath, name, imageMime(name))
+      .then((url) => {
+        if (!cancelled) thumb = url;
+      })
+      .catch(() => {
+        if (!cancelled) thumb = null;
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
 
   /** A locked note asks for the master password before opening. */
   function open(): void {
@@ -131,7 +162,16 @@
         <span class="dup" title={t("noteCard.duplicateTitle")}>{t("noteCard.duplicateBadge")}</span>
       {/if}
     </span>
-    <span class="preview">{preview}</span>
+    {#if preview}
+      <span class="preview">{preview}</span>
+    {/if}
+    {#if imageName && !locked && !textPreview}
+      {#if thumb}
+        <img class="thumb" src={thumb} alt="" />
+      {:else}
+        <span class="preview">{t("noteCard.imageOnly")}</span>
+      {/if}
+    {/if}
   </button>
 
   <div class="actions">
@@ -279,6 +319,15 @@
     line-clamp: 4;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+
+  .thumb {
+    display: block;
+    max-width: 100%;
+    max-height: 140px;
+    margin-top: 6px;
+    border-radius: 8px;
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 8%, transparent);
   }
 
   .actions {

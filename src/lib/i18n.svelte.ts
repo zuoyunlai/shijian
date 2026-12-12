@@ -35,6 +35,7 @@ const dict = {
   },
   noteCard: {
     emptyNote: { zh: "（空便签）", en: "(empty note)" },
+    imageOnly: { zh: "图片", en: "Image" },
     excerpt: { zh: "摘录", en: "Excerpt" },
     copied: { zh: "已复制", en: "Copied" },
     copyFailed: { zh: "复制失败", en: "Copy failed" },
