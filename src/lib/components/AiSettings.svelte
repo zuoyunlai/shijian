@@ -137,7 +137,7 @@
     savingKey = true;
     try {
       // Remembering needs a configured vault; the switch is disabled otherwise.
-      const status = await aiSetKey(key.trim(), remember && vaultConfigured);
+      const status = await aiSetKey("chat", key.trim(), remember && vaultConfigured);
       store.ai.status = status;
       key = "";
       keyMessage = t("aiSettings.saved");
@@ -155,7 +155,7 @@
     keyMessage = null;
     keyError = null;
     try {
-      await aiClearKey();
+      await aiClearKey("chat");
       key = "";
       await refreshAiStatus();
     } catch (error) {

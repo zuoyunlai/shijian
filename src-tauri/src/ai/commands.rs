@@ -11,9 +11,11 @@ use super::config::{self, AiKey, normalize_base_url};
 use super::context::{self, ContextBundle};
 use super::prompt::{self, OrganizeResult};
 use crate::AppState;
-use crate::settings::AiSettings;
+use crate::settings::{AiRoleConfig, AiRoleKind, AiSettings};
 
 const REMEMBER_HINT: &str = "请先设置并解锁保险箱，或选择仅本次会话使用";
+const MODEL_HINT: &str = "请先配置 AI 模型";
+const USE_CHAT_HINT: &str = "该角色使用通用模型的服务商，请设置通用模型的密钥";
 
 /// Settings 界面看到的 AI 状态。`key_state` 为 `session` / `stored` /
 /// `locked` / `none`。
@@ -28,6 +30,11 @@ pub struct AiStatus {
     pub key_state: String,
     pub ready: bool,
     pub vault_locked: bool,
+    pub embedding_ready: bool,
+    pub fast_ready: bool,
+    pub semantic_model: String,
+    pub embedding_notice_accepted: bool,
+    pub fast_notice_accepted: bool,
 }
 
 /// 对话回复，附带上下文组装时的跳过/截断统计。
@@ -61,8 +68,28 @@ fn current_settings(state: &AppState) -> AiSettings {
     state.settings.lock().unwrap().ai.clone()
 }
 
-fn session_key(state: &AppState) -> Option<AiKey> {
-    state.ai_session.lock().unwrap().clone()
+/// Whitelist role names coming from the frontend; absent means chat.
+fn parse_role(role: Option<String>) -> Result<String, String> {
+    match role.as_deref() {
+        None | Some("chat") => Ok("chat".into()),
+        Some("embedding") => Ok("embedding".into()),
+        Some("fast") => Ok("fast".into()),
+        Some(other) => Err(format!("未知的 AI 角色：{other}")),
+    }
+}
+
+fn session_key(state: &AppState, role: &str) -> Option<AiKey> {
+    state.ai_session.lock().unwrap().get(role).cloned()
+}
+
+/// Candidate key roles for a resolved config: the role's own key first, then
+/// the chat key (deduped when the role inherits chat).
+fn key_roles(cfg: &AiRoleConfig) -> Vec<&'static str> {
+    if cfg.key_role == "chat" {
+        vec!["chat"]
+    } else {
+        vec![cfg.key_role, "chat"]
+    }
 }
 
 /// 配置过保险箱但当前锁定才算“锁定”：从未配置的保险箱不算。
@@ -96,25 +123,85 @@ fn keyless(provider: &str) -> bool {
 }
 
 fn key_state(state: &AppState, vault_locked: bool) -> String {
-    let session = can_use_session(vault_locked) && session_key(state).is_some();
+    let session = can_use_session(vault_locked) && session_key(state, "chat").is_some();
     let has_stored = if vault_locked {
         false
     } else {
         let root = state.root.lock().unwrap().clone();
         let core = state.core.lock().unwrap();
-        core.vault.is_unlocked() && matches!(config::load_stored(&root, &core.vault), Ok(Some(_)))
+        core.vault.is_unlocked()
+            && matches!(config::load_role(&root, &core.vault, "chat"), Ok(Some(_)))
     };
     key_state_for(session, vault_locked, has_stored).into()
+}
+
+/// Config-only readiness: enabled and a fully resolved role. Lock state and
+/// keys are combined separately in [`status`].
+fn role_config_ready(ai: &AiSettings, kind: AiRoleKind) -> bool {
+    ai.enabled && ai.role(kind).is_some()
+}
+
+/// Whether a usable key exists (session or stored) for `cfg`, or the provider
+/// is keyless. Never returns an error, so it is safe for status reporting.
+fn role_has_key(state: &AppState, _ai: &AiSettings, cfg: &AiRoleConfig) -> bool {
+    let roles = key_roles(cfg);
+    {
+        let session = state.ai_session.lock().unwrap();
+        for role in &roles {
+            if session
+                .get(*role)
+                .is_some_and(|key| key.matches(&cfg.provider, &cfg.base_url))
+            {
+                return true;
+            }
+        }
+    }
+    let root = state.root.lock().unwrap().clone();
+    let core = state.core.lock().unwrap();
+    if core.vault.is_unlocked() {
+        for role in &roles {
+            if let Ok(Some(key)) = config::load_role(&root, &core.vault, role)
+                && key.matches(&cfg.provider, &cfg.base_url)
+            {
+                return true;
+            }
+        }
+    }
+    keyless(&cfg.provider)
 }
 
 fn status(state: &AppState) -> AiStatus {
     let ai = current_settings(state);
     let vault_locked = vault_locked(state);
     let key_state = key_state(state, vault_locked);
-    let ready = ai.enabled
-        && !vault_locked
-        && !ai.model.trim().is_empty()
-        && (keyless(&ai.provider) || matches!(key_state.as_str(), "stored" | "session"));
+    let chat = ai.role(AiRoleKind::Chat);
+    let embedding = ai.role(AiRoleKind::Embedding);
+    let fast = ai.role(AiRoleKind::Fast);
+    let ready = !vault_locked
+        && role_config_ready(&ai, AiRoleKind::Chat)
+        && chat
+            .as_ref()
+            .is_some_and(|cfg| role_has_key(state, &ai, cfg));
+    let embedding_ready = !vault_locked
+        && role_config_ready(&ai, AiRoleKind::Embedding)
+        && embedding
+            .as_ref()
+            .is_some_and(|cfg| role_has_key(state, &ai, cfg));
+    let fast_ready = !vault_locked
+        && role_config_ready(&ai, AiRoleKind::Fast)
+        && fast
+            .as_ref()
+            .is_some_and(|cfg| role_has_key(state, &ai, cfg));
+    let semantic_model = embedding
+        .as_ref()
+        .map(|cfg| cfg.model.clone())
+        .unwrap_or_default();
+    let embedding_notice_accepted = embedding
+        .as_ref()
+        .is_some_and(|cfg| ai.notice_accepted(&cfg.provider, &cfg.base_url));
+    let fast_notice_accepted = fast
+        .as_ref()
+        .is_some_and(|cfg| ai.notice_accepted(&cfg.provider, &cfg.base_url));
     AiStatus {
         enabled: ai.enabled,
         provider: ai.provider,
@@ -124,6 +211,11 @@ fn status(state: &AppState) -> AiStatus {
         key_state,
         ready,
         vault_locked,
+        embedding_ready,
+        fast_ready,
+        semantic_model,
+        embedding_notice_accepted,
+        fast_notice_accepted,
     }
 }
 
@@ -132,32 +224,65 @@ pub fn ai_status(state: State<'_, AppState>) -> AiStatus {
     status(&state)
 }
 
-/// 保存 API key。密钥与*当前*的 `provider` + `base_url` 绑定；`remember`
-/// 需要已配置且解锁的保险箱，否则只留在本次会话的内存里。
+/// The non-chat role inherits the chat connection when `use_chat` is on.
+fn role_uses_chat(ai: &AiSettings, role: &str) -> bool {
+    match role {
+        "embedding" => ai.embedding.use_chat,
+        "fast" => ai.fast.use_chat,
+        _ => false,
+    }
+}
+
+/// Provider/base URL a role's key is bound to.
+fn role_endpoint(ai: &AiSettings, role: &str) -> (String, String) {
+    match role {
+        "embedding" if !ai.embedding.use_chat => {
+            (ai.embedding.provider.clone(), ai.embedding.base_url.clone())
+        }
+        "fast" if !ai.fast.use_chat => (ai.fast.provider.clone(), ai.fast.base_url.clone()),
+        _ => (ai.provider.clone(), ai.base_url.clone()),
+    }
+}
+
+/// 保存某个角色的 API key。密钥与该角色*当前*的 `provider` + `base_url`
+/// 绑定；`remember` 需要已配置且解锁的保险箱，否则只留在本次会话的内存里。
 #[tauri::command]
 pub fn ai_set_key(
     state: State<'_, AppState>,
+    role: Option<String>,
     key: String,
     remember: bool,
 ) -> Result<AiStatus, String> {
+    let role = parse_role(role)?;
     let ai = current_settings(&state);
+    if role_uses_chat(&ai, &role) {
+        return Err(USE_CHAT_HINT.into());
+    }
+    let (provider, base_url) = role_endpoint(&ai, &role);
     let secret = key.trim();
     if secret.is_empty() {
-        if !keyless(&ai.provider) {
+        if !keyless(&provider) {
             return Err("请输入 API key".into());
         }
         // 无需密钥的服务商（Ollama / 自定义）：空 key 等同“不使用密钥”。只清
-        // 会话副本；remember 时连同落盘副本一起清掉，不留下无意义的空密钥。
-        state.ai_session.lock().unwrap().take();
+        // 该角色的会话副本；remember 时连同落盘副本一起清掉。
+        state.ai_session.lock().unwrap().remove(&role);
         if remember {
             let root = state.root.lock().unwrap().clone();
-            config::clear_stored(&root).map_err(|err| format!("清除 AI 密钥失败：{err}"))?;
+            {
+                let core = state.core.lock().unwrap();
+                if !core.vault.is_configured() || !core.vault.is_unlocked() {
+                    return Err(REMEMBER_HINT.into());
+                }
+                config::clear_stored(&root, &core.vault, &role)
+                    .map_err(|err| format!("清除 AI 密钥失败：{err}"))?;
+            }
         }
         return Ok(status(&state));
     }
     let ai_key = AiKey {
-        provider: ai.provider.clone(),
-        base_url: normalize_base_url(&ai.base_url),
+        provider,
+        base_url: normalize_base_url(&base_url),
         api_key: secret.to_string(),
     };
 
@@ -167,67 +292,93 @@ pub fn ai_set_key(
         if !core.vault.is_configured() || !core.vault.is_unlocked() {
             return Err(REMEMBER_HINT.into());
         }
-        config::save_stored(&root, &core.vault, &ai_key).map_err(|err| err.to_string())?;
+        config::save_stored(&root, &core.vault, &role, &ai_key).map_err(|err| err.to_string())?;
         drop(core);
-        *state.ai_session.lock().unwrap() = None;
+        // The key now lives on disk; the session copy is redundant.
+        state.ai_session.lock().unwrap().remove(&role);
     } else {
-        *state.ai_session.lock().unwrap() = Some(ai_key);
+        state.ai_session.lock().unwrap().insert(role, ai_key);
     }
 
     Ok(status(&state))
 }
 
-/// 清空会话密钥与落盘密钥。
+/// 清空某个角色的会话密钥与落盘密钥。
 #[tauri::command]
-pub fn ai_clear_key(state: State<'_, AppState>) -> Result<(), String> {
-    *state.ai_session.lock().unwrap() = None;
+pub fn ai_clear_key(state: State<'_, AppState>, role: Option<String>) -> Result<(), String> {
+    let role = parse_role(role)?;
+    state.ai_session.lock().unwrap().remove(&role);
     let root = state.root.lock().unwrap().clone();
-    config::clear_stored(&root).map_err(|err| format!("清除 AI 密钥失败：{err}"))
+    let core = state.core.lock().unwrap();
+    config::clear_stored(&root, &core.vault, &role).map_err(|err| match err {
+        config::AiKeyError::Locked => "保险箱已锁定".into(),
+        other => format!("清除 AI 密钥失败：{other}"),
+    })
 }
 
-/// 解析当前可用的 key：会话优先，其次落盘；无需密钥的服务商允许没有 key。
-/// 返回的 key 必须仍与当前 `provider` + `base_url` 绑定。
-fn resolve_key(state: &AppState, ai: &AiSettings) -> Result<Option<AiKey>, String> {
+/// 解析某个角色当前可用的 key：按 [`key_roles`] 顺序先会话后落盘；无需密钥
+/// 的服务商允许没有 key。返回的 key 必须仍与角色当前 `provider` + `base_url` 绑定。
+fn resolve_role_key(
+    state: &AppState,
+    ai: &AiSettings,
+    kind: AiRoleKind,
+) -> Result<Option<AiKey>, String> {
     // 锁定优先：会话密钥在锁定时必须失效，即使清空逻辑尚未执行也不能使用。
     let locked = vault_locked(state);
     if !can_use_session(locked) {
         return Err(AiError::Locked.to_string());
     }
 
-    let key = match session_key(state) {
-        Some(key) => Some(key),
-        None => {
-            let root = state.root.lock().unwrap().clone();
-            let core = state.core.lock().unwrap();
-            if core.vault.is_configured() && !core.vault.is_unlocked() {
-                return Err(AiError::Locked.to_string());
-            }
-            if core.vault.is_unlocked() {
-                config::load_stored(&root, &core.vault).map_err(|err| err.to_string())?
-            } else {
-                None
-            }
-        }
-    };
+    let cfg = ai.role(kind).ok_or_else(|| MODEL_HINT.to_string())?;
+    let roles = key_roles(&cfg);
+    let mut mismatched = false;
 
-    match key {
-        Some(key) if !key.matches(&ai.provider, &ai.base_url) => {
-            Err(AiError::ProviderMismatch.to_string())
+    {
+        let session = state.ai_session.lock().unwrap();
+        for role in &roles {
+            if let Some(key) = session.get(*role) {
+                if key.matches(&cfg.provider, &cfg.base_url) {
+                    return Ok(Some(key.clone()));
+                }
+                mismatched = true;
+            }
         }
-        Some(key) => Ok(Some(key)),
-        None if keyless(&ai.provider) => Ok(None),
-        None => Err(AiError::NoKey.to_string()),
     }
+
+    let root = state.root.lock().unwrap().clone();
+    let core = state.core.lock().unwrap();
+    if core.vault.is_unlocked() {
+        for role in &roles {
+            match config::load_role(&root, &core.vault, role).map_err(|err| err.to_string())? {
+                Some(key) if key.matches(&cfg.provider, &cfg.base_url) => {
+                    return Ok(Some(key));
+                }
+                Some(_) => mismatched = true,
+                None => {}
+            }
+        }
+    }
+
+    if mismatched {
+        return Err(AiError::ProviderMismatch.to_string());
+    }
+    if keyless(&cfg.provider) {
+        return Ok(None);
+    }
+    Err(AiError::NoKey.to_string())
 }
 
 /// 用当前配置发一条 “ping” 验证连接，返回模型回复。
 #[tauri::command]
 pub async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
     // 同步块内复制全部所需数据并释放锁，之后才 await。
-    let (ai, key) = {
+    let (cfg, key) = {
         let ai = current_settings(&state);
-        let key = resolve_key(&state, &ai)?;
-        (ai, key)
+        let cfg = ai
+            .role(AiRoleKind::Chat)
+            .ok_or_else(|| MODEL_HINT.to_string())?;
+        let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
+        (cfg, key)
     };
 
     let messages = vec![ChatMessage {
@@ -239,9 +390,9 @@ pub async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
         .map(|key| key.api_key.as_str())
         .filter(|secret| !secret.is_empty());
     let reply = client::chat(
-        &ai.provider,
-        &ai.base_url,
-        &ai.model,
+        &cfg.provider,
+        &cfg.base_url,
+        &cfg.model,
         api_key,
         &messages,
         0.2,
@@ -277,7 +428,7 @@ fn require_enabled(ai: &AiSettings) -> Result<(), String> {
 
 /// 调用聊天接口，`api_key` 为空（如 Ollama）时不带鉴权头。
 async fn send_chat(
-    ai: &AiSettings,
+    role: &AiRoleConfig,
     key: &Option<AiKey>,
     messages: &[ChatMessage],
     temperature: f32,
@@ -288,9 +439,9 @@ async fn send_chat(
         .map(|key| key.api_key.as_str())
         .filter(|secret| !secret.is_empty());
     client::chat(
-        &ai.provider,
-        &ai.base_url,
-        &ai.model,
+        &role.provider,
+        &role.base_url,
+        &role.model,
         api_key,
         messages,
         temperature,
@@ -309,15 +460,18 @@ pub async fn ai_chat(
     rel_paths: Vec<String>,
 ) -> Result<AiReply, String> {
     // 同步块内复制 settings/key 并组装上下文，所有 guard 在此释放后再 await。
-    let (ai, key, bundle) = {
+    let (cfg, key, bundle) = {
         let ai = current_settings(&state);
         require_enabled(&ai)?;
-        let key = resolve_key(&state, &ai)?;
+        let cfg = ai
+            .role(AiRoleKind::Chat)
+            .ok_or_else(|| MODEL_HINT.to_string())?;
+        let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         let bundle = {
             let core = state.core.lock().unwrap();
             context::build_context(&core, &rel_paths, ai.allow_encrypted)
         };
-        (ai, key, bundle)
+        (cfg, key, bundle)
     };
 
     if rel_paths.len() == 1 && bundle.notes.is_empty() {
@@ -332,7 +486,7 @@ pub async fn ai_chat(
             .filter(|message| message.role != "system"),
     );
 
-    let reply = send_chat(&ai, &key, &request, 0.5, 1024).await?;
+    let reply = send_chat(&cfg, &key, &request, 0.5, 1024).await?;
     Ok(AiReply {
         content: reply.content,
         usage: reply.usage,
@@ -348,15 +502,18 @@ pub async fn ai_organize(
     state: State<'_, AppState>,
     rel_path: String,
 ) -> Result<OrganizeReply, String> {
-    let (ai, key, bundle) = {
+    let (cfg, key, bundle) = {
         let ai = current_settings(&state);
         require_enabled(&ai)?;
-        let key = resolve_key(&state, &ai)?;
+        let cfg = ai
+            .role(AiRoleKind::Chat)
+            .ok_or_else(|| MODEL_HINT.to_string())?;
+        let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         let bundle = {
             let core = state.core.lock().unwrap();
             context::build_context(&core, std::slice::from_ref(&rel_path), ai.allow_encrypted)
         };
-        (ai, key, bundle)
+        (cfg, key, bundle)
     };
 
     let note = bundle
@@ -364,7 +521,7 @@ pub async fn ai_organize(
         .first()
         .ok_or_else(|| single_note_error(&bundle))?;
     let messages = prompt::organize_messages(note.title.as_deref(), &note.body);
-    let reply = send_chat(&ai, &key, &messages, 0.2, 800).await?;
+    let reply = send_chat(&cfg, &key, &messages, 0.2, 800).await?;
     let result = prompt::parse_organize(&reply.content);
     Ok(OrganizeReply {
         result,
@@ -378,15 +535,18 @@ pub async fn ai_extract_todos(
     state: State<'_, AppState>,
     rel_path: String,
 ) -> Result<TodosReply, String> {
-    let (ai, key, bundle) = {
+    let (cfg, key, bundle) = {
         let ai = current_settings(&state);
         require_enabled(&ai)?;
-        let key = resolve_key(&state, &ai)?;
+        let cfg = ai
+            .role(AiRoleKind::Chat)
+            .ok_or_else(|| MODEL_HINT.to_string())?;
+        let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         let bundle = {
             let core = state.core.lock().unwrap();
             context::build_context(&core, std::slice::from_ref(&rel_path), ai.allow_encrypted)
         };
-        (ai, key, bundle)
+        (cfg, key, bundle)
     };
 
     let note = bundle
@@ -394,7 +554,7 @@ pub async fn ai_extract_todos(
         .first()
         .ok_or_else(|| single_note_error(&bundle))?;
     let messages = prompt::todos_messages(note.title.as_deref(), &note.body);
-    let reply = send_chat(&ai, &key, &messages, 0.2, 800).await?;
+    let reply = send_chat(&cfg, &key, &messages, 0.2, 800).await?;
     let todos = prompt::parse_todos(&reply.content).unwrap_or_default();
     Ok(TodosReply {
         todos,
@@ -437,5 +597,29 @@ mod tests {
         assert_eq!(require_enabled(&ai).unwrap_err(), DISABLED_HINT);
         ai.enabled = true;
         assert!(require_enabled(&ai).is_ok());
+    }
+
+    #[test]
+    fn role_ready_requires_an_effective_model() {
+        let mut ai = AiSettings::default();
+        ai.enabled = true;
+        ai.provider = "ollama".into();
+        ai.base_url = "http://localhost:11434/v1".into();
+        ai.model = "llama3.1".into();
+        assert!(role_config_ready(&ai, AiRoleKind::Chat));
+        assert!(!role_config_ready(&ai, AiRoleKind::Embedding)); // 没配 embedding 模型
+        assert!(role_config_ready(&ai, AiRoleKind::Fast)); // 回退 chat 模型
+        ai.embedding.model = "nomic-embed-text".into();
+        assert!(role_config_ready(&ai, AiRoleKind::Embedding));
+    }
+
+    #[test]
+    fn role_key_names_are_whitelisted() {
+        assert_eq!(
+            parse_role(Some("embedding".to_string())),
+            Ok("embedding".to_string())
+        );
+        assert_eq!(parse_role(None), Ok("chat".to_string()));
+        assert!(parse_role(Some("image".to_string())).is_err());
     }
 }

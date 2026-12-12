@@ -71,6 +71,7 @@
   const noticeNeeded = $derived(
     store.settings?.ai != null &&
       noticeFingerprintValue !== null &&
+      !store.settings.ai.noticeAcks.includes(noticeFingerprintValue) &&
       store.settings.ai.noticeAckFor !== noticeFingerprintValue,
   );
 
@@ -180,9 +181,13 @@
     if (!store.settings?.ai || !noticeFingerprintValue) return;
     const action = pendingAction;
     pendingAction = null;
+    const acks = store.settings.ai.noticeAcks;
+    const nextAcks = acks.includes(noticeFingerprintValue)
+      ? acks
+      : [...acks, noticeFingerprintValue];
     const ok = await saveSettings({
       ...store.settings,
-      ai: { ...store.settings.ai, noticeAckFor: noticeFingerprintValue },
+      ai: { ...store.settings.ai, noticeAcks: nextAcks },
     });
     if (!ok) return;
     await action?.();

@@ -112,6 +112,17 @@ export type AiProvider =
   | "ollama"
   | "custom";
 
+/** One optional role override; `useChat` inherits the chat connection. */
+export interface AiRoleSettings {
+  useChat: boolean;
+  provider: AiProvider;
+  baseUrl: string;
+  model: string;
+}
+
+/** `"chat" | "embedding" | "fast"`; the key store and commands take one. */
+export type AiRole = "chat" | "embedding" | "fast";
+
 /** AI assistant configuration persisted alongside the other settings. */
 export interface AiSettings {
   enabled: boolean;
@@ -120,8 +131,16 @@ export interface AiSettings {
   model: string;
   /** Allow the assistant to read the plaintext of encrypted notes. */
   allowEncrypted: boolean;
-  /** Fingerprint of the provider + base URL whose notice the user acked. */
+  /** Legacy fingerprint of the provider whose notice the user acked. */
   noticeAckFor: string | null;
+  /** Semantic-search role; inherits the chat connection by default. */
+  embedding: AiRoleSettings;
+  /** Cheap classification/translation role; falls back to the chat model. */
+  fast: AiRoleSettings;
+  /** Provider/base-URL fingerprints whose outbound notice was accepted. */
+  noticeAcks: string[];
+  /** Re-embed a note whenever its body changes. */
+  semanticAutoUpdate: boolean;
 }
 
 export interface AppSettings {
@@ -156,6 +175,12 @@ export interface AiStatus {
   keyState: AiKeyState;
   ready: boolean;
   vaultLocked: boolean;
+  embeddingReady: boolean;
+  fastReady: boolean;
+  /** Effective embedding model, or `""` when not configured. */
+  semanticModel: string;
+  embeddingNoticeAccepted: boolean;
+  fastNoticeAccepted: boolean;
 }
 
 /** The frontend only ever sends user/assistant turns. */
@@ -398,16 +423,20 @@ export function aiStatus(): Promise<AiStatus> {
 }
 
 /**
- * Save the API key for the current provider/base URL. `remember` needs a
- * configured, unlocked vault; otherwise the key lives in memory only.
+ * Save the API key for one role's current provider/base URL. `remember` needs
+ * a configured, unlocked vault; otherwise the key lives in memory only.
  */
-export function aiSetKey(key: string, remember: boolean): Promise<AiStatus> {
-  return invoke<AiStatus>("ai_set_key", { key, remember });
+export function aiSetKey(
+  role: AiRole,
+  key: string,
+  remember: boolean,
+): Promise<AiStatus> {
+  return invoke<AiStatus>("ai_set_key", { role, key, remember });
 }
 
-/** Clear both the session and stored API keys. */
-export function aiClearKey(): Promise<void> {
-  return invoke<void>("ai_clear_key");
+/** Clear one role's session and stored API keys. */
+export function aiClearKey(role: AiRole): Promise<void> {
+  return invoke<void>("ai_clear_key", { role });
 }
 
 /** Send a ping with the current configuration; resolves with the reply. */

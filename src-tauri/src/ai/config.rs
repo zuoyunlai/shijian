@@ -1,9 +1,11 @@
-//! AI 聊天角色的 API 密钥：复用保险箱 VMK 加密落盘。
+//! AI 各角色的 API 密钥：复用保险箱 VMK 加密落盘。
 //!
-//! 磁盘格式是信封 `{"version":1,"nonce":"...","ciphertext":"..."}`，明文为
-//! `{"provider":...,"baseUrl":...,"apiKey":...}`，AAD 固定为 `b"ai-config"`，
+//! v2 磁盘格式是信封 `{"version":2,"nonce":"...","ciphertext":"..."}`，明文为
+//! `{"roles":{"chat":{"provider":...,"baseUrl":...,"apiKey":...}, ...}}`。
+//! 读取仍兼容 v1 的扁平明文（视为 chat 角色）。AAD 固定为 `b"ai-config"`，
 //! 与便签密文互不可替换。
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -18,8 +20,12 @@ use crate::vault::crypto::VaultError;
 /// 密钥文件，与便签目录同在数据根下。
 pub const AI_FILE: &str = "ai.json.enc";
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+/// v1 只有 chat 一个角色，明文是扁平结构。
+const V1_VERSION: u32 = 1;
 const AAD: &[u8] = b"ai-config";
+/// v1 只有 chat 角色。
+const CHAT_ROLE: &str = "chat";
 
 /// 聊天角色当前使用的密钥（仅存于内存或加密文件）。
 #[derive(Clone)]
@@ -71,12 +77,114 @@ struct PlainKey {
     api_key: String,
 }
 
+impl PlainKey {
+    fn into_key(self) -> AiKey {
+        AiKey {
+            provider: self.provider,
+            base_url: self.base_url,
+            api_key: self.api_key,
+        }
+    }
+}
+
+impl From<&AiKey> for PlainKey {
+    fn from(key: &AiKey) -> Self {
+        Self {
+            provider: key.provider.clone(),
+            base_url: key.base_url.clone(),
+            api_key: key.api_key.clone(),
+        }
+    }
+}
+
+/// v2 明文：按角色存放的密钥。角色按需出现。
+#[derive(Serialize, Deserialize)]
+struct PlainRoles {
+    roles: HashMap<String, PlainKey>,
+}
+
 /// 用保险箱 VMK 加密并原子写入 `root/ai.json.enc`。
-pub fn save_stored(root: &Path, vault: &Vault, key: &AiKey) -> Result<(), AiKeyError> {
-    let plain = PlainKey {
-        provider: key.provider.clone(),
-        base_url: key.base_url.clone(),
-        api_key: key.api_key.clone(),
+pub fn save_stored(root: &Path, vault: &Vault, role: &str, key: &AiKey) -> Result<(), AiKeyError> {
+    let mut roles = read_roles(root, vault)?.unwrap_or_default();
+    roles.insert(role.to_string(), key.clone());
+    write_roles(root, vault, &roles)
+}
+
+/// 读取指定角色的密钥。文件不存在或该角色未配置 → `Ok(None)`；
+/// 保险箱锁定 → [`AiKeyError::Locked`]。
+pub fn load_role(root: &Path, vault: &Vault, role: &str) -> Result<Option<AiKey>, AiKeyError> {
+    Ok(read_roles(root, vault)?.and_then(|mut roles| roles.remove(role)))
+}
+
+/// 删除某个角色的密钥；其他角色保留。全部清空后删除文件。
+pub fn clear_stored(root: &Path, vault: &Vault, role: &str) -> Result<(), AiKeyError> {
+    let Some(mut roles) = read_roles(root, vault)? else {
+        return Ok(());
+    };
+    if roles.remove(role).is_none() {
+        return Ok(());
+    }
+    if roles.is_empty() {
+        match std::fs::remove_file(root.join(AI_FILE)) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.into()),
+        }
+    } else {
+        write_roles(root, vault, &roles)
+    }
+}
+
+/// 读取并解密全部角色。文件不存在 → `Ok(None)`。
+fn read_roles(root: &Path, vault: &Vault) -> Result<Option<HashMap<String, AiKey>>, AiKeyError> {
+    let raw = match std::fs::read(root.join(AI_FILE)) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let file: AicFile = serde_json::from_slice(&raw).map_err(|_| AiKeyError::Corrupt)?;
+    // Reject unknown envelope versions before touching the crypto layer.
+    if file.version != V1_VERSION && file.version != VERSION {
+        return Err(AiKeyError::Corrupt);
+    }
+    let ciphertext = STANDARD
+        .decode(file.ciphertext)
+        .map_err(|_| AiKeyError::Corrupt)?;
+    let plaintext = vault
+        .decrypt_bytes(AAD, &file.nonce, &ciphertext)
+        .map_err(map_vault_error)?;
+
+    let roles = match file.version {
+        V1_VERSION => {
+            let plain: PlainKey =
+                serde_json::from_slice(&plaintext).map_err(|_| AiKeyError::Corrupt)?;
+            HashMap::from([(CHAT_ROLE.to_string(), plain.into_key())])
+        }
+        VERSION => {
+            let plain: PlainRoles =
+                serde_json::from_slice(&plaintext).map_err(|_| AiKeyError::Corrupt)?;
+            plain
+                .roles
+                .into_iter()
+                .map(|(role, key)| (role, key.into_key()))
+                .collect()
+        }
+        _ => return Err(AiKeyError::Corrupt),
+    };
+    Ok(Some(roles))
+}
+
+/// 加密全部角色并以 v2 信封原子重写。
+fn write_roles(
+    root: &Path,
+    vault: &Vault,
+    roles: &HashMap<String, AiKey>,
+) -> Result<(), AiKeyError> {
+    let plain = PlainRoles {
+        roles: roles
+            .iter()
+            .map(|(role, key)| (role.clone(), PlainKey::from(key)))
+            .collect(),
     };
     let json = serde_json::to_vec(&plain).map_err(|err| AiKeyError::Io(io::Error::other(err)))?;
     let (nonce, ciphertext) = vault.encrypt_bytes(AAD, &json).map_err(map_vault_error)?;
@@ -100,40 +208,6 @@ pub fn save_stored(root: &Path, vault: &Vault, key: &AiKey) -> Result<(), AiKeyE
         return Err(err.into());
     }
     Ok(())
-}
-
-/// 读取并解密密钥。文件不存在 → `Ok(None)`；保险箱锁定 → [`AiKeyError::Locked`]。
-pub fn load_stored(root: &Path, vault: &Vault) -> Result<Option<AiKey>, AiKeyError> {
-    let raw = match std::fs::read(root.join(AI_FILE)) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err.into()),
-    };
-    let file: AicFile = serde_json::from_slice(&raw).map_err(|_| AiKeyError::Corrupt)?;
-    if file.version != VERSION {
-        return Err(AiKeyError::Corrupt);
-    }
-    let ciphertext = STANDARD
-        .decode(file.ciphertext)
-        .map_err(|_| AiKeyError::Corrupt)?;
-    let plaintext = vault
-        .decrypt_bytes(AAD, &file.nonce, &ciphertext)
-        .map_err(map_vault_error)?;
-    let plain: PlainKey = serde_json::from_slice(&plaintext).map_err(|_| AiKeyError::Corrupt)?;
-    Ok(Some(AiKey {
-        provider: plain.provider,
-        base_url: plain.base_url,
-        api_key: plain.api_key,
-    }))
-}
-
-/// 删除密钥文件；文件本就不存在视为成功。
-pub fn clear_stored(root: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(root.join(AI_FILE)) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-    }
 }
 
 fn map_vault_error(err: VaultError) -> AiKeyError {
@@ -164,13 +238,14 @@ mod tests {
         save_stored(
             dir.path(),
             &vault,
+            "chat",
             &key("deepseek", "https://api.deepseek.com/v1", "sk-test-secret"),
         )
         .unwrap();
         let raw = std::fs::read_to_string(dir.path().join(AI_FILE)).unwrap();
         assert!(!raw.contains("sk-test-secret"));
         assert!(!raw.contains("apiKey"));
-        let back = load_stored(dir.path(), &vault).unwrap().unwrap();
+        let back = load_role(dir.path(), &vault, "chat").unwrap().unwrap();
         assert_eq!(back.api_key, "sk-test-secret");
     }
 
@@ -182,12 +257,13 @@ mod tests {
         save_stored(
             dir.path(),
             &vault,
+            "chat",
             &key("deepseek", "https://api.deepseek.com/v1", "k"),
         )
         .unwrap();
         vault.lock();
         assert!(matches!(
-            load_stored(dir.path(), &vault),
+            load_role(dir.path(), &vault, "chat"),
             Err(AiKeyError::Locked)
         ));
     }
@@ -208,10 +284,11 @@ mod tests {
         save_stored(
             dir.path(),
             &vault,
+            "chat",
             &key("deepseek", "https://api.deepseek.com/v1", "k"),
         )
         .unwrap();
-        clear_stored(dir.path()).unwrap();
+        clear_stored(dir.path(), &vault, "chat").unwrap();
         assert!(!dir.path().join(AI_FILE).exists());
     }
 
@@ -220,7 +297,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut vault = Vault::new(dir.path().to_path_buf());
         vault.configure("pw").unwrap();
-        assert!(load_stored(dir.path(), &vault).unwrap().is_none());
+        assert!(load_role(dir.path(), &vault, "chat").unwrap().is_none());
     }
 
     #[test]
@@ -230,7 +307,7 @@ mod tests {
         vault.configure("pw").unwrap();
         std::fs::write(dir.path().join(AI_FILE), b"not json").unwrap();
         assert!(matches!(
-            load_stored(dir.path(), &vault),
+            load_role(dir.path(), &vault, "chat"),
             Err(AiKeyError::Corrupt)
         ));
     }
@@ -247,7 +324,7 @@ mod tests {
         });
         std::fs::write(dir.path().join(AI_FILE), envelope.to_string()).unwrap();
         assert!(matches!(
-            load_stored(dir.path(), &vault),
+            load_role(dir.path(), &vault, "chat"),
             Err(AiKeyError::Corrupt)
         ));
     }
@@ -255,7 +332,9 @@ mod tests {
     #[test]
     fn clear_missing_file_is_ok() {
         let dir = tempfile::tempdir().unwrap();
-        clear_stored(dir.path()).unwrap();
+        let mut vault = Vault::new(dir.path().to_path_buf());
+        vault.configure("pw").unwrap();
+        clear_stored(dir.path(), &vault, "chat").unwrap();
     }
 
     #[test]
@@ -266,16 +345,116 @@ mod tests {
         save_stored(
             dir.path(),
             &vault,
+            "chat",
             &key("deepseek", "https://api.deepseek.com/v1", "first"),
         )
         .unwrap();
         save_stored(
             dir.path(),
             &vault,
+            "chat",
             &key("deepseek", "https://api.deepseek.com/v1", "second"),
         )
         .unwrap();
-        let back = load_stored(dir.path(), &vault).unwrap().unwrap();
+        let back = load_role(dir.path(), &vault, "chat").unwrap().unwrap();
         assert_eq!(back.api_key, "second");
+    }
+
+    #[test]
+    fn v1_flat_key_loads_as_the_chat_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::new(dir.path().to_path_buf());
+        vault.configure("pw").unwrap();
+        let plain = serde_json::json!({
+            "provider": "deepseek",
+            "baseUrl": "https://api.deepseek.com/v1",
+            "apiKey": "sk-old",
+        });
+        let json = serde_json::to_vec(&plain).unwrap();
+        let (nonce, ciphertext) = vault.encrypt_bytes(AAD, &json).unwrap();
+        let envelope = serde_json::json!({
+            "version": 1, "nonce": nonce,
+            "ciphertext": STANDARD.encode(ciphertext),
+        });
+        std::fs::write(
+            dir.path().join(AI_FILE),
+            serde_json::to_vec(&envelope).unwrap(),
+        )
+        .unwrap();
+        let chat = load_role(dir.path(), &vault, "chat").unwrap().unwrap();
+        assert_eq!(chat.api_key, "sk-old");
+        assert!(
+            load_role(dir.path(), &vault, "embedding")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn roles_are_stored_independently_and_encrypted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::new(dir.path().to_path_buf());
+        vault.configure("pw").unwrap();
+        save_stored(
+            dir.path(),
+            &vault,
+            "chat",
+            &key("deepseek", "https://a/v1", "sk-chat"),
+        )
+        .unwrap();
+        save_stored(
+            dir.path(),
+            &vault,
+            "embedding",
+            &key("openai", "https://b/v1", "sk-embed"),
+        )
+        .unwrap();
+        let raw = std::fs::read_to_string(dir.path().join(AI_FILE)).unwrap();
+        assert!(!raw.contains("sk-chat"));
+        assert!(!raw.contains("sk-embed"));
+        assert_eq!(
+            load_role(dir.path(), &vault, "chat")
+                .unwrap()
+                .unwrap()
+                .api_key,
+            "sk-chat"
+        );
+        assert_eq!(
+            load_role(dir.path(), &vault, "embedding")
+                .unwrap()
+                .unwrap()
+                .api_key,
+            "sk-embed"
+        );
+    }
+
+    #[test]
+    fn clearing_one_role_keeps_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::new(dir.path().to_path_buf());
+        vault.configure("pw").unwrap();
+        save_stored(
+            dir.path(),
+            &vault,
+            "chat",
+            &key("deepseek", "https://a/v1", "sk-chat"),
+        )
+        .unwrap();
+        save_stored(
+            dir.path(),
+            &vault,
+            "fast",
+            &key("openai", "https://b/v1", "sk-fast"),
+        )
+        .unwrap();
+        clear_stored(dir.path(), &vault, "fast").unwrap();
+        assert!(load_role(dir.path(), &vault, "fast").unwrap().is_none());
+        assert_eq!(
+            load_role(dir.path(), &vault, "chat")
+                .unwrap()
+                .unwrap()
+                .api_key,
+            "sk-chat"
+        );
     }
 }

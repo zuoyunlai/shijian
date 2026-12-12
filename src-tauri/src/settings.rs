@@ -8,6 +8,55 @@ pub enum Edge {
     Left,
 }
 
+/// The three model roles introduced in v0.4.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiRoleKind {
+    Chat,
+    Embedding,
+    Fast,
+}
+
+impl AiRoleKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AiRoleKind::Chat => "chat",
+            AiRoleKind::Embedding => "embedding",
+            AiRoleKind::Fast => "fast",
+        }
+    }
+}
+
+/// Optional per-role connection settings. `use_chat` inherits the chat
+/// provider/base URL (and therefore the chat key) unless turned off.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiRoleSettings {
+    pub use_chat: bool,
+    pub provider: String,
+    pub base_url: String,
+    pub model: String,
+}
+
+impl Default for AiRoleSettings {
+    fn default() -> Self {
+        Self {
+            use_chat: true,
+            provider: String::new(),
+            base_url: String::new(),
+            model: String::new(),
+        }
+    }
+}
+
+/// Effective connection for one role after applying the inheritance rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiRoleConfig {
+    pub provider: String,
+    pub base_url: String,
+    pub model: String,
+    pub key_role: &'static str,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AiSettings {
@@ -20,6 +69,102 @@ pub struct AiSettings {
     pub allow_encrypted: bool,
     /// The "encrypted notes stay hidden" notice key the user already acknowledged.
     pub notice_ack_for: Option<String>,
+    /// Semantic-search role; inherits the chat connection by default.
+    pub embedding: AiRoleSettings,
+    /// Cheap classification/translation role; falls back to the chat model.
+    pub fast: AiRoleSettings,
+    /// Provider/base-URL fingerprint whose outbound notice the user accepted.
+    pub notice_acks: Vec<String>,
+    /// Re-embed a note whenever its body changes.
+    pub semantic_auto_update: bool,
+}
+
+impl AiSettings {
+    /// Resolve the effective connection for `kind`, or `None` when the role is
+    /// not fully configured. Connection fields are returned verbatim; the key
+    /// lookup normalizes URLs when matching.
+    pub fn role(&self, kind: AiRoleKind) -> Option<AiRoleConfig> {
+        match kind {
+            AiRoleKind::Chat => {
+                if self.provider.trim().is_empty()
+                    || self.base_url.trim().is_empty()
+                    || self.model.trim().is_empty()
+                {
+                    return None;
+                }
+                Some(AiRoleConfig {
+                    provider: self.provider.clone(),
+                    base_url: self.base_url.clone(),
+                    model: self.model.clone(),
+                    key_role: "chat",
+                })
+            }
+            AiRoleKind::Embedding => {
+                let (provider, base_url) = if self.embedding.use_chat {
+                    (&self.provider, &self.base_url)
+                } else {
+                    (&self.embedding.provider, &self.embedding.base_url)
+                };
+                if provider.trim().is_empty()
+                    || base_url.trim().is_empty()
+                    || self.embedding.model.trim().is_empty()
+                {
+                    return None;
+                }
+                Some(AiRoleConfig {
+                    provider: provider.clone(),
+                    base_url: base_url.clone(),
+                    model: self.embedding.model.clone(),
+                    key_role: if self.embedding.use_chat {
+                        "chat"
+                    } else {
+                        "embedding"
+                    },
+                })
+            }
+            AiRoleKind::Fast => {
+                let (provider, base_url) = if self.fast.use_chat {
+                    (&self.provider, &self.base_url)
+                } else {
+                    (&self.fast.provider, &self.fast.base_url)
+                };
+                let model = if self.fast.model.trim().is_empty() {
+                    &self.model
+                } else {
+                    &self.fast.model
+                };
+                if provider.trim().is_empty()
+                    || base_url.trim().is_empty()
+                    || model.trim().is_empty()
+                {
+                    return None;
+                }
+                Some(AiRoleConfig {
+                    provider: provider.clone(),
+                    base_url: base_url.clone(),
+                    model: model.clone(),
+                    key_role: if self.fast.use_chat { "chat" } else { "fast" },
+                })
+            }
+        }
+    }
+
+    /// Whether the outbound notice for this provider/address was accepted,
+    /// through either the v0.4 list or the legacy single ack.
+    pub fn notice_accepted(&self, provider: &str, base_url: &str) -> bool {
+        let fingerprint = notice_fingerprint(provider, base_url);
+        self.notice_acks.iter().any(|ack| ack == &fingerprint)
+            || self.notice_ack_for.as_deref() == Some(fingerprint.as_str())
+    }
+}
+
+/// `provider|normalized-base-url`, the unit of the outbound notice ack.
+pub fn notice_fingerprint(provider: &str, base_url: &str) -> String {
+    format!(
+        "{}|{}",
+        provider,
+        crate::ai::config::normalize_base_url(base_url)
+    )
 }
 
 impl Default for AiSettings {
@@ -31,6 +176,10 @@ impl Default for AiSettings {
             model: "deepseek-chat".into(),
             allow_encrypted: false,
             notice_ack_for: None,
+            embedding: AiRoleSettings::default(),
+            fast: AiRoleSettings::default(),
+            notice_acks: Vec::new(),
+            semantic_auto_update: false,
         }
     }
 }
@@ -140,6 +289,92 @@ mod tests {
         assert_eq!(s.ai.model, "deepseek-chat");
         assert!(!s.ai.allow_encrypted);
         assert_eq!(s.ai.notice_ack_for, None);
+        assert!(s.ai.embedding.use_chat);
+        assert!(s.ai.fast.use_chat);
+        assert!(s.ai.notice_acks.is_empty());
+        assert!(!s.ai.semantic_auto_update);
+    }
+
+    #[test]
+    fn old_settings_json_loads_role_defaults() {
+        // A settings.json written before v0.4 has none of the new fields.
+        let legacy = serde_json::json!({
+            "ai": {
+                "enabled": true,
+                "provider": "openai",
+                "baseUrl": "https://api.openai.com/v1",
+                "model": "gpt-4o-mini",
+                "allowEncrypted": true,
+                "noticeAckFor": "openai|https://api.openai.com/v1",
+            }
+        });
+        let parsed: AppSettings = serde_json::from_value(legacy).unwrap();
+        assert!(parsed.ai.embedding.use_chat);
+        assert_eq!(parsed.ai.embedding.model, "");
+        assert!(parsed.ai.fast.use_chat);
+        assert!(parsed.ai.notice_acks.is_empty());
+        assert!(!parsed.ai.semantic_auto_update);
+    }
+
+    #[test]
+    fn embedding_role_inherits_chat_connection_but_keeps_its_model() {
+        let mut ai = AiSettings::default();
+        ai.provider = "siliconflow".into();
+        ai.base_url = "https://api.siliconflow.cn/v1/".into();
+        ai.model = "deepseek-chat".into();
+        ai.embedding.model = "BAAI/bge-m3".into();
+        let role = ai.role(AiRoleKind::Embedding).unwrap();
+        assert_eq!(role.provider, "siliconflow");
+        assert_eq!(role.base_url, "https://api.siliconflow.cn/v1/");
+        assert_eq!(role.model, "BAAI/bge-m3");
+        assert_eq!(role.key_role, "chat");
+    }
+
+    #[test]
+    fn fast_role_falls_back_to_the_chat_model() {
+        let mut ai = AiSettings::default();
+        ai.model = "chat-m".into();
+        assert_eq!(ai.role(AiRoleKind::Fast).unwrap().model, "chat-m");
+        ai.fast.model = "fast-m".into();
+        let role = ai.role(AiRoleKind::Fast).unwrap();
+        assert_eq!(role.model, "fast-m");
+        assert_eq!(role.key_role, "chat");
+    }
+
+    #[test]
+    fn independent_roles_require_their_own_key_role() {
+        let mut ai = AiSettings::default();
+        ai.embedding.use_chat = false;
+        ai.embedding.provider = "openai".into();
+        ai.embedding.base_url = "https://api.openai.com/v1".into();
+        ai.embedding.model = "text-embedding-3-small".into();
+        assert_eq!(
+            ai.role(AiRoleKind::Embedding).unwrap().key_role,
+            "embedding"
+        );
+    }
+
+    #[test]
+    fn embedding_role_is_unavailable_without_a_model() {
+        let ai = AiSettings::default();
+        assert!(ai.role(AiRoleKind::Embedding).is_none());
+    }
+
+    #[test]
+    fn notice_ack_covers_every_role_on_the_same_provider() {
+        let mut ai = AiSettings::default();
+        ai.notice_acks = vec![notice_fingerprint(
+            "siliconflow",
+            "https://api.siliconflow.cn/v1/",
+        )];
+        assert!(ai.notice_accepted("siliconflow", "https://api.siliconflow.cn/v1"));
+        ai.notice_acks.clear();
+        ai.notice_ack_for = Some(notice_fingerprint(
+            "siliconflow",
+            "https://api.siliconflow.cn/v1",
+        ));
+        assert!(ai.notice_accepted("siliconflow", "https://api.siliconflow.cn/v1/"));
+        assert!(!ai.notice_accepted("openai", "https://api.openai.com/v1"));
     }
 
     #[test]

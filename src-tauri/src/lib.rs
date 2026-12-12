@@ -13,6 +13,7 @@ mod vault;
 mod watcher;
 mod window;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,9 +82,9 @@ pub struct AppState {
     /// When auto-lock timing started (panel collapsed or vault unlocked).
     /// `None` while the panel is expanded; an expanded panel never auto-locks.
     pub collapsed_at: Mutex<Option<Instant>>,
-    /// The chat role's API key for this session; `None` until the user
-    /// configures (or unlocks) one. Never persisted in plaintext.
-    pub ai_session: Mutex<Option<ai::config::AiKey>>,
+    /// Per-role API keys for this session; empty until the user configures
+    /// (or unlocks) one. Never persisted in plaintext.
+    pub ai_session: Mutex<HashMap<String, ai::config::AiKey>>,
 }
 
 /// Handle to the tray's checkable autostart item so settings changes made from
@@ -187,8 +188,8 @@ fn start_auto_lock_thread(app: AppHandle) {
                 minutes,
             ) {
                 state.core.lock().unwrap().lock();
-                // Auto-lock must also drop the chat role's in-memory key.
-                state.ai_session.lock().unwrap().take();
+                // Auto-lock must also drop every role's in-memory key.
+                state.ai_session.lock().unwrap().clear();
                 let _ = app.emit("vault-locked", ());
             }
         }
@@ -399,7 +400,7 @@ pub fn run() {
                 watcher: Mutex::new(None),
                 expanded: AtomicBool::new(false),
                 collapsed_at: Mutex::new(None),
-                ai_session: Mutex::new(None),
+                ai_session: Mutex::new(HashMap::new()),
             });
 
             // External edits (another device syncing the folder, an outside
