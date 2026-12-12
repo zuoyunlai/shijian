@@ -221,6 +221,7 @@ pub async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
     // 同步块内复制全部所需数据并释放锁，之后才 await。
     let (ai, key) = {
         let ai = current_settings(&state);
+        require_enabled(&ai)?;
         let key = resolve_key(&state, &ai)?;
         (ai, key)
     };
@@ -255,6 +256,18 @@ fn single_note_error(bundle: &ContextBundle) -> String {
         "该便签已加密；如需发送，请在设置中允许 AI 处理加密便签".into()
     } else {
         "便签内容为空".into()
+    }
+}
+
+const DISABLED_HINT: &str = "AI 已关闭，请先在设置中启用";
+
+/// 命令层兜底：AI 关闭时不得发起任何请求。`ai_test` 不受此限制——测试连接
+/// 本身就是配置步骤，允许在启用前执行。
+fn require_enabled(ai: &AiSettings) -> Result<(), String> {
+    if ai.enabled {
+        Ok(())
+    } else {
+        Err(DISABLED_HINT.into())
     }
 }
 
@@ -294,6 +307,7 @@ pub async fn ai_chat(
     // 同步块内复制 settings/key 并组装上下文，所有 guard 在此释放后再 await。
     let (ai, key, bundle) = {
         let ai = current_settings(&state);
+        require_enabled(&ai)?;
         let key = resolve_key(&state, &ai)?;
         let bundle = {
             let core = state.core.lock().unwrap();
@@ -332,6 +346,7 @@ pub async fn ai_organize(
 ) -> Result<OrganizeReply, String> {
     let (ai, key, bundle) = {
         let ai = current_settings(&state);
+        require_enabled(&ai)?;
         let key = resolve_key(&state, &ai)?;
         let bundle = {
             let core = state.core.lock().unwrap();
@@ -361,6 +376,7 @@ pub async fn ai_extract_todos(
 ) -> Result<TodosReply, String> {
     let (ai, key, bundle) = {
         let ai = current_settings(&state);
+        require_enabled(&ai)?;
         let key = resolve_key(&state, &ai)?;
         let bundle = {
             let core = state.core.lock().unwrap();
@@ -374,7 +390,7 @@ pub async fn ai_extract_todos(
         .first()
         .ok_or_else(|| single_note_error(&bundle))?;
     let messages = prompt::todos_messages(note.title.as_deref(), &note.body);
-    let reply = send_chat(&ai, &key, &messages, 0.2, 500).await?;
+    let reply = send_chat(&ai, &key, &messages, 0.2, 800).await?;
     let todos = prompt::parse_todos(&reply.content).unwrap_or_default();
     Ok(TodosReply {
         todos,
@@ -407,5 +423,15 @@ mod tests {
     fn unlocked_stored_reports_stored() {
         assert_eq!(key_state_for(false, false, true), "stored");
         assert_eq!(key_state_for(false, false, false), "none");
+    }
+
+    #[test]
+    fn disabled_ai_is_rejected_by_command_gate() {
+        assert_eq!(DISABLED_HINT, "AI 已关闭，请先在设置中启用");
+        let mut ai = AiSettings::default();
+        assert!(!ai.enabled);
+        assert_eq!(require_enabled(&ai).unwrap_err(), DISABLED_HINT);
+        ai.enabled = true;
+        assert!(require_enabled(&ai).is_ok());
     }
 }
