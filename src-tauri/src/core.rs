@@ -150,6 +150,26 @@ fn trash_preview(note: &Note) -> Option<String> {
     Some(flattened.chars().take(TRASH_PREVIEW_CHARS).collect())
 }
 
+/// One note file the store could not read this round.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedFileDto {
+    pub rel_path: String,
+    pub reason: String,
+}
+
+/// Result of re-reading every note file: how many were readable, and why the
+/// rest were not. Notes that fail to read are **never** treated as deleted —
+/// a cloud-sync placeholder on a second machine must not look like data loss.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanHealthDto {
+    /// Readable + skipped.
+    pub total: usize,
+    pub readable: usize,
+    pub skipped: Vec<SkippedFileDto>,
+}
+
 /// File store plus SQLite index, kept consistent by this service.
 pub struct Core {
     pub store: NoteStore,
@@ -865,6 +885,28 @@ impl Core {
         self.populate_decrypted();
     }
 
+    /// Re-reads every note file and reports what could not be read.
+    ///
+    /// The store deliberately returns unreadable files instead of failing the
+    /// whole scan; without this the UI would show a short list and the user
+    /// would have no way to tell "deleted" from "not downloaded yet". A fresh
+    /// scan (rather than a cached list) keeps the answer current when a sync
+    /// client finishes downloading in the background.
+    pub fn health(&self) -> ScanHealthDto {
+        let (loaded, skipped) = self.store.load_all();
+        ScanHealthDto {
+            total: loaded.len() + skipped.len(),
+            readable: loaded.len(),
+            skipped: skipped
+                .into_iter()
+                .map(|file| SkippedFileDto {
+                    rel_path: file.rel_path,
+                    reason: file.reason,
+                })
+                .collect(),
+        }
+    }
+
     /// Remembers an absolute path this process just wrote or moved, dropping
     /// stale entries so the map does not grow without bound.
     fn record_write(&mut self, path: PathBuf) {
@@ -1111,6 +1153,45 @@ mod tests {
         assert_eq!(c.list().len(), 1);
         c.delete(&rec.rel_path).unwrap();
         assert!(c.list().is_empty());
+    }
+
+    #[test]
+    fn health_reports_unreadable_files_instead_of_dropping_them() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        c.create(None, None).unwrap();
+        // Valid on disk, but not valid UTF-8: the store skips it instead of
+        // failing the whole scan, and health must surface that rather than
+        // letting the list look shorter for no visible reason.
+        std::fs::write(d.path().join("notes/broken.md"), b"\xff\xfe\xff").unwrap();
+        let health = c.health();
+        assert_eq!(health.readable, 1);
+        assert_eq!(health.total, 2);
+        assert_eq!(health.skipped.len(), 1);
+        assert!(health.skipped[0].rel_path.ends_with("broken.md"));
+        assert!(!health.skipped[0].reason.is_empty());
+    }
+
+    #[test]
+    fn trash_preview_flattens_lines_and_hides_encrypted() {
+        let mut note = Note {
+            body: "第一行\n\n第二行".into(),
+            ..Default::default()
+        };
+        assert_eq!(trash_preview(&note).as_deref(), Some("第一行 第二行"));
+
+        note.encrypted = true;
+        assert_eq!(trash_preview(&note), None);
+
+        note.encrypted = false;
+        note.body = "  \n\n ".into();
+        assert_eq!(trash_preview(&note), None);
+
+        note.body = "x".repeat(200);
+        assert_eq!(
+            trash_preview(&note).unwrap().chars().count(),
+            TRASH_PREVIEW_CHARS
+        );
     }
 
     #[test]

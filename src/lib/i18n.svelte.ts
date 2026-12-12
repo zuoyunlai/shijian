@@ -33,6 +33,12 @@ const dict = {
     emptyHint: { zh: "还没有便签，点「新建」记下第一条。", en: "No notes yet. Click \"New\" to create one." },
     noMatch: { zh: "没有匹配的便签。", en: "No matching notes." },
     emptyCategory: { zh: "该分类下没有便签。", en: "No notes in this category." },
+    unreadableTitle: { zh: (n: number) => `有 ${n} 条便签读不出来`, en: (n: number) => `${n} note file(s) could not be read` },
+    unreadableHint: { zh: "如果数据目录在网盘里，这些文件可能还没下载到本机。请在 OneDrive / 坚果云里把这个文件夹设为「始终保留在此设备」，等同步完成后点「重试」。文件本身没有被删除。", en: "If the data directory lives in a cloud drive, these files may not be downloaded to this machine yet. Set the folder to \"Always keep on this device\" in OneDrive (or your cloud client), wait for sync, then press Retry. Nothing was deleted." },
+    retry: { zh: "重试", en: "Retry" },
+    retrying: { zh: "重试中…", en: "Retrying…" },
+    dismiss: { zh: "知道了", en: "Got it" },
+    emptyButUnreadable: { zh: (n: number) => `有 ${n} 条便签文件在，但读不出来——它们没有丢，见上方说明。`, en: (n: number) => `${n} note file(s) exist but could not be read — nothing is lost, see the note above.` },
   },
   noteCard: {
     emptyNote: { zh: "（空便签）", en: "(empty note)" },

@@ -22,6 +22,7 @@
     needsOnboarding,
     onVaultAutoLocked,
     openSettings,
+    refreshHealth,
     refreshNotes,
     refreshVaultStatus,
     store,
@@ -46,6 +47,9 @@
       await expandPanel();
     }
     await loadNotes();
+    // Report files that could not be read (cloud placeholders, corruption) so
+    // a short note list is never mistaken for deleted data.
+    void refreshHealth();
   }
 
   // Backend requests can arrive while the panel is collapsed to the 12px

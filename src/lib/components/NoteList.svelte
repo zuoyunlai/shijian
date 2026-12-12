@@ -4,6 +4,7 @@
   import TodoView from "./TodoView.svelte";
   import {
     openNote,
+    refreshHealth,
     store,
     visibleNotes,
   } from "$lib/stores.svelte";
@@ -20,6 +21,19 @@
 
   const visible = $derived(visibleNotes());
   const searching = $derived(store.query.trim().length > 0);
+  /** Files on disk the last scan could not read (cloud placeholders, damage). */
+  const unreadable = $derived(store.health?.skipped.length ?? 0);
+  let healthDismissed = $state(false);
+  let retryingHealth = $state(false);
+
+  async function retryHealth(): Promise<void> {
+    retryingHealth = true;
+    try {
+      await refreshHealth();
+    } finally {
+      retryingHealth = false;
+    }
+  }
 </script>
 
 <div class="screen">
@@ -72,9 +86,36 @@
     {#if searching && store.semanticUsed}
       <p class="semantic-hint">{t("search.semantic")}</p>
     {/if}
+    {#if unreadable > 0 && !healthDismissed}
+      <div class="health" role="status">
+        <p class="health-title">{t("noteList.unreadableTitle", unreadable)}</p>
+        <p class="health-body">{t("noteList.unreadableHint")}</p>
+        <div class="health-actions">
+          <button
+            type="button"
+            class="health-btn"
+            onclick={() => void retryHealth()}
+            disabled={retryingHealth}
+          >
+            {retryingHealth ? t("noteList.retrying") : t("noteList.retry")}
+          </button>
+          <button
+            type="button"
+            class="health-btn ghost"
+            onclick={() => (healthDismissed = true)}
+          >
+            {t("noteList.dismiss")}
+          </button>
+        </div>
+      </div>
+    {/if}
     {#if store.notes.length === 0}
       <p class="hint">
-        {store.loading ? t("noteList.loading") : t("noteList.emptyHint")}
+        {#if unreadable > 0}
+          {t("noteList.emptyButUnreadable", unreadable)}
+        {:else}
+          {store.loading ? t("noteList.loading") : t("noteList.emptyHint")}
+        {/if}
       </p>
     {:else if visible.length === 0}
       <p class="hint">
@@ -111,6 +152,63 @@
     min-height: 0;
     overflow-y: auto;
     padding-right: 2px;
+  }
+
+  .health {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 10px;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--card);
+  }
+
+  .health-title {
+    margin: 0;
+    color: var(--foreground);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .health-body {
+    margin: 0;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  .health-actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .health-btn {
+    padding: 3px 10px;
+    border: 1px solid var(--input);
+    border-radius: 8px;
+    background: var(--card);
+    color: var(--foreground);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .health-btn:hover:not(:disabled) {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .health-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .health-btn.ghost {
+    border-color: transparent;
+    color: var(--muted-foreground);
   }
 
   .toolbar {

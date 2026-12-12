@@ -453,6 +453,27 @@ export function scanDataDir(path: string): Promise<ScanResult> {
   return invoke<ScanResult>("scan_data_dir", { path });
 }
 
+/** A note file that could not be read this scan. */
+export interface SkippedFile {
+  relPath: string;
+  reason: string;
+}
+
+/**
+ * Result of re-reading every note file. Unreadable files are never treated as
+ * deletions: a cloud drive that keeps notes online-only leaves placeholders,
+ * and the panel must say so instead of looking empty.
+ */
+export interface ScanHealth {
+  total: number;
+  readable: number;
+  skipped: SkippedFile[];
+}
+
+export function scanHealth(): Promise<ScanHealth> {
+  return invoke<ScanHealth>("scan_health");
+}
+
 /**
  * Switches the live data directory. `"use"` points the app at `path`;
  * `"migrate"` copies the current notes/attachments there first (the old

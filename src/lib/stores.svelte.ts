@@ -19,6 +19,7 @@ import type {
   OrganizeReply,
   PaletteId,
   SaveResult,
+  ScanHealth,
   ScanResult,
   ThemeMode,
   TranslateReply,
@@ -59,6 +60,13 @@ export const store = $state({
   expanded: false,
   loading: false,
   error: null as string | null,
+  /**
+   * Note files the last health scan could not read. `null` until the first
+   * scan finishes. A non-empty `skipped` must be shown to the user: on a
+   * second machine a cloud drive may still be holding notes online-only, and
+   * an unexplained short list looks exactly like data loss.
+   */
+  health: null as ScanHealth | null,
   /** Notes saved as duplicates that the user has not acked yet (card badge). */
   duplicatePaths: new SvelteSet<string>(),
   /**
@@ -215,7 +223,28 @@ export async function loadNotes(): Promise<void> {
  */
 export async function refreshNotes(): Promise<void> {
   await loadNotes();
+  void refreshHealth();
   if (store.query.trim()) await search(store.query);
+}
+
+/**
+ * Re-reads every note file and records the ones that could not be read.
+ *
+ * Advisory only: a failure here must never surface as a note error, because
+ * the notes themselves are fine — this is extra context about files that are
+ * not on disk yet (cloud placeholders) or are unreadable.
+ */
+export async function refreshHealth(): Promise<void> {
+  try {
+    store.health = await ipc.scanHealth();
+  } catch {
+    store.health = null;
+  }
+}
+
+/** Whether the health scan found files that could not be read. */
+export function unreadableNoteCount(): number {
+  return store.health?.skipped.length ?? 0;
 }
 
 export async function createNote(body?: string): Promise<NoteRecord | null> {

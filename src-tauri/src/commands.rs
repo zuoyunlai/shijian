@@ -8,7 +8,8 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::AppState;
 use crate::core::{
-    BatchResult, NotePatch, NoteRecord, SaveResult, ScanResult, TrashEntryDto, VaultStatus,
+    BatchResult, NotePatch, NoteRecord, SaveResult, ScanHealthDto, ScanResult, TrashEntryDto,
+    VaultStatus,
 };
 use crate::index::DuplicateGroup;
 use crate::settings::{self, AppSettings};
@@ -409,6 +410,16 @@ pub fn default_data_dir() -> Option<String> {
 #[tauri::command]
 pub fn scan_data_dir(path: String) -> ScanResult {
     crate::core::scan(std::path::Path::new(&path))
+}
+
+/// Re-reads every note file and reports the ones that could not be read.
+///
+/// A cloud drive that keeps files online-only leaves placeholders on disk; the
+/// store skips them instead of failing, so without this the panel would show a
+/// short list and the user would reasonably conclude their notes were deleted.
+#[tauri::command]
+pub fn scan_health(state: State<'_, AppState>) -> ScanHealthDto {
+    state.core.lock().unwrap().health()
 }
 
 /// Switches the live data directory.
