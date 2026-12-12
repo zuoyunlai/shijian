@@ -656,6 +656,13 @@ export function saveResultAsCard(): Promise<NoteRecord | null> {
   return saveAsCard(text);
 }
 
+/** Dismiss the previewed result ("忽略"): no pending organize reply may revive it. */
+export function dismissAiResult(): void {
+  aiResultSeq++;
+  store.ai.result = null;
+  store.ai.resultSource = null;
+}
+
 export function clearAiChat(): void {
   aiSeq++;
   aiResultSeq++;

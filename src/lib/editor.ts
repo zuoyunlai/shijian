@@ -151,6 +151,23 @@ export function renderMarkdownWith(
   });
 }
 
+/**
+ * Renders assistant Markdown for the AI chat. It shares the note preview's
+ * private renderer (raw HTML escaped, links open externally) but never resolves
+ * attachment image paths: the chat has no note root to resolve them against.
+ */
+export function renderAssistantMarkdown(markdown: string): string {
+  return markdownRenderer.parse(markdown, {
+    async: false,
+    gfm: true,
+    walkTokens(token) {
+      if (token.type === "link" && /^\s*javascript:/i.test(token.href)) {
+        token.href = "#";
+      }
+    },
+  });
+}
+
 /** Attachment image paths referenced by `markdown`, in document order. */
 export function attachmentImageRefs(markdown: string): string[] {
   const refs = new Set<string>();

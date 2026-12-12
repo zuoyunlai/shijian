@@ -1,0 +1,879 @@
+<script lang="ts">
+  import { openUrl } from "@tauri-apps/plugin-opener";
+  import { canApplyResult, noticeFingerprint } from "$lib/ai";
+  import { renderAssistantMarkdown } from "$lib/editor";
+  import { t } from "$lib/i18n.svelte";
+  import {
+    applySummary,
+    applyTodos,
+    askAi,
+    clearAiChat,
+    closeAi,
+    dismissAiResult,
+    extractTodosCurrent,
+    openSettings,
+    organizeCurrent,
+    refreshAiStatus,
+    saveResultAsCard,
+    saveSettings,
+    setAiContext,
+    store,
+    type AiContextKind,
+  } from "$lib/stores.svelte";
+
+  let input = $state("");
+  let messagesEl = $state<HTMLDivElement | null>(null);
+  /** Context the user picked that still waits for the "clear chat" confirmation. */
+  let pendingContext = $state<AiContextKind | null>(null);
+  /** The first-send notice is showing; the pending text stays in the composer. */
+  let noticePending = $state(false);
+  let saving = $state(false);
+  let saved = $state(false);
+  let appended = $state(false);
+
+  const messages = $derived(store.ai.messages);
+  const result = $derived(store.ai.result);
+  const resultData = $derived(result?.result ?? null);
+  /** The action row only applies to a single-note context. */
+  const noteContext = $derived(
+    store.ai.context.kind === "note" && store.ai.context.relPath !== null,
+  );
+  /** A result may only be appended to the note it was generated from. */
+  const resultApplies = $derived(
+    canApplyResult(store.ai.resultSource, store.editingPath),
+  );
+  const canAppend = $derived(
+    resultData !== null &&
+      resultApplies &&
+      (resultData.summary.trim().length > 0 || resultData.todos.length > 0),
+  );
+  const notConfigured = $derived(store.settings?.ai?.enabled === false);
+  const vaultLocked = $derived(store.ai.status?.vaultLocked === true);
+  const composerDisabled = $derived(
+    store.ai.busy || notConfigured || vaultLocked,
+  );
+  const noticeFingerprintValue = $derived(
+    store.settings?.ai
+      ? noticeFingerprint(store.settings.ai.provider, store.settings.ai.baseUrl)
+      : null,
+  );
+  const noticeNeeded = $derived(
+    store.settings?.ai != null &&
+      noticeFingerprintValue !== null &&
+      store.settings.ai.noticeAckFor !== noticeFingerprintValue,
+  );
+
+  // Follow the transcript (and the typing indicator) as it grows.
+  $effect(() => {
+    const list = store.ai.messages;
+    void list.length;
+    if (list.length > 0) void list[list.length - 1].content;
+    void store.ai.busy;
+    if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
+  });
+
+  // A new result starts with no save/append acknowledgement.
+  $effect(() => {
+    void result;
+    saved = false;
+    appended = false;
+  });
+
+  // Readiness depends on the vault lock, and the unlock dialog lives outside
+  // this screen, so re-read status whenever the vault's lock state flips.
+  $effect(() => {
+    void store.vaultStatus?.configured;
+    void store.vaultStatus?.unlocked;
+    void refreshAiStatus();
+  });
+
+  /** Rendered assistant Markdown links open in the OS browser, like previews. */
+  function assistantLinks(node: HTMLElement): { destroy: () => void } {
+    function onclick(event: MouseEvent): void {
+      const target = event.target as HTMLElement | null;
+      const anchor = target?.closest("a");
+      if (!(anchor instanceof HTMLAnchorElement)) return;
+      event.preventDefault();
+      const href = anchor.getAttribute("href") ?? "";
+      if (/^https?:\/\//i.test(href)) {
+        void openUrl(href).catch((error) =>
+          console.error("打开链接失败", error),
+        );
+      }
+    }
+    node.addEventListener("click", onclick);
+    return { destroy: () => node.removeEventListener("click", onclick) };
+  }
+
+  function chooseContext(kind: AiContextKind): void {
+    if (kind === store.ai.context.kind) {
+      pendingContext = null;
+      return;
+    }
+    // A transcript belongs to its context; ask before discarding it.
+    if (store.ai.messages.length > 0) {
+      pendingContext = kind;
+      return;
+    }
+    setAiContext(kind);
+    pendingContext = null;
+  }
+
+  function confirmContext(): void {
+    if (!pendingContext) return;
+    setAiContext(pendingContext);
+    pendingContext = null;
+  }
+
+  function refreshSearchContext(): void {
+    setAiContext("search");
+  }
+
+  function clearChat(): void {
+    clearAiChat();
+    pendingContext = null;
+    noticePending = false;
+  }
+
+  async function send(): Promise<void> {
+    const text = input.trim();
+    if (!text || composerDisabled) return;
+    if (noticeNeeded) {
+      // Reuse the composer text once the user accepts the notice.
+      noticePending = true;
+      return;
+    }
+    input = "";
+    await askAi(text);
+  }
+
+  async function confirmNotice(): Promise<void> {
+    if (!store.settings?.ai || !noticeFingerprintValue) return;
+    const text = input.trim();
+    noticePending = false;
+    const ok = await saveSettings({
+      ...store.settings,
+      ai: { ...store.settings.ai, noticeAckFor: noticeFingerprintValue },
+    });
+    if (!ok || !text) return;
+    input = "";
+    await askAi(text);
+  }
+
+  function onComposerKeyDown(event: KeyboardEvent): void {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    void send();
+  }
+
+  async function saveCard(): Promise<void> {
+    if (saving || !result) return;
+    saving = true;
+    const record = await saveResultAsCard();
+    saving = false;
+    saved = record !== null;
+  }
+
+  async function appendResult(): Promise<void> {
+    if (!resultData || !resultApplies) return;
+    if (resultData.summary.trim()) await applySummary();
+    if (resultData.todos.length) await applyTodos();
+    appended = true;
+  }
+</script>
+
+<div class="ai">
+  <div class="bar">
+    <button type="button" class="back" onclick={() => closeAi()}>
+      ‹ {t("ai.back")}
+    </button>
+    <h2>{t("ai.title")}</h2>
+    <button
+      type="button"
+      class="clear"
+      title={t("ai.clear")}
+      aria-label={t("ai.clear")}
+      onclick={() => clearChat()}
+    >
+      ✕
+    </button>
+  </div>
+
+  <div class="context" role="group" aria-label={t("ai.context")}>
+    <button
+      type="button"
+      class="segment"
+      class:active={store.ai.context.kind === "note"}
+      aria-pressed={store.ai.context.kind === "note"}
+      onclick={() => chooseContext("note")}
+    >
+      {t("ai.contextNote")}
+    </button>
+    <button
+      type="button"
+      class="segment"
+      class:active={store.ai.context.kind === "search"}
+      aria-pressed={store.ai.context.kind === "search"}
+      onclick={() => chooseContext("search")}
+    >
+      {t("ai.contextSearch")}
+    </button>
+    <button
+      type="button"
+      class="segment"
+      class:active={store.ai.context.kind === "none"}
+      aria-pressed={store.ai.context.kind === "none"}
+      onclick={() => chooseContext("none")}
+    >
+      {t("ai.contextNone")}
+    </button>
+  </div>
+
+  {#if store.ai.context.kind === "search"}
+    <div class="context-meta">
+      <span>
+        {t("ai.contextSearchCount", store.ai.context.searchPaths.length)}
+      </span>
+      <button
+        type="button"
+        class="link"
+        onclick={() => refreshSearchContext()}
+      >
+        {t("ai.refreshContext")}
+      </button>
+    </div>
+  {/if}
+
+  {#if pendingContext}
+    <div class="confirm">
+      <span>{t("ai.contextReset")}</span>
+      <div class="confirm-actions">
+        <button
+          type="button"
+          class="button primary small"
+          onclick={() => confirmContext()}
+        >
+          {t("ai.confirm")}
+        </button>
+        <button
+          type="button"
+          class="button small"
+          onclick={() => (pendingContext = null)}
+        >
+          {t("ai.cancel")}
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  <div class="messages" bind:this={messagesEl} use:assistantLinks>
+    {#if messages.length === 0 && !store.ai.busy}
+      <p class="empty">{t("ai.empty")}</p>
+    {/if}
+    {#each messages as message, index (index)}
+      {#if message.role === "user"}
+        <div class="msg user">{message.content}</div>
+      {:else}
+        <div class="msg assistant">
+          {@html renderAssistantMarkdown(message.content)}
+        </div>
+      {/if}
+    {/each}
+    {#if store.ai.busy}
+      <div class="msg assistant typing">{t("ai.generating")}</div>
+    {/if}
+  </div>
+
+  {#if result}
+    <div class="result">
+      {#if resultData}
+        {#if resultData.summary.trim()}
+          <div class="result-section">
+            <span class="result-label">{t("ai.resultSummary")}</span>
+            <p class="result-text">{resultData.summary}</p>
+          </div>
+        {/if}
+        {#if resultData.keywords.length > 0}
+          <div class="result-section">
+            <span class="result-label">{t("ai.resultKeywords")}</span>
+            <div class="chips">
+              {#each resultData.keywords as keyword (keyword)}
+                <span class="chip">{keyword}</span>
+              {/each}
+            </div>
+          </div>
+        {/if}
+        {#if resultData.todos.length > 0}
+          <div class="result-section">
+            <span class="result-label">{t("ai.resultTodos")}</span>
+            <ul class="todos">
+              {#each resultData.todos as todo (todo)}
+                <li>{todo}</li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
+      {:else}
+        <div class="result-section">
+          <span class="result-label">{t("ai.parseFailed")}</span>
+          <pre class="raw">{result.raw}</pre>
+        </div>
+      {/if}
+
+      <div class="result-actions">
+        <button
+          type="button"
+          class="button primary"
+          onclick={() => void saveCard()}
+          disabled={saving}
+        >
+          {t("ai.saveCard")}
+        </button>
+        <button
+          type="button"
+          class="button"
+          onclick={() => void appendResult()}
+          disabled={!canAppend}
+        >
+          {t("ai.append")}
+        </button>
+        <button
+          type="button"
+          class="ghost"
+          onclick={() => dismissAiResult()}
+        >
+          {t("ai.ignore")}
+        </button>
+      </div>
+      {#if !resultApplies}
+        <span class="hint warn">{t("ai.resultStale")}</span>
+      {:else if saved}
+        <span class="hint ok">{t("ai.savedCard")}</span>
+      {:else if appended}
+        <span class="hint ok">{t("ai.appended")}</span>
+      {/if}
+    </div>
+  {/if}
+
+  {#if noteContext}
+    <div class="actions">
+      <button
+        type="button"
+        class="button"
+        onclick={() => void organizeCurrent()}
+        disabled={store.ai.busy}
+      >
+        {t("ai.summarize")}
+      </button>
+      <button
+        type="button"
+        class="button"
+        onclick={() => void extractTodosCurrent()}
+        disabled={store.ai.busy}
+      >
+        {t("ai.extractTodos")}
+      </button>
+    </div>
+  {/if}
+
+  {#if notConfigured}
+    <div class="notice">
+      <span>{t("ai.notConfigured")}</span>
+      <button
+        type="button"
+        class="link"
+        onclick={() => void openSettings()}
+      >
+        {t("ai.goSettings")}
+      </button>
+    </div>
+  {:else if vaultLocked}
+    <div class="notice">
+      <span>{t("ai.locked")}</span>
+    </div>
+  {/if}
+
+  {#if noticePending}
+    <div class="notice warn-notice">
+      <strong>{t("ai.noticeTitle")}</strong>
+      <p>{t("ai.noticeBody", store.settings?.ai?.provider ?? "")}</p>
+      <div class="confirm-actions">
+        <button
+          type="button"
+          class="button primary small"
+          onclick={() => void confirmNotice()}
+        >
+          {t("ai.noticeConfirm")}
+        </button>
+        <button
+          type="button"
+          class="ghost"
+          onclick={() => (noticePending = false)}
+        >
+          {t("ai.noticeCancel")}
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  <div class="composer">
+    <textarea
+      bind:value={input}
+      rows="2"
+      placeholder={t("ai.placeholder")}
+      aria-label={t("ai.placeholder")}
+      disabled={composerDisabled}
+      onkeydown={onComposerKeyDown}
+    ></textarea>
+    <button
+      type="button"
+      class="button primary send"
+      onclick={() => void send()}
+      disabled={composerDisabled || !input.trim()}
+    >
+      {store.ai.busy ? t("ai.generating") : t("ai.send")}
+    </button>
+  </div>
+</div>
+
+<style>
+  .ai {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    max-width: 360px;
+    min-width: 0;
+    min-height: 0;
+    margin: 0 auto;
+  }
+
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 0 4px;
+  }
+
+  h2 {
+    flex: 1;
+    margin: 0;
+    color: var(--foreground);
+    font-size: 15px;
+    font-weight: 600;
+    text-align: center;
+  }
+
+  .back,
+  .clear {
+    flex: none;
+    padding: 4px 8px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .clear {
+    font-size: 14px;
+    line-height: 1;
+  }
+
+  .back:hover,
+  .clear:hover {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  /* Context: a compact segmented switch, matching the settings pattern. */
+  .context {
+    display: flex;
+    gap: 2px;
+    min-width: 0;
+    padding: 2px;
+    border-radius: 10px;
+    background: var(--panel);
+  }
+
+  .segment {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 6px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .segment:hover {
+    color: var(--foreground);
+  }
+
+  .segment.active {
+    background: var(--primary-surface);
+    color: var(--primary);
+    font-weight: 600;
+  }
+
+  .context-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 2px;
+    color: var(--muted-foreground);
+    font-size: 12px;
+  }
+
+  .confirm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--panel);
+    color: var(--foreground);
+    font-size: 12px;
+  }
+
+  .confirm > span {
+    flex: 1 1 100%;
+  }
+
+  .confirm-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  /* Transcript: the only scrollable region, so the composer stays put. */
+  .messages {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 2px;
+  }
+
+  .empty {
+    margin: auto;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    text-align: center;
+  }
+
+  .msg {
+    max-width: 92%;
+    padding: 7px 10px;
+    border-radius: 12px;
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .msg.user {
+    align-self: flex-end;
+    border-bottom-right-radius: 4px;
+    background: var(--primary-surface);
+    color: var(--foreground);
+    white-space: pre-wrap;
+  }
+
+  .msg.assistant {
+    align-self: flex-start;
+    border: 1px solid var(--border);
+    border-bottom-left-radius: 4px;
+    background: var(--card);
+    color: var(--card-foreground);
+  }
+
+  .msg.typing {
+    color: var(--muted-foreground);
+    font-style: italic;
+  }
+
+  .msg.assistant :global(p) {
+    margin: 0 0 6px;
+  }
+
+  .msg.assistant :global(p:last-child) {
+    margin-bottom: 0;
+  }
+
+  .msg.assistant :global(h1),
+  .msg.assistant :global(h2),
+  .msg.assistant :global(h3) {
+    margin: 8px 0 4px;
+    font-size: 13px;
+  }
+
+  .msg.assistant :global(ul),
+  .msg.assistant :global(ol) {
+    margin: 4px 0 6px;
+    padding-left: 18px;
+  }
+
+  .msg.assistant :global(blockquote) {
+    margin: 6px 0;
+    padding-left: 8px;
+    border-left: 2px solid var(--border);
+    color: var(--muted-foreground);
+  }
+
+  .msg.assistant :global(pre) {
+    margin: 6px 0;
+    padding: 8px;
+    overflow-x: auto;
+    border-radius: 8px;
+    background: var(--panel);
+    font-size: 12px;
+  }
+
+  .msg.assistant :global(code) {
+    font-size: 12px;
+  }
+
+  .msg.assistant :global(a) {
+    color: var(--primary);
+  }
+
+  /* Result card: scrolls on its own so a long answer cannot hide the composer. */
+  .result {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: min(44vh, 320px);
+    overflow-y: auto;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    color: var(--card-foreground);
+  }
+
+  .result-section {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .result-label {
+    color: var(--muted-foreground);
+    font-size: 11px;
+  }
+
+  .result-text {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .chip {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--primary-surface);
+    color: var(--primary);
+    font-size: 11px;
+  }
+
+  .todos {
+    margin: 0;
+    padding-left: 16px;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .raw {
+    margin: 0;
+    padding: 8px;
+    max-height: 140px;
+    overflow: auto;
+    border-radius: 8px;
+    background: var(--panel);
+    font-size: 11px;
+    white-space: pre-wrap;
+  }
+
+  .result-actions,
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .actions .button {
+    flex: 1;
+  }
+
+  .button {
+    padding: 5px 12px;
+    border: 1px solid var(--input);
+    border-radius: 8px;
+    background: var(--background);
+    color: var(--foreground);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .button:hover:not(:disabled) {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .button.primary {
+    border: none;
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+
+  .button.primary:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--primary) 88%, var(--foreground));
+  }
+
+  .button.small {
+    padding: 3px 10px;
+  }
+
+  .button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .ghost {
+    padding: 5px 8px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .ghost:hover {
+    color: var(--foreground);
+    text-decoration: underline;
+  }
+
+  .link {
+    flex: none;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--primary);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .link:hover {
+    text-decoration: underline;
+  }
+
+  .hint {
+    color: var(--muted-foreground);
+    font-size: 11px;
+  }
+
+  .hint.warn {
+    color: #9a6b1f;
+  }
+
+  .hint.ok {
+    color: #3c8a5d;
+  }
+
+  .notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--panel);
+    color: var(--muted-foreground);
+    font-size: 12px;
+  }
+
+  .notice > span {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .notice.warn-notice {
+    flex-direction: column;
+    align-items: stretch;
+    color: var(--foreground);
+  }
+
+  .notice.warn-notice strong {
+    font-size: 12px;
+  }
+
+  .notice.warn-notice p {
+    margin: 0;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .composer {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+
+  .composer textarea {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 58px;
+    max-height: 120px;
+    padding: 8px 10px;
+    border: 1px solid var(--input);
+    border-radius: 10px;
+    background: var(--card);
+    color: var(--foreground);
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.45;
+    resize: none;
+  }
+
+  .composer textarea:focus {
+    border-color: var(--ring);
+    outline: 2px solid color-mix(in oklab, var(--ring) 24%, transparent);
+  }
+
+  .composer textarea:disabled {
+    opacity: 0.6;
+  }
+
+  .composer .send {
+    align-self: flex-end;
+  }
+</style>

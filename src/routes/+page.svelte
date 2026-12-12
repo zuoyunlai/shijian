@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import Handle from "$lib/components/Handle.svelte";
   import Header from "$lib/components/Header.svelte";
+  import AiView from "$lib/components/AiView.svelte";
   import DuplicateBanner from "$lib/components/DuplicateBanner.svelte";
   import NoteList from "$lib/components/NoteList.svelte";
   import NoteEditor from "$lib/components/NoteEditor.svelte";
@@ -111,6 +112,8 @@
       <OnboardingView />
     {:else if store.screen === "settings"}
       <SettingsView />
+    {:else if store.screen === "ai"}
+      <AiView />
     {:else}
       <Header />
       <DuplicateBanner />
