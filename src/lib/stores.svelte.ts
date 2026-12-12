@@ -4,6 +4,8 @@
 
 import * as ipc from "./ipc";
 import { SvelteSet } from "svelte/reactivity";
+import { filterNotes } from "./filter";
+import type { CategoryFilter } from "./filter";
 import { applyAppearance } from "./theme";
 import { appendSummary, appendTodos, canApplyResult, mergeSearchResults, noticeAccepted, noticeFingerprint, resultMarkdown, shouldAutoClassify } from "./ai";
 import type {
@@ -26,12 +28,11 @@ import type {
   VaultStatus,
 } from "./ipc";
 
-export type PanelView = "list" | "timeline" | "todo";
-export type PanelScreen = "notes" | "settings" | "ai";
+export type PanelView = "list" | "timeline" | "todo";export type PanelScreen = "notes" | "settings" | "ai";
 /** What the AI chat sends along: nothing, the open note, or the search hits. */
 export type AiContextKind = "none" | "note" | "search";
-/** Category filter for the note list (`record.category`), plus excerpt. */
-export type CategoryFilter = "all" | "secret" | "link" | "note" | "excerpt";
+/** Category filter for the note list; defined in `filter.ts`, re-exported here. */
+export type { CategoryFilter };
 
 /** Usage/skip info from the last chat reply, surfaced under the transcript. */
 export interface AiChatMeta {
@@ -146,11 +147,7 @@ export function editingNote(): NoteRecord | null {
 /** Notes currently shown: search hits (when searching) narrowed by the chip. */
 export function visibleNotes(): NoteRecord[] {
   const base = store.searchResults ?? store.notes;
-  if (store.filter === "all") return base;
-  if (store.filter === "excerpt") {
-    return base.filter((record) => record.note.excerpt === true);
-  }
-  return base.filter((record) => record.category === store.filter);
+  return filterNotes(base, store.filter);
 }
 
 // Later searches win: an in-flight response is dropped when a newer query or
