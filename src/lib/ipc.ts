@@ -601,8 +601,9 @@ export function aiTest(): Promise<string> {
 export function aiChat(
   messages: ChatMessage[],
   relPaths: string[],
+  extend = false,
 ): Promise<AiReply> {
-  return invoke<AiReply>("ai_chat", { messages, relPaths });
+  return invoke<AiReply>("ai_chat", { messages, relPaths, extend });
 }
 
 /** Summarize and extract keywords/todos from one note. */

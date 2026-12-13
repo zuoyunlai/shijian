@@ -534,6 +534,8 @@ pub async fn ai_chat(
     state: State<'_, AppState>,
     messages: Vec<ChatMessage>,
     rel_paths: Vec<String>,
+    // Let the model go beyond the attached notes (still labelled as such).
+    extend: Option<bool>,
 ) -> Result<AiReply, String> {
     // 同步块内复制 settings/key 并组装上下文，所有 guard 在此释放后再 await。
     let (cfg, key, bundle) = {
@@ -555,7 +557,7 @@ pub async fn ai_chat(
     }
 
     let mut request = Vec::with_capacity(messages.len() + 1);
-    request.push(context::system_message(&bundle));
+    request.push(context::system_message(&bundle, extend.unwrap_or(false)));
     request.extend(
         messages
             .into_iter()

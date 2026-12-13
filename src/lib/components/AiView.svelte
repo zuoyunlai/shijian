@@ -2,6 +2,7 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { canApplyResult, noticeFingerprint } from "$lib/ai";
   import { renderAssistantMarkdown } from "$lib/editor";
+  import { copySensitive } from "$lib/ipc";
   import { t } from "$lib/i18n.svelte";
   import {
     applySummary,
@@ -16,15 +17,20 @@
     organizeCurrent,
     refreshAiStatus,
     requestUnlock,
+    saveAnswerAsCard,
     saveResultAsCard,
     saveSettings,
     setAiContext,
+    setAiExtend,
     store,
     type AiContextKind,
   } from "$lib/stores.svelte";
 
   let input = $state("");
   let messagesEl = $state<HTMLDivElement | null>(null);
+  /** Transient "copied"/"saved" note under one assistant reply. */
+  let replyToast = $state<{ index: number; text: string } | null>(null);
+  let replyToastTimer: ReturnType<typeof setTimeout> | null = null;
   /** Context the user picked that still waits for the "clear chat" confirmation. */
   let pendingContext = $state<AiContextKind | null>(null);
   /** Outbound action waiting for the provider notice acknowledgement. */
@@ -117,8 +123,33 @@
     return { destroy: () => node.removeEventListener("click", onclick) };
   }
 
-  function chooseContext(kind: AiContextKind): void {
-    const sameKind = kind === store.ai.context.kind;
+  /** Shows a short result under one reply, then clears itself. */
+  function flashReply(index: number, text: string): void {
+    replyToast = { index, text };
+    if (replyToastTimer !== null) clearTimeout(replyToastTimer);
+    replyToastTimer = setTimeout(() => {
+      replyToast = null;
+      replyToastTimer = null;
+    }, 1800);
+  }
+
+  async function copyReply(index: number, content: string): Promise<void> {
+    try {
+      // Respects the "clear the clipboard after 30s" setting: a reply can
+      // quote a token that came out of the note.
+      await copySensitive(content);
+      flashReply(index, t("ai.copied"));
+    } catch {
+      flashReply(index, t("ai.copyFailed"));
+    }
+  }
+
+  async function saveReply(index: number, content: string): Promise<void> {
+    const record = await saveAnswerAsCard(content);
+    flashReply(index, record ? t("ai.savedCard") : t("ai.saveFailed"));
+  }
+
+  function chooseContext(kind: AiContextKind): void {    const sameKind = kind === store.ai.context.kind;
     // Re-selecting "current note" retargets it; the frozen path may be stale.
     const changed =
       !sameKind ||
@@ -311,6 +342,18 @@
     </button>
   </div>
 
+  {#if store.ai.context.kind !== "none"}
+    <label class="extend">
+      <input
+        type="checkbox"
+        checked={store.ai.extend}
+        onchange={(event) => setAiExtend(event.currentTarget.checked)}
+      />
+      <span>{t("ai.extend")}</span>
+      <span class="hint">{t("ai.extendHint")}</span>
+    </label>
+  {/if}
+
   {#if store.ai.context.kind === "search"}
     <div class="context-meta">
       <span>
@@ -360,6 +403,27 @@
         <div class="msg assistant">
           {@html renderAssistantMarkdown(message.content)}
         </div>
+        {#if message.content.trim()}
+          <div class="msg-actions">
+            <button
+              type="button"
+              class="link"
+              onclick={() => void copyReply(index, message.content)}
+            >
+              {t("ai.copyReply")}
+            </button>
+            <button
+              type="button"
+              class="link"
+              onclick={() => void saveReply(index, message.content)}
+            >
+              {t("ai.saveReplyAsNote")}
+            </button>
+            {#if replyToast?.index === index}
+              <span class="hint">{replyToast.text}</span>
+            {/if}
+          </div>
+        {/if}
       {/if}
     {/each}
     {#if store.ai.busy}
@@ -732,6 +796,34 @@
   .msg.typing {
     color: var(--muted-foreground);
     font-style: italic;
+  }
+
+  /* Sits under the bubble, not inside it: the reply's Markdown owns the bubble
+     padding and this row must not be part of the copied/rendered content. */
+  .msg-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: -4px;
+    padding-inline-start: 4px;
+    align-self: flex-start;
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+
+  .extend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--muted-foreground);
+    cursor: pointer;
+  }
+
+  .extend .hint {
+    flex-basis: 100%;
+    padding-inline-start: 18px;
   }
 
   .meta {

@@ -70,7 +70,13 @@ pub fn build_context(core: &Core, rel_paths: &[String], allow_encrypted: bool) -
 }
 
 /// 中文系统提示：只依据提供的便签回答，不编造，不知道就说不知道。
-pub fn system_message(bundle: &ContextBundle) -> ChatMessage {
+/// The system prompt for a chat turn.
+///
+/// `extend` lets the model go beyond the attached notes: the notes stay the
+/// starting point, but it may add what it knows. It must then say which parts
+/// are not from the notes — the whole point of grounding was to keep the user
+/// from mistaking the model's knowledge for their own writing.
+pub fn system_message(bundle: &ContextBundle, extend: bool) -> ChatMessage {
     // With no notes attached ("不附带") the grounding rules below would forbid
     // the model from using anything it knows and order it to say it does not
     // know — with an empty note list, that is every question. So the no-context
@@ -86,13 +92,25 @@ pub fn system_message(bundle: &ContextBundle) -> ChatMessage {
         };
     }
 
-    let mut content = String::from(
-        "你是「拾笺」中的笔记助理。请只依据下面提供的便签内容回答用户的问题。\n\
-         要求：\n\
-         1. 只使用这些便签中的信息，不得编造或引入便签之外的事实。\n\
-         2. 如果便签中没有能回答问题的信息，请直接说明你不知道。\n\
-         3. 使用 Markdown 格式组织回答。\n",
-    );
+    let mut content = if extend {
+        String::from(
+            "你是「拾笺」中的笔记助理。用户附上了几条便签作为起点。\n\
+             要求：\n\
+             1. 先依据便签内容作答；便签里没有的部分，你可以补充自己已有的知识。\n\
+             2. 必须区分来源：凡不是便签里写的内容，明确标注“补充：”或类似措辞。\n\
+             3. 不得编造便签里并不存在的内容，也不要把你的补充说成是便签原文。\n\
+             4. 拿不准的地方直说，不要猜。\n\
+             5. 使用 Markdown 格式组织回答。\n",
+        )
+    } else {
+        String::from(
+            "你是「拾笺」中的笔记助理。请只依据下面提供的便签内容回答用户的问题。\n\
+             要求：\n\
+             1. 只使用这些便签中的信息，不得编造或引入便签之外的事实。\n\
+             2. 如果便签中没有能回答问题的信息，请直接说明你不知道。\n\
+             3. 使用 Markdown 格式组织回答。\n",
+        )
+    };
     content.push_str("\n以下是可用便签：\n");
     for note in &bundle.notes {
         content.push_str(&format!(
@@ -101,7 +119,11 @@ pub fn system_message(bundle: &ContextBundle) -> ChatMessage {
             note.body
         ));
     }
-    content.push_str("只依据以上便签回答，不编造；不知道就说不知道。");
+    if extend {
+        content.push_str("以上为便签原文。便签之外的补充请明确标注出来。");
+    } else {
+        content.push_str("只依据以上便签回答，不编造；不知道就说不知道。");
+    }
     ChatMessage {
         role: "system".into(),
         content,
@@ -127,7 +149,7 @@ mod tests {
         // "不附带": nothing is attached, so the answer may not be grounded.
         let empty = build_context(&core, &[], false);
         assert!(empty.notes.is_empty());
-        let message = system_message(&empty);
+        let message = system_message(&empty, false);
         assert!(message.content.contains("没有附带任何便签"));
         // The grounding rules must not leak into the no-context case: they
         // would forbid every answer that is not in the (empty) note list.
@@ -136,10 +158,30 @@ mod tests {
     }
 
     #[test]
+    fn extend_keeps_the_notes_but_allows_own_knowledge() {
+        let (_d, core, rel) = core_with_note("会议记录：下周上线");
+        let bundle = build_context(&core, &[rel], false);
+        let strict = system_message(&bundle, false);
+        let loose = system_message(&bundle, true);
+
+        // Both still carry the note itself.
+        assert!(strict.content.contains("会议记录：下周上线"));
+        assert!(loose.content.contains("会议记录：下周上线"));
+        // Only the loose prompt lets the model add what it knows...
+        assert!(loose.content.contains("补充自己已有的知识"));
+        assert!(!strict.content.contains("补充自己已有的知识"));
+        // ...and it has to say which parts are not from the notes.
+        assert!(loose.content.contains("明确标注"));
+        // Neither may invent note content.
+        assert!(loose.content.contains("不得编造"));
+        assert!(strict.content.contains("不得编造"));
+    }
+
+    #[test]
     fn attached_notes_keep_the_grounding_rules() {
         let (_d, core, rel) = core_with_note("今天开会说了三件事");
         let bundle = build_context(&core, &[rel], false);
-        let message = system_message(&bundle);
+        let message = system_message(&bundle, false);
         assert!(message.content.contains("只依据"));
         assert!(message.content.contains("今天开会说了三件事"));
     }

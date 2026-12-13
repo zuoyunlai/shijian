@@ -98,6 +98,12 @@ export const store = $state({
       relPath: null as string | null,
       searchPaths: [] as string[],
     },
+    /**
+     * Let the model go beyond the attached notes. Off by default: the panel's
+     * promise has been "answers come from your notes", and a silent switch to
+     * general knowledge would break that trust.
+     */
+    extend: false,
     busy: false,
     result: null as OrganizeReply | null,
     /** `relPath` of the note `result` was generated from; guards apply. */
@@ -679,6 +685,17 @@ export function closeAi(): void {
 }
 
 /**
+ * Toggle "let the model go beyond the notes".
+ *
+ * Not persisted on purpose: it is a per-question intent ("this time, look
+ * wider"), and a sticky setting would quietly change what the panel promises
+ * for every later question.
+ */
+export function setAiExtend(value: boolean): void {
+  store.ai.extend = value;
+}
+
+/**
  * Point the assistant at no context, the open note, or a frozen snapshot of
  * the current search hits. Any transcript belongs to the old context.
  */
@@ -750,7 +767,12 @@ export async function askAi(text: string): Promise<boolean> {
   const seq = ++aiSeq;
   const relPaths = aiContextPaths();
   try {
-    const reply = await ipc.aiChat([...store.ai.messages], relPaths);
+    const reply = await ipc.aiChat(
+      [...store.ai.messages],
+      relPaths,
+      // "不附带" already means ungrounded, so extension is implied there.
+      store.ai.extend && relPaths.length > 0,
+    );
     if (seq !== aiSeq) {
       dropChatMessage(userMessage);
       return false;
