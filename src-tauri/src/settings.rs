@@ -244,19 +244,39 @@ pub fn settings_path() -> PathBuf {
         .join("settings.json")
 }
 
-pub fn load(path: &Path) -> AppSettings {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return AppSettings::default();
-    };
+/// Settings could not be read for a transient reason.
+#[derive(Debug)]
+pub struct LoadError(pub std::io::Error);
 
-    match serde_json::from_str(&text) {
-        Ok(settings) => settings,
-        Err(_) => {
-            let mut backup = path.as_os_str().to_owned();
-            backup.push(".bak");
-            let _ = std::fs::rename(path, PathBuf::from(backup));
-            AppSettings::default()
-        }
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "读取设置失败：{}", self.0)
+    }
+}
+
+/// How many times a transient read failure is retried before giving up.
+const READ_ATTEMPTS: u32 = 3;
+/// Gap between retries; an antivirus scan or a sync pull usually clears fast.
+const READ_RETRY_GAP: std::time::Duration = std::time::Duration::from_millis(40);
+
+/// Reads settings, telling "no file yet" and "corrupt file" apart from "could
+/// not read it right now".
+pub fn try_load(path: &Path) -> Result<AppSettings, LoadError> {
+    match read_optional(path) {
+        Ok(None) => Ok(AppSettings::default()),
+        Ok(Some(text)) => match serde_json::from_str(&text) {
+            Ok(settings) => Ok(settings),
+            Err(_) => {
+                // A corrupt file is not recoverable in place; keeping a copy and
+                // starting from defaults is the only way forward, and the user
+                // can inspect the `.bak`.
+                let mut backup = path.as_os_str().to_owned();
+                backup.push(".bak");
+                let _ = std::fs::rename(path, PathBuf::from(backup));
+                Ok(AppSettings::default())
+            }
+        },
+        Err(err) => Err(err),
     }
 }
 
@@ -269,6 +289,29 @@ pub fn save(path: &Path, s: &AppSettings) -> std::io::Result<()> {
 
     let data = serde_json::to_string_pretty(s).map_err(std::io::Error::other)?;
     crate::fsutil::atomic_write(path, data.as_bytes())
+}
+
+/// Reads the file, retrying a transient failure a few times.
+///
+/// `Ok(None)` means the file genuinely does not exist yet (first run); any other
+/// failure is returned rather than hidden behind defaults.
+fn read_optional(path: &Path) -> Result<Option<String>, LoadError> {
+    let mut last: Option<std::io::Error> = None;
+    for attempt in 0..READ_ATTEMPTS {
+        match std::fs::read_to_string(path) {
+            Ok(text) => return Ok(Some(text)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                last = Some(err);
+                if attempt + 1 < READ_ATTEMPTS {
+                    std::thread::sleep(READ_RETRY_GAP);
+                }
+            }
+        }
+    }
+    Err(LoadError(last.unwrap_or_else(|| {
+        std::io::Error::other("unknown settings read failure")
+    })))
 }
 
 #[cfg(test)]
@@ -381,7 +424,7 @@ mod tests {
     #[test]
     fn defaults_when_file_missing() {
         let dir = tempfile::tempdir().unwrap();
-        let s = load(&dir.path().join("settings.json"));
+        let s = try_load(&dir.path().join("settings.json")).unwrap();
         assert_eq!(s.hotkey, "Ctrl+Alt+N");
         assert_eq!(s.edge, Edge::Right);
         assert!(s.capture_source);
@@ -394,9 +437,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
         std::fs::write(&p, b"not json").unwrap();
-        let s = load(&p);
+        let s = try_load(&p).unwrap();
         assert_eq!(s.hotkey, "Ctrl+Alt+N");
         assert!(dir.path().join("settings.json.bak").exists());
+    }
+
+    /// A file we cannot read *right now* must not be reported as "defaults",
+    /// because the caller would then save those defaults over the real file.
+    #[test]
+    fn an_unreadable_file_is_an_error_not_a_silent_default() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory in the file's place makes every read fail with a kind
+        // other than `NotFound` — the same shape antivirus locking produces.
+        let p = dir.path().join("settings.json");
+        std::fs::create_dir(&p).unwrap();
+
+        let error = try_load(&p).expect_err("应当返回错误而不是默认值");
+        assert!(!error.to_string().is_empty(), "错误应当能展示给用户");
+    }
+
+    /// The retry exists because these failures are usually short-lived.
+    #[test]
+    fn a_missing_file_is_still_just_first_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = try_load(&dir.path().join("settings.json")).unwrap();
+        assert_eq!(s.hotkey, "Ctrl+Alt+N");
     }
 
     #[test]
@@ -413,6 +478,6 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         v["futureKey"] = serde_json::json!(1);
         std::fs::write(&p, v.to_string()).unwrap();
-        assert_eq!(load(&p), s);
+        assert_eq!(try_load(&p).unwrap(), s);
     }
 }

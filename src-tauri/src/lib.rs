@@ -89,6 +89,10 @@ pub struct AppState {
     /// Per-role API keys for this session; empty until the user configures
     /// (or unlocks) one. Never persisted in plaintext.
     pub ai_session: Mutex<HashMap<String, ai::config::AiKey>>,
+    /// The settings file could not be read at startup (antivirus, cloud sync).
+    /// Saving defaults over it would destroy the real configuration, so writes
+    /// are refused until a restart reads it successfully.
+    pub settings_read_failed: AtomicBool,
 }
 
 /// Handle to the tray's checkable autostart item so settings changes made from
@@ -465,7 +469,16 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            let settings = settings::load(&settings::settings_path());
+            // A settings file that cannot be read right now (antivirus, cloud sync) must
+            // not silently become defaults that the next save then writes over.
+            let (settings, settings_read_failed) =
+                match settings::try_load(&settings::settings_path()) {
+                    Ok(settings) => (settings, false),
+                    Err(err) => {
+                        eprintln!("{err}；本次使用默认设置，并拒绝保存以免覆盖原有配置。");
+                        (settings::AppSettings::default(), true)
+                    }
+                };
             let root = data_root(&settings);
             std::fs::create_dir_all(&root)?;
             // The Markdown preview loads `attachments/...` through
@@ -514,6 +527,7 @@ pub fn run() {
                 expanded: AtomicBool::new(false),
                 collapsed_at: Mutex::new(None),
                 ai_session: Mutex::new(HashMap::new()),
+                settings_read_failed: AtomicBool::new(settings_read_failed),
             });
 
             // External edits (another device syncing the folder, an outside

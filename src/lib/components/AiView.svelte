@@ -247,8 +247,39 @@
   async function send(): Promise<void> {
     const text = input.trim();
     if (!text || composerDisabled) return;
-    if (!noticeGate(() => doSend(text))) return;
-    await doSend(text);
+    if (!noticeGate(() => gatedSend(text))) return;
+    await gatedSend(text);
+  }
+
+  /**
+   * Whether this turn would send a note's content to a search engine.
+   *
+   * The provider notice covers "your text goes to the provider". It does not
+   * cover "the note you attached is about to be used as a search query", which
+   * is how a private project name ends up in someone else's query log.
+   */
+  const webCarriesNote = $derived(
+    store.ai.web &&
+      webSupported &&
+      (store.ai.context.kind === "note" ||
+        (store.ai.context.kind === "search" &&
+          store.ai.context.searchPaths.length > 0)),
+  );
+
+  /** Pending send that has already cleared the provider notice. */
+  let pendingWebSend: ((dropContext: boolean) => Promise<void>) | null =
+    $state(null);
+
+  async function gatedSend(text: string): Promise<void> {
+    if (!webCarriesNote) {
+      await doSend(text);
+      return;
+    }
+    pendingWebSend = async (dropContext: boolean) => {
+      pendingWebSend = null;
+      if (dropContext) setAiContext("none");
+      await doSend(text);
+    };
   }
 
   async function doSend(text: string): Promise<void> {
@@ -715,6 +746,38 @@
           type="button"
           class="ghost"
           onclick={() => (pendingAction = null)}
+        >
+          {t("ai.noticeCancel")}
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  <!-- 联网 + 附带便签：单独一次确认。上面那条讲的是「发给服务商」，
+       这条讲的是「拿你的便签内容去搜」——后者会让项目名/人名进搜索引擎。 -->
+  {#if pendingWebSend}
+    <div class="notice warn-notice">
+      <strong>{t("ai.webContextTitle")}</strong>
+      <p>{t("ai.webContextBody")}</p>
+      <div class="confirm-actions">
+        <button
+          type="button"
+          class="button primary small"
+          onclick={() => void pendingWebSend?.(false)}
+        >
+          {t("ai.webContextKeep")}
+        </button>
+        <button
+          type="button"
+          class="button small"
+          onclick={() => void pendingWebSend?.(true)}
+        >
+          {t("ai.webContextDrop")}
+        </button>
+        <button
+          type="button"
+          class="ghost"
+          onclick={() => (pendingWebSend = null)}
         >
           {t("ai.noticeCancel")}
         </button>

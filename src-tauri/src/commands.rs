@@ -386,6 +386,16 @@ pub fn save_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<(), String> {
+    // The settings file could not be read at startup, so the in-memory copy is
+    // defaults. Writing it back would destroy the user's real configuration.
+    if state
+        .settings_read_failed
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return Err(
+            "设置文件这次没能读出来（可能被杀毒软件或云盘占用），为避免覆盖原有配置，暂不保存。请重启应用后再改。".into(),
+        );
+    }
     let old = crate::lock(&state.settings).clone();
 
     // (old, new) for every hotkey combination that changed.
@@ -397,23 +407,37 @@ pub fn save_settings(
     .filter(|(old_key, new_key)| old_key != new_key)
     .collect();
 
-    let rollback = |registered: &[String]| {
-        for key in registered {
-            crate::hotkey::unregister(&app, key);
-        }
-    };
-
-    // Register the new combinations first: if one is invalid or already taken,
-    // the old registrations keep working and nothing is persisted. Bailing out
-    // also unregisters whatever this call had already registered.
-    let mut registered: Vec<String> = Vec::new();
+    // Validate every new combination first: that is a pure string check, so a
+    // typo fails before anything is released or claimed.
     for (_, new_key) in &changed_hotkeys {
         if !crate::hotkey::validate_shortcut(new_key) {
-            rollback(&registered);
             return Err("热键格式无效：需包含修饰键（Ctrl/Alt/Shift/Super）和至少一个按键".into());
         }
+    }
+
+    // Release the old combinations before claiming the new ones. Registering
+    // first is what makes a swap fail: the combination we are about to claim is
+    // still held by our own process (Ctrl+Alt+N ⇄ Ctrl+Alt+C).
+    let mut released: Vec<String> = Vec::new();
+    for (old_key, _) in &changed_hotkeys {
+        crate::hotkey::unregister(&app, old_key);
+        released.push(old_key.clone());
+    }
+
+    // Claim the new ones; on any failure put the old registrations back so the
+    // user is left exactly where they started.
+    let restore = |released: &[String]| {
+        for key in released {
+            let _ = crate::hotkey::register(&app, key);
+        }
+    };
+    let mut registered: Vec<String> = Vec::new();
+    for (_, new_key) in &changed_hotkeys {
         if let Err(err) = crate::hotkey::register(&app, new_key) {
-            rollback(&registered);
+            for key in &registered {
+                crate::hotkey::unregister(&app, key);
+            }
+            restore(&released);
             return Err(err);
         }
         registered.push(new_key.clone());
@@ -421,7 +445,10 @@ pub fn save_settings(
 
     let autostart_changed = settings.autostart != old.autostart;
     if autostart_changed && let Err(err) = crate::set_autostart(&app, settings.autostart) {
-        rollback(&registered);
+        for key in &registered {
+            crate::hotkey::unregister(&app, key);
+        }
+        restore(&released);
         return Err(err);
     }
 
@@ -435,16 +462,17 @@ pub fn save_settings(
     merged.ai.notice_ack_for = old.ai.notice_ack_for.clone();
 
     if let Err(err) = settings::save(&settings::settings_path(), &merged) {
-        rollback(&registered);
+        for key in &registered {
+            crate::hotkey::unregister(&app, key);
+        }
+        restore(&released);
         if autostart_changed {
             let _ = crate::set_autostart(&app, old.autostart);
         }
         return Err(err.to_string());
     }
 
-    for (old_key, _) in &changed_hotkeys {
-        crate::hotkey::unregister(&app, old_key);
-    }
+    // The old combinations are already released; nothing left to unregister.
     if autostart_changed {
         crate::set_autostart_checked(&app, settings.autostart);
     }
