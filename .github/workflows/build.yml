@@ -160,7 +160,7 @@ jobs:
       # The release notes come from CHANGELOG.md, so this job needs the repo
       # too — it used to only download the build artifacts.
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Normalize asset names
