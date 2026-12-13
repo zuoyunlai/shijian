@@ -53,6 +53,19 @@ export function defaultAiSettingsFor(provider: AiProvider): {
       };
     case "openai":
       return { baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" };
+    // 三家国内服务商的 OpenAI 兼容基址，与后端 `capability.rs` 里识别用的一致。
+    case "zhipu":
+      return {
+        baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+        model: "glm-4-air",
+      };
+    case "qwen":
+      return {
+        baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        model: "qwen-plus",
+      };
+    case "kimi":
+      return { baseUrl: "https://api.moonshot.cn/v1", model: "kimi-k3" };
     case "ollama":
       return { baseUrl: "http://localhost:11434/v1", model: "llama3.1" };
     case "custom":
@@ -69,7 +82,11 @@ export function defaultEmbeddingModelFor(provider: AiProvider): string {
       return "text-embedding-3-small";
     case "ollama":
       return "nomic-embed-text";
+    case "qwen":
+      return "text-embedding-v3";
     case "deepseek":
+    case "zhipu":
+    case "kimi":
     case "custom":
       return "";
   }

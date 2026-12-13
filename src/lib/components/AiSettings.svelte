@@ -27,6 +27,9 @@
     "deepseek",
     "siliconflow",
     "openai",
+    "zhipu",
+    "qwen",
+    "kimi",
     "ollama",
     "custom",
   ];
@@ -35,6 +38,9 @@
     deepseek: "DeepSeek",
     siliconflow: "SiliconFlow",
     openai: "OpenAI",
+    zhipu: "智谱 GLM",
+    qwen: "阿里 百炼",
+    kimi: "月之暗面 Kimi",
     ollama: "Ollama",
     custom: "Custom",
   };
@@ -44,6 +50,9 @@
     deepseek: "https://platform.deepseek.com/api_keys",
     siliconflow: "https://cloud.siliconflow.cn/account/ak",
     openai: "https://platform.openai.com/api-keys",
+    zhipu: "https://open.bigmodel.cn/usercenter/apikeys",
+    qwen: "https://bailian.console.aliyun.com/?apiKey=1",
+    kimi: "https://platform.moonshot.cn/console/api-keys",
   };
 
   const vaultConfigured = $derived(store.vaultStatus?.configured === true);
@@ -597,7 +606,8 @@
       <option value={id}>{providerLabel(id)}</option>
     {/each}
   </select>
-  {#if provider === "deepseek"}
+  <!-- 这几家官方端点都不提供向量接口；用户若在这里找不到模型，说明原因。 -->
+  {#if provider === "deepseek" || provider === "zhipu" || provider === "kimi"}
     <span class="hint">{t("aiSettings.providerNoEmbedding")}</span>
   {/if}
 

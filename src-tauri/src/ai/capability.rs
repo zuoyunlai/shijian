@@ -108,6 +108,12 @@ fn is_openai_search_model(model: &str) -> bool {
 pub fn search_kind(provider: &str, base_url: &str, model: &str) -> SearchKind {
     match provider {
         "deepseek" => SearchKind::DeepSeek,
+        // 智谱、百炼、月之暗面现在是一等选项，不再要求用户先选「自定义」再粘
+        // URL。下面的 URL 判断保留：老配置里 provider 仍是 "custom"，不能因为
+        // 界面加了新入口就让它们失去联网。
+        "zhipu" => SearchKind::Zhipu,
+        "qwen" if model.to_ascii_lowercase().starts_with("qwen") => SearchKind::Qwen,
+        "kimi" => SearchKind::Kimi,
         "custom" if is_zhipu(base_url) => SearchKind::Zhipu,
         "custom" if is_dashscope(base_url) && model.to_ascii_lowercase().starts_with("qwen") => {
             SearchKind::Qwen
@@ -320,6 +326,21 @@ mod tests {
         assert_eq!(web["count"], json!("5"));
         assert_eq!(declared.tools[0]["type"], json!("web_search"));
         assert!(declared.body.is_empty());
+    }
+
+    /// The three vendors are selectable by name now, so the id alone has to
+    /// answer: a user who picks 智谱 must get the switch without the URL
+    /// having to rescue them.
+    #[test]
+    fn a_vendor_id_is_recognised_without_its_url() {
+        assert_eq!(search_kind("zhipu", "", "glm-4-air"), SearchKind::Zhipu);
+        assert_eq!(search_kind("kimi", "", "kimi-k3"), SearchKind::Kimi);
+        assert_eq!(search_kind("qwen", "", "qwen-plus"), SearchKind::Qwen);
+        // 百炼的 enable_search 只覆盖 Qwen 家族：同一端点上的 GLM 模型拿不到开关。
+        assert_eq!(search_kind("qwen", "", "glm-4-air"), SearchKind::None);
+        assert!(search_support("zhipu", "", "glm-4-air").native);
+        assert!(search_support("kimi", "", "kimi-k3").native);
+        assert!(search_support("qwen", "", "qwen-plus").native);
     }
 
     #[test]
