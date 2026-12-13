@@ -104,7 +104,7 @@
     void initialize();
 
     // Tray menu, single-instance and global hotkey requests from the backend.
-    const listeners = Promise.all([
+    const registrations = [
       listen("new-note-requested", () => {
         void newNoteFromBackend();
       }),
@@ -134,16 +134,28 @@
       listen("vault-locked", () => {
         void onVaultAutoLocked();
       }),
-    ]);
-    // Listeners first, then read the state once: an event that fired before
-    // they existed is otherwise lost, leaving the window expanded while this
-    // page still renders the collapsed handle.
-    void listeners.then(() => syncPanelState());
+    ];
+    // One failing subscription must not take the others down with it, and the
+    // state read must run either way: `Promise.all` would reject as a unit, so a
+    // single bad event name would silently disable the geometry mirror and
+    // leave the window expanded while this page paints the collapsed handle.
+    const unlisteners: Array<() => void> = [];
+    void Promise.allSettled(registrations).then((results) => {
+      for (const result of results) {
+        if (result.status === "fulfilled") {
+          unlisteners.push(result.value);
+        } else {
+          console.error("订阅事件失败", result.reason);
+        }
+      }
+      // Read the authoritative state after listening, so a change in between
+      // arrives as an event and both paths converge.
+      void syncPanelState();
+    });
 
     return () => {
-      void listeners.then((unlistenAll) =>
-        unlistenAll.forEach((unlisten) => unlisten()),
-      );
+      unlisteners.forEach((unlisten) => unlisten());
+      unlisteners.length = 0;
     };
   });
 </script>

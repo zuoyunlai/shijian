@@ -104,9 +104,14 @@ pub fn set_expanded(window: &WebviewWindow, expanded: bool) -> tauri::Result<()>
     } else {
         Some(std::time::Instant::now())
     };
-    apply(window, expanded)?;
-    window.emit("panel-expanded-changed", expanded)?;
-    Ok(())
+    // The state above is already the new truth, so the frontend has to hear
+    // about it even if resizing fails. Emitting only after a successful apply
+    // used to leave the two permanently disagreeing: the backend believed the
+    // panel was expanded, the window kept the panel geometry, and the UI went
+    // on painting the collapsed handle because no event ever arrived.
+    let applied = apply(window, expanded);
+    let _ = window.emit("panel-expanded-changed", expanded);
+    applied
 }
 
 /// Toggle the panel: tray, single-instance relaunch and window requests all

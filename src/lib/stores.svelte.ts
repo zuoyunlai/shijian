@@ -613,6 +613,10 @@ export async function expandPanel(): Promise<void> {
   } catch (error) {
     store.error = describeError(error);
   }
+  // Converge on what the backend actually did rather than trusting the echo:
+  // a missed `panel-expanded-changed` left the window expanded while the UI
+  // kept painting the collapsed handle.
+  await syncPanelState();
 }
 
 /**
@@ -640,6 +644,7 @@ export async function collapsePanel(): Promise<void> {
   } catch (error) {
     store.error = describeError(error);
   }
+  await syncPanelState();
 }
 
 // ---------------------------------------------------------------------------
