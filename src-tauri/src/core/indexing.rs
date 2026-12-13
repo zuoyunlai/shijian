@@ -82,7 +82,10 @@ impl Core {
     /// stale entries so the map does not grow without bound.
     pub(super) fn record_write(&mut self, path: PathBuf) {
         self.prune_self_writes();
-        self.self_writes.insert(path, Instant::now());
+        // macOS/FSEvents reports a resolved path while we record ours as
+        // constructed; storing the canonical form makes the two comparable.
+        let key = canonical_or_self(&path);
+        self.self_writes.insert(key, Instant::now());
     }
 
     pub(super) fn prune_self_writes(&mut self) {
@@ -92,9 +95,13 @@ impl Core {
 
     /// True when every non-empty path was written by this process within
     /// [`SELF_WRITE_TTL`]. Duplicate paths count once (an overwrite on Windows
-    /// reports the target both as removed and as modified). Entries are consumed
-    /// only when every unique path matches, so a later identical (external)
-    /// event is no longer suppressed while a partial batch consumes nothing.
+    /// reports the target both as removed and as modified).
+    ///
+    /// Matches are **not** consumed here. Consuming on the first match let a
+    /// second, unrelated event for the same path (cloud clients often deliver
+    /// two batches) through as an "external" change, which rebuilt the whole
+    /// index for a save we had made ourselves. The TTL still bounds the map,
+    /// so an entry stops suppressing once it is old enough.
     pub fn is_self_write(&mut self, paths: &[PathBuf]) -> bool {
         self.prune_self_writes();
         let unique: HashSet<&PathBuf> = paths
@@ -104,16 +111,9 @@ impl Core {
         if unique.is_empty() {
             return false;
         }
-        if !unique
+        unique
             .iter()
-            .all(|path| self.self_writes.contains_key(*path))
-        {
-            return false;
-        }
-        for path in unique {
-            self.self_writes.remove(path);
-        }
-        true
+            .all(|path| self.self_writes.contains_key(&canonical_or_self(path)))
     }
 
     pub(super) fn upsert(&mut self, rel: &str, note: &Note) {
@@ -254,4 +254,8 @@ impl Core {
         }
         None
     }
+}
+/// The canonical form of `path` when it exists, else the path as given.
+fn canonical_or_self(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }

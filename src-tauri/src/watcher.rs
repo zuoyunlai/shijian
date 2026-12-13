@@ -15,6 +15,11 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 /// How often the background thread wakes up to notice a stop request.
 const POLL: Duration = Duration::from_millis(250);
 
+/// Upper bound on one coalescing window. A busy sync keeps resetting the quiet
+/// timer, and without a ceiling the batch would never be reported — the UI
+/// would simply stop updating while thousands of files land.
+const MAX_DEBOUNCE: Duration = Duration::from_millis(2_000);
+
 /// Handle to a running watcher. Dropping it does not stop the thread; call
 /// [`WatcherHandle::stop`] when the watched root is about to be replaced.
 pub struct WatcherHandle {
@@ -25,6 +30,15 @@ impl WatcherHandle {
     /// Asks the background thread to exit. It wakes up within [`POLL`].
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for WatcherHandle {
+    /// Dropping the handle stops the thread. Relying on the caller to remember
+    /// `stop` leaked a thread and a watch registration on every data-directory
+    /// switch that forgot.
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -97,13 +111,14 @@ pub fn start_watcher(
             // `DEBOUNCE`, collecting every relevant path once.
             let mut changed: Vec<PathBuf> = Vec::new();
             collect_paths(&event, &mut changed);
-            let mut deadline = Instant::now() + DEBOUNCE;
+            let started = Instant::now();
+            let mut deadline = started + DEBOUNCE;
             loop {
                 if stop_thread.load(Ordering::Relaxed) {
                     return;
                 }
                 let now = Instant::now();
-                if now >= deadline {
+                if now >= deadline || now.duration_since(started) >= MAX_DEBOUNCE {
                     break;
                 }
                 match event_rx.recv_timeout((deadline - now).min(POLL)) {
@@ -165,7 +180,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("notes")).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        start_watcher(
+        let _handle = start_watcher(
             d.path().to_path_buf(),
             |_| false,
             move |paths| {
@@ -208,7 +223,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("notes")).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        start_watcher(
+        let _handle = start_watcher(
             d.path().to_path_buf(),
             |_| true,
             move |_paths| {

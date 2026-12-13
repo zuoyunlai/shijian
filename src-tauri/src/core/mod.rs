@@ -35,7 +35,11 @@ pub(crate) const LIST_LIMIT: usize = 10_000;
 
 /// How long a path we wrote ourselves is remembered, so the watcher can tell
 /// our own save/rename events from external edits.
-const SELF_WRITE_TTL: Duration = Duration::from_secs(5);
+/// How long one of our own writes keeps suppressing watcher events for that
+/// path. A double-delivered event (cloud clients often send two batches) has to
+/// stay suppressed, but a genuine external edit arriving right after our save
+/// must not be hidden for long — hence seconds, not tens of seconds.
+const SELF_WRITE_TTL: Duration = Duration::from_secs(2);
 
 /// Supported AEAD algorithm recorded in `NoteCrypto.alg`.
 const NOTE_CRYPTO_ALG: &str = "aes-256-gcm";

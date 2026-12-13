@@ -541,7 +541,7 @@ fn save_image_rejects_an_unsafe_note_id() {
 }
 
 #[test]
-fn self_writes_are_consumed_once() {
+fn a_self_write_keeps_suppressing_a_repeat_event() {
     let d = tempfile::tempdir().unwrap();
     let mut c = core(d.path());
     let rec = c.create(None, None).unwrap();
@@ -556,7 +556,8 @@ fn self_writes_are_consumed_once() {
 
     let own = d.path().join(&rec.rel_path);
     assert!(c.is_self_write(std::slice::from_ref(&own)));
-    assert!(!c.is_self_write(&[own]));
+    // Cloud clients deliver a second batch for the same write; it is still ours.
+    assert!(c.is_self_write(std::slice::from_ref(&own)));
     assert!(!c.is_self_write(&[d.path().join("notes/foreign.md")]));
 }
 
@@ -579,7 +580,7 @@ fn self_write_dedupes_repeated_paths() {
 
     let own = d.path().join(&rec.rel_path);
     assert!(c.is_self_write(&[own.clone(), own.clone(), own.clone()]));
-    assert!(!c.is_self_write(&[own]));
+    assert!(c.is_self_write(&[own]));
 }
 
 #[test]

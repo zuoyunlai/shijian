@@ -147,7 +147,11 @@ impl Index {
         tx.execute("DELETE FROM notes_fts WHERE path = ?1", params![rel])?;
         tx.execute(
             "INSERT INTO notes_fts(path, body, source_title) VALUES (?1, ?2, ?3)",
-            params![rel, note.body, note.source_title],
+            // Index the *normalized* body, the same text the short-query LIKE
+            // branch searches. Indexing the raw body made the two branches
+            // disagree: `png` matched every image note (the marker syntax lives
+            // only in the raw body) while `pn` matched nothing.
+            params![rel, norm_body, note.source_title],
         )?;
         tx.execute(
             "INSERT OR REPLACE INTO notes(path, id, created, updated, source_url, source_title, \
@@ -222,7 +226,9 @@ impl Index {
         for (rel, note, category, norm_body, content_hash) in rows {
             tx.execute(
                 "INSERT INTO notes_fts(path, body, source_title) VALUES (?1, ?2, ?3)",
-                params![rel, note.body, note.source_title],
+                // Same text as `try_upsert`: a rebuild must not change what
+                // search can match.
+                params![rel, norm_body, note.source_title],
             )?;
             tx.execute(
                 "INSERT INTO notes(path, id, created, updated, source_url, source_title, \
@@ -465,24 +471,34 @@ impl Index {
 
     /// Groups of notes sharing a front-matter `id` (duplicate copies of one note).
     pub fn find_conflicts_by_id(&self) -> Vec<DuplicateGroup> {
-        self.group_by("id", "conflict")
+        self.group_by("id", "conflict", "")
     }
 
     /// Groups of notes sharing a `content_hash` (duplicate content, different ids).
     pub fn find_content_duplicates(&self) -> Vec<DuplicateGroup> {
-        self.group_by("content_hash", "content")
+        // Empty bodies are skipped: several blank notes share the empty hash,
+        // but "you have four notes with nothing in them" is noise, not a
+        // duplicate group worth reviewing.
+        self.group_by("content_hash", "content", "AND norm_body <> ''")
     }
 
-    fn group_by(&self, column: &str, kind: &str) -> Vec<DuplicateGroup> {
-        self.try_group_by(column, kind).unwrap_or_else(|err| {
-            eprintln!("索引读取失败（重复分组）: {err}");
-            Vec::new()
-        })
+    fn group_by(&self, column: &str, kind: &str, filter: &str) -> Vec<DuplicateGroup> {
+        self.try_group_by(column, kind, filter)
+            .unwrap_or_else(|err| {
+                eprintln!("索引读取失败（重复分组）: {err}");
+                Vec::new()
+            })
     }
 
-    fn try_group_by(&self, column: &str, kind: &str) -> rusqlite::Result<Vec<DuplicateGroup>> {
+    fn try_group_by(
+        &self,
+        column: &str,
+        kind: &str,
+        filter: &str,
+    ) -> rusqlite::Result<Vec<DuplicateGroup>> {
         let key_sql = format!(
-            "SELECT {column} FROM notes GROUP BY {column} HAVING COUNT(*) >= 2 ORDER BY {column}"
+            "SELECT {column} FROM notes WHERE 1=1 {filter} \
+             GROUP BY {column} HAVING COUNT(*) >= 2 ORDER BY {column}"
         );
         let mut stmt = self.conn.prepare(&key_sql)?;
         let keys: Vec<String> = stmt
@@ -496,7 +512,7 @@ impl Index {
             let Ok(notes) = self.try_query_notes(
                 &format!(
                     "SELECT {SELECT_COLUMNS} FROM notes n \
-                     WHERE n.{column} = ?1 ORDER BY n.path ASC"
+                     WHERE n.{column} = ?1 {filter} ORDER BY n.path ASC"
                 ),
                 params![key],
             ) else {
