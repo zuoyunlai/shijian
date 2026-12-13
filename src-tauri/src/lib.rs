@@ -494,6 +494,16 @@ pub fn run() {
                 eprintln!("允许附件目录访问失败：{err}");
             }
             let core = Core::open(&root, &index_path()).map_err(|err| err.to_string())?;
+            // Opt-in trash retention: 0 keeps everything forever.
+            let purged_trash = {
+                let mut core = core;
+                let purged = core.purge_old_trash(u64::from(settings.trash_purge_days));
+                if purged > 0 {
+                    eprintln!("已按保留期清理 {purged} 条回收站便签");
+                }
+                core
+            };
+            let core = purged_trash;
             let handle = app.handle().clone();
             let always_on_top = settings.always_on_top;
             let capture_source = settings.capture_source;

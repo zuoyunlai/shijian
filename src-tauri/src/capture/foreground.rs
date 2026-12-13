@@ -89,7 +89,8 @@ pub fn recent_context(max_age: Duration) -> Option<CaptureContext> {
 mod platform {
     use super::*;
 
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
@@ -97,17 +98,23 @@ mod platform {
     use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW, GetWindowTextW,
-        GetWindowThreadProcessId, MSG, TranslateMessage, WINEVENT_OUTOFCONTEXT,
-        WINEVENT_SKIPOWNPROCESS,
+        GetWindowThreadProcessId, MSG, PostThreadMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+        WINEVENT_SKIPOWNPROCESS, WM_QUIT,
     };
     use windows::core::PWSTR;
 
     const TITLE_LEN: usize = 512;
     const PATH_LEN: usize = 1024;
 
-    /// Starts the tracker thread. It outlives the call and exits with the process.
+    /// The tracker thread id, 0 until the thread starts.
+    static TRACKER_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    /// Starts the tracker thread. It runs until [stop_tracker] posts
+    /// `WM_QUIT`, which makes `GetMessageW` return 0 so the hook is unhooked
+    /// instead of dying with the process.
     pub fn start_tracker() {
         std::thread::spawn(|| unsafe {
+            TRACKER_THREAD.store(GetCurrentThreadId(), std::sync::atomic::Ordering::SeqCst);
             let hook = SetWinEventHook(
                 EVENT_SYSTEM_FOREGROUND,
                 EVENT_SYSTEM_FOREGROUND,
@@ -206,15 +213,31 @@ mod platform {
         let path = String::from_utf16_lossy(&buffer[..size as usize]);
         path.rsplit(['\\', '/']).next().unwrap_or(&path).to_owned()
     }
+
+    /// Posts `WM_QUIT` to the tracker thread, ending its message loop.
+    pub fn stop_tracker() {
+        let thread = TRACKER_THREAD.load(Ordering::SeqCst);
+        if thread == 0 {
+            return;
+        }
+        // The loop is blocked in GetMessageW; WM_QUIT makes it return 0.
+        unsafe {
+            let _ = PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 #[cfg(windows)]
-pub use platform::start_tracker;
+pub use platform::{start_tracker, stop_tracker};
 
 /// Source capture is Windows-only for now; other platforms keep notes
 /// working without an attributed source.
 #[cfg(not(windows))]
 pub fn start_tracker() {}
+
+/// Asks the tracker thread to exit its message loop. A no-op elsewhere.
+#[cfg(not(windows))]
+pub fn stop_tracker() {}
 
 #[cfg(test)]
 mod tests {

@@ -1,5 +1,7 @@
 use super::*;
 
+use std::time::{Duration, SystemTime};
+
 impl Core {
     /// Moves the note to the trash and drops it from the index and ack set.
     pub fn delete(&mut self, rel: &str) -> Result<()> {
@@ -92,6 +94,35 @@ impl Core {
             }
         }
         Ok(moved)
+    }
+
+    /// Permanently removes trashed notes older than `days`, returning how many.
+    ///
+    /// Off by default: nothing here runs unless the user sets a retention
+    /// period. Emptying the trash is the user's call, so this reuses the same
+    /// `purge_entry` path the explicit delete button uses — one code path for
+    /// deleting from the trash, wherever the request comes from.
+    pub fn purge_old_trash(&mut self, days: u64) -> usize {
+        if days == 0 {
+            return 0;
+        }
+        let cutoff = SystemTime::now()
+            .checked_sub(Duration::from_secs(days.saturating_mul(86_400)))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let expired: Vec<String> = self
+            .store
+            .list_trash()
+            .into_iter()
+            .filter(|entry| entry.deleted_at < cutoff)
+            .map(|entry| entry.trash_name)
+            .collect();
+        let mut purged = 0usize;
+        for trash_name in expired {
+            if self.store.purge_entry(&trash_name).is_ok() {
+                purged += 1;
+            }
+        }
+        purged
     }
 
     pub fn list_trash(&self) -> Vec<TrashEntryDto> {

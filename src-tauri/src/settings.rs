@@ -210,6 +210,11 @@ pub struct AppSettings {
     pub locale: String,
     /// Minutes the panel must stay collapsed before the vault auto-locks.
     pub auto_lock_minutes: u32,
+    /// Permanently delete trashed notes after this many days. 0 disables the
+    /// sweep: the trash is the user's safety net, so nothing is removed unless
+    /// they asked for a retention period.
+    #[serde(default)]
+    pub trash_purge_days: u32,
     /// Clear the clipboard 30s after copying sensitive content.
     pub clipboard_clear: bool,
     #[serde(default)]
@@ -231,6 +236,7 @@ impl Default for AppSettings {
             palette: "ink".into(),
             locale: "zh".into(),
             auto_lock_minutes: 5,
+            trash_purge_days: 0,
             clipboard_clear: true,
             ai: AiSettings::default(),
         }

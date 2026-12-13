@@ -41,6 +41,17 @@
   let showTrash = $state(false);
   /** The Windows Sticky Notes import screen replaces the settings form. */
   let showImport = $state(false);
+  /** Trash retention in days; 0 keeps trashed notes forever. */
+  let trashPurgeDays = $state(0);
+
+  /**
+   * Whether this is Windows.
+   *
+   * The Windows Sticky Notes import reads `plum.sqlite` from a store only that
+   * platform has; hiding the entry elsewhere beats opening a screen whose only
+   * action cannot succeed.
+   */
+  const onWindows = /Windows/i.test(navigator.userAgent);
   /** Empty-note sweep: idle → confirming → done (with the count it moved). */
   let emptyNotesConfirm = $state(false);
   let emptyNotesBusy = $state(false);
@@ -202,6 +213,12 @@
     }
   }
 
+  // The settings arrive asynchronously after this screen mounts.
+  $effect(() => {
+    const loaded = store.settings?.trashPurgeDays;
+    if (typeof loaded === "number") trashPurgeDays = loaded;
+  });
+
   async function save(): Promise<void> {
     if (!store.settings || !hotkeyValid || !clipHotkeyValid || saving) return;
     saving = true;
@@ -216,6 +233,7 @@
       collapseOnBlur,
       alwaysOnTop,
       locale: locale.current,
+      trashPurgeDays,
     });
     saving = false;
     saved = ok;
@@ -570,21 +588,43 @@
     <span class="hint">
       {t("settings.trashHint")}
     </span>
+    <!-- Opt-in retention: the trash is the safety net, so the default 0 means
+         nothing is ever deleted automatically. -->
+    <label class="label" for="trash-purge">{t("settings.trashPurgeLabel")}</label>
+    <select
+      id="trash-purge"
+      class="input"
+      value={String(trashPurgeDays)}
+      onchange={(event) => (trashPurgeDays = Number(event.currentTarget.value))}
+    >
+      {#each [0, 7, 30, 90, 365] as days (days)}
+        <option value={String(days)}>
+          {days === 0
+            ? t("settings.trashPurgeOff")
+            : t("settings.trashPurgeDays", days)}
+        </option>
+      {/each}
+    </select>
+    <span class="hint">{t("settings.trashPurgeHint")}</span>
   </section>
 
-  <section class="field">
-    <span class="label">{t("settings.importTitle")}</span>
-    <button
-      type="button"
-      class="link"
-      onclick={() => (showImport = true)}
-    >
-      {t("settings.importAction")}
-    </button>
-    <span class="hint">
-      {t("settings.importHint")}
-    </span>
-  </section>
+  {#if onWindows}
+    <!-- Windows Sticky Notes live in a Windows-only database; on other
+         platforms this button led into an error the user could not resolve. -->
+    <section class="field">
+      <span class="label">{t("settings.importTitle")}</span>
+      <button
+        type="button"
+        class="link"
+        onclick={() => (showImport = true)}
+      >
+        {t("settings.importAction")}
+      </button>
+      <span class="hint">
+        {t("settings.importHint")}
+      </span>
+    </section>
+  {/if}
 
   <div class="actions">
     <button

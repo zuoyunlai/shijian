@@ -15,9 +15,20 @@
 
   // Debounce input → `search_notes`. An emptied box restores the full list
   // immediately (no request needed).
+  //
+  // The first run is skipped: the store already holds the list this component
+  // was mounted with. Running it would re-hit the backend for an unchanged
+  // query, and `search()` clears `store.error` as it starts — so remounting the
+  // bar (leaving and returning from the settings screen) erased an unrelated
+  // error banner the user had not dismissed.
+  let started = false;
   $effect(() => {
     const query = store.query;
     clearTimer();
+    if (!started) {
+      started = true;
+      return;
+    }
     if (!query.trim()) {
       void search("");
       return;

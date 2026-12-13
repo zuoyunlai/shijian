@@ -583,6 +583,54 @@ fn self_write_dedupes_repeated_paths() {
     assert!(c.is_self_write(&[own]));
 }
 
+/// The sweep is opt-in: 0 must leave every trashed note alone.
+#[test]
+fn trash_retention_is_off_until_a_period_is_set() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("throwaway".into()), None).unwrap();
+    c.delete(&rec.rel_path).unwrap();
+
+    assert_eq!(c.purge_old_trash(0), 0);
+    assert_eq!(c.list_trash().len(), 1);
+
+    // A generous period also keeps it: the note was trashed just now.
+    assert_eq!(c.purge_old_trash(3650), 0);
+    assert_eq!(c.list_trash().len(), 1);
+}
+
+/// With a period set, an old entry goes and a fresh one stays.
+#[test]
+fn trash_retention_removes_only_expired_entries() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("old".into()), None).unwrap();
+    c.delete(&rec.rel_path).unwrap();
+
+    // Age the trashed file's mtime past the cutoff, the same clock
+    // `list_trash` reports as "deleted at".
+    let trashed = d.path().join(".trash");
+    let entry = std::fs::read_dir(&trashed)
+        .unwrap()
+        .flatten()
+        .next()
+        .expect("a trashed note")
+        .path();
+    let file = std::fs::File::options().write(true).open(&entry).unwrap();
+    file.set_times(
+        std::fs::FileTimes::new().set_modified(
+            std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86_400),
+        ),
+    )
+    .unwrap();
+
+    let fresh = c.create(Some("fresh".into()), None).unwrap();
+    c.delete(&fresh.rel_path).unwrap();
+
+    assert_eq!(c.purge_old_trash(30), 1);
+    assert_eq!(c.list_trash().len(), 1);
+}
+
 #[test]
 fn restore_reindexes_and_search_finds_notes() {
     let d = tempfile::tempdir().unwrap();

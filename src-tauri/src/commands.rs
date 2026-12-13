@@ -696,6 +696,9 @@ pub async fn init_data_dir(
 /// `quit-requested` event.
 #[tauri::command]
 pub fn finish_quit(app: tauri::AppHandle) {
+    // Stop the foreground tracker before the process goes away: its thread is
+    // parked in a message loop, and WM_QUIT lets it unhook the WinEvent hook.
+    crate::capture::stop_tracker();
     app.exit(0);
 }
 

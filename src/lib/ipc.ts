@@ -185,6 +185,8 @@ export interface AppSettings {
   locale: "zh" | "en";
   /** Minutes the panel stays collapsed before the vault auto-locks. */
   autoLockMinutes: number;
+  /** Days before trashed notes are deleted for good; 0 keeps them. */
+  trashPurgeDays: number;
   /** Clear the clipboard 30s after copying sensitive content. */
   clipboardClear: boolean;
   ai: AiSettings;
