@@ -129,9 +129,13 @@ pub fn toggle(app: &AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
-    }
-    if let Err(err) = set_expanded(&window, expanded) {
-        eprintln!("切换侧板失败：{err}");
+        if let Err(err) = set_expanded(&window, true) {
+            eprintln!("切换侧板失败：{err}");
+        }
+    } else {
+        // Ask the frontend to collapse so any pending editor autosave flushes
+        // before the window shrinks.
+        let _ = window.emit("collapse-requested", ());
     }
 }
 

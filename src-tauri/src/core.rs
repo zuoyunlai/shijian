@@ -91,7 +91,9 @@ pub struct BatchResult {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NotePatch {
-    pub body: String,
+    /// `None` leaves the stored body untouched; `Some("")` explicitly clears an
+    /// existing body instead of silently keeping old text.
+    pub body: Option<String>,
     pub source_title: Option<String>,
     pub source_url: Option<String>,
     pub source_app: Option<String>,
@@ -492,7 +494,22 @@ impl Core {
             anyhow::bail!("保险箱已锁定");
         }
 
-        let body_empty = patch.body.trim().is_empty();
+        let prev_empty = if note.encrypted {
+            self.decrypt_note_body(&note)
+                .map(|t| t.trim().is_empty())
+                .unwrap_or(false)
+        } else {
+            note.body.trim().is_empty()
+        };
+        let body_update = match patch.body {
+            // Saving an empty body onto an already-empty note is a no-op so
+            // blank drafts do not churn timestamps or trigger duplicate checks.
+            Some(ref next) if next.trim().is_empty() && prev_empty => None,
+            other => other,
+        };
+        let body_empty = body_update
+            .as_deref()
+            .is_none_or(|text| text.trim().is_empty());
         let has_metadata = patch.source_title.is_some()
             || patch.source_url.is_some()
             || patch.source_app.is_some()
@@ -501,7 +518,7 @@ impl Core {
             || patch.secret.is_some()
             || patch.pinned.is_some()
             || patch.category_override.is_some();
-        if body_empty && !has_metadata {
+        if body_update.is_none() && !has_metadata {
             // Nothing to persist: keep the stored body and timestamps.
             return Ok(SaveResult {
                 record: self.record(rel.to_owned(), note)?,
@@ -511,11 +528,11 @@ impl Core {
 
         // The plaintext of the new body, when encrypted notes need a re-wrap.
         let mut plaintext: Option<String> = None;
-        if !body_empty {
+        if let Some(new_body) = body_update {
             if note.encrypted {
-                plaintext = Some(patch.body.clone());
+                plaintext = Some(new_body);
             } else {
-                note.body = patch.body.clone();
+                note.body = new_body;
             }
         }
         if let Some(title) = patch.source_title {
@@ -1315,7 +1332,7 @@ mod tests {
             .save(
                 &rec.rel_path,
                 NotePatch {
-                    body: "ghp_abcdefghijklmnopqrstuvwx1234567890".into(),
+                    body: Some("ghp_abcdefghijklmnopqrstuvwx1234567890".into()),
                     source_title: Some("GitHub".into()),
                     source_url: None,
                     source_app: None,
@@ -1368,7 +1385,7 @@ mod tests {
             .save(
                 &rec.rel_path,
                 NotePatch {
-                    body: "https://example.com/x".into(),
+                    body: Some("https://example.com/x".into()),
                     category_override: Some("secret".into()),
                     ..Default::default()
                 },
@@ -1384,7 +1401,7 @@ mod tests {
             .save(
                 &rec.rel_path,
                 NotePatch {
-                    body: "https://example.com/x".into(),
+                    body: Some("https://example.com/x".into()),
                     category_override: Some(String::new()),
                     ..Default::default()
                 },
@@ -1402,7 +1419,7 @@ mod tests {
             .save(
                 &rec.rel_path,
                 NotePatch {
-                    body: "body".into(),
+                    body: Some("body".into()),
                     category_override: Some("nonsense".into()),
                     ..Default::default()
                 },
@@ -1420,7 +1437,7 @@ mod tests {
         c.save(
             &rec.rel_path,
             NotePatch {
-                body: "这段正文里没有网址".into(),
+                body: Some("这段正文里没有网址".into()),
                 source_url: Some("https://cookbook.example/chapter-3".into()),
                 ..Default::default()
             },
@@ -1447,7 +1464,7 @@ mod tests {
             .save(
                 &rec.rel_path,
                 NotePatch {
-                    body: "pin me".into(),
+                    body: Some("pin me".into()),
                     pinned: Some(true),
                     ..Default::default()
                 },
@@ -1465,7 +1482,7 @@ mod tests {
             .save(
                 &rec.rel_path,
                 NotePatch {
-                    body: "pin me".into(),
+                    body: Some("pin me".into()),
                     pinned: Some(false),
                     ..Default::default()
                 },
@@ -1554,7 +1571,7 @@ mod tests {
         c.save(
             &a.rel_path,
             NotePatch {
-                body: "same".into(),
+                body: Some("same".into()),
                 ..Default::default()
             },
         )
@@ -1564,7 +1581,7 @@ mod tests {
             .save(
                 &b.rel_path,
                 NotePatch {
-                    body: "same".into(),
+                    body: Some("same".into()),
                     ..Default::default()
                 },
             )
@@ -1575,7 +1592,7 @@ mod tests {
             .save(
                 &b.rel_path,
                 NotePatch {
-                    body: "same".into(),
+                    body: Some("same".into()),
                     ..Default::default()
                 },
             )
@@ -1617,7 +1634,7 @@ mod tests {
             .save(
                 &rec.rel_path,
                 NotePatch {
-                    body: String::new(),
+                    body: Some(String::new()),
                     source_title: Some(String::new()),
                     source_url: Some(String::new()),
                     source_app: Some(String::new()),
@@ -1690,7 +1707,7 @@ mod tests {
         c.save(
             &rec.rel_path,
             NotePatch {
-                body: "old root".into(),
+                body: Some("old root".into()),
                 ..Default::default()
             },
         )
@@ -1779,7 +1796,7 @@ mod tests {
         c.save(
             &kept.rel_path,
             NotePatch {
-                body: "有内容".into(),
+                body: Some("有内容".into()),
                 ..Default::default()
             },
         )
@@ -1819,7 +1836,7 @@ mod tests {
         c.save(
             &rec.rel_path,
             NotePatch {
-                body: "x".into(),
+                body: Some("x".into()),
                 ..Default::default()
             },
         )
@@ -1850,7 +1867,7 @@ mod tests {
         c.save(
             &rec.rel_path,
             NotePatch {
-                body: "own write".into(),
+                body: Some("own write".into()),
                 ..Default::default()
             },
         )
@@ -1873,7 +1890,7 @@ mod tests {
         c.save(
             &rec.rel_path,
             NotePatch {
-                body: "own write".into(),
+                body: Some("own write".into()),
                 ..Default::default()
             },
         )
@@ -1892,7 +1909,7 @@ mod tests {
         c.save(
             &rec.rel_path,
             NotePatch {
-                body: "sticky note body".into(),
+                body: Some("sticky note body".into()),
                 ..Default::default()
             },
         )
@@ -1926,7 +1943,7 @@ mod tests {
             c.save(
                 &rec.rel_path,
                 NotePatch {
-                    body: "x".into(),
+                    body: Some("x".into()),
                     ..Default::default()
                 }
             )
@@ -1958,7 +1975,7 @@ mod tests {
             .save(
                 &rec.rel_path,
                 NotePatch {
-                    body: "second secret".into(),
+                    body: Some("second secret".into()),
                     ..Default::default()
                 },
             )
@@ -2178,7 +2195,7 @@ mod tests {
             .save(
                 &plain.rel_path,
                 NotePatch {
-                    body: "same secret body".into(),
+                    body: Some("same secret body".into()),
                     ..Default::default()
                 },
             )
@@ -2195,7 +2212,7 @@ mod tests {
             .save(
                 &another.rel_path,
                 NotePatch {
-                    body: "same secret body".into(),
+                    body: Some("same secret body".into()),
                     ..Default::default()
                 },
             )
@@ -2531,5 +2548,25 @@ mod tests {
 
         c.lock();
         assert!(c.duplicate(&orig.rel_path).is_err());
+    }
+
+    #[test]
+    fn save_can_explicitly_clear_existing_body() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(Some("has content".into()), None).unwrap();
+        assert_eq!(rec.body, "has content");
+
+        let cleared = c
+            .save(
+                &rec.rel_path,
+                NotePatch {
+                    body: Some(String::new()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(cleared.record.body, "");
+        assert_eq!(c.get(&rec.rel_path).unwrap().body, "");
     }
 }

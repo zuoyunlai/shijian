@@ -13,14 +13,31 @@
 
   const todos = $derived(collectOpenTodos(notes));
   const now = new Date();
+  // Serialize toggles per note so rapid clicks on two tasks in the same note
+  // never read stale bodies and overwrite each other.
+  const queues = new Map<string, Promise<void>>();
+  let busyKeys = $state<Set<string>>(new Set());
 
   /** Complete a task in place: rewrite the note body with `[x]`. */
-  async function complete(item: TodoItem): Promise<void> {
-    const record = notes.find((note) => note.relPath === item.relPath);
-    if (!record) return;
-    await saveNote(record.relPath, {
-      body: toggleTask(record.body, item.index),
+  function complete(item: TodoItem): void {
+    const key = `${item.relPath}:${item.index}`;
+    if (busyKeys.has(key)) return;
+    busyKeys = new Set([...busyKeys, key]);
+    const prev = queues.get(item.relPath) ?? Promise.resolve();
+    const next = prev.then(async () => {
+      try {
+        const record = notes.find((note) => note.relPath === item.relPath);
+        if (!record) return;
+        await saveNote(record.relPath, {
+          body: toggleTask(record.body, item.index),
+        });
+      } finally {
+        const updated = new Set(busyKeys);
+        updated.delete(key);
+        busyKeys = updated;
+      }
     });
+    queues.set(item.relPath, next);
   }
 </script>
 
@@ -29,12 +46,15 @@
 {:else}
   <ul class="todos">
     {#each todos as item (`${item.relPath}:${item.index}`)}
+      {@const itemKey = `${item.relPath}:${item.index}`}
       <li class="row">
         <input
           type="checkbox"
           class="check"
+          checked={false}
+          disabled={busyKeys.has(itemKey)}
           aria-label={t("todo.complete")}
-          onchange={() => void complete(item)}
+          onchange={() => complete(item)}
         />
         <button
           type="button"

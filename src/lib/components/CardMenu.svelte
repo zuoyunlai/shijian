@@ -24,26 +24,69 @@
   let open = $state(false);
   let busy = $state(false);
   let root: HTMLDivElement | undefined = $state();
+  let triggerEl: HTMLButtonElement | undefined = $state();
   /** Whether the menu is open only because the pointer is over it. */
   let openedByHover = $state(false);
+  let hoverOpenTimer: ReturnType<typeof setTimeout> | null = null;
+  let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  let popoverStyle = $state("");
+
+  function clearHoverTimers(): void {
+    if (hoverOpenTimer !== null) {
+      clearTimeout(hoverOpenTimer);
+      hoverOpenTimer = null;
+    }
+    if (hoverCloseTimer !== null) {
+      clearTimeout(hoverCloseTimer);
+      hoverCloseTimer = null;
+    }
+  }
+
+  function updatePosition(): void {
+    if (!triggerEl) return;
+    const rect = triggerEl.getBoundingClientRect();
+    const right = Math.max(8, window.innerWidth - rect.right);
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const estimatedHeight = 340;
+    if (spaceBelow < estimatedHeight && rect.top > spaceBelow) {
+      const bottom = Math.max(8, window.innerHeight - rect.top + 6);
+      popoverStyle = `right:${right}px;bottom:${bottom}px;max-height:${Math.max(160, rect.top - 16)}px;`;
+    } else {
+      const top = Math.max(8, rect.bottom + 6);
+      popoverStyle = `right:${right}px;top:${top}px;max-height:${Math.max(160, window.innerHeight - top - 12)}px;`;
+    }
+  }
 
   function enterMenu(): void {
+    clearHoverTimers();
     if (open) return;
-    open = true;
-    openedByHover = true;
+    hoverOpenTimer = setTimeout(() => {
+      hoverOpenTimer = null;
+      updatePosition();
+      open = true;
+      openedByHover = true;
+    }, 100);
   }
 
   function leaveMenu(): void {
-    open = false;
-    openedByHover = false;
+    clearHoverTimers();
+    // Explicit click/keyboard menus stay open until dismissed or clicked away.
+    if (!openedByHover) return;
+    hoverCloseTimer = setTimeout(() => {
+      hoverCloseTimer = null;
+      open = false;
+      openedByHover = false;
+    }, 180);
   }
 
   /** A click while hovering must not close what the hover just opened. */
   function toggle(): void {
+    clearHoverTimers();
     if (openedByHover) {
       openedByHover = false;
       return;
     }
+    if (!open) updatePosition();
     open = !open;
   }
 
@@ -58,11 +101,18 @@
     function onKeyDown(event: KeyboardEvent): void {
       if (event.key === "Escape") open = false;
     }
+    function onScrollOrResize(): void {
+      updatePosition();
+    }
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
     };
   });
 
@@ -179,6 +229,7 @@
   <button
     type="button"
     class="trigger"
+    bind:this={triggerEl}
     title={t("cardMenu.more")}
     aria-label={t("cardMenu.moreAria")}
     aria-haspopup="menu"
@@ -189,7 +240,7 @@
   </button>
 
   {#if open}
-    <div class="popover" role="menu">
+    <div class="popover" role="menu" style={popoverStyle}>
       {#if !locked}
         <ColorPalette
           current={colorFor(record).key}
@@ -206,19 +257,27 @@
         >
           {t("cardMenu.duplicateNote")}
         </button>
-        <label class="item category">
-          <span>{t("cardMenu.category")}</span>
-          <select
-            value={record.note.categoryOverride ?? ""}
-            disabled={busy}
-            onchange={(event) => void setCategory(event.currentTarget.value)}
-          >
-            <option value="">{t("cardMenu.categoryAuto")}</option>
-            <option value="secret">{t("noteList.secret")}</option>
-            <option value="link">{t("noteList.link")}</option>
-            <option value="note">{t("noteList.note")}</option>
-          </select>
-        </label>
+        <div class="item category" role="group" aria-label={t("cardMenu.category")}>
+          <span class="cat-label">{t("cardMenu.category")}</span>
+          <div class="cat-options">
+            {#each [
+              { value: "", label: t("cardMenu.categoryAuto") },
+              { value: "secret", label: t("noteList.secret") },
+              { value: "link", label: t("noteList.link") },
+              { value: "note", label: t("noteList.note") },
+            ] as opt (opt.value)}
+              <button
+                type="button"
+                class="cat-btn"
+                class:active={(record.note.categoryOverride ?? "") === opt.value}
+                disabled={busy}
+                onclick={() => void setCategory(opt.value)}
+              >
+                {opt.label}
+              </button>
+            {/each}
+          </div>
+        </div>
         <button
           type="button"
           class="item"
@@ -331,32 +390,19 @@
   }
 
   .popover {
-    position: absolute;
-    top: calc(100% + 6px);
-    right: 0;
-    z-index: 20;
+    position: fixed;
+    z-index: 60;
     display: flex;
     flex-direction: column;
     gap: var(--space-1);
-    min-width: 128px;
+    min-width: 156px;
+    overflow-y: auto;
     padding: var(--space-2);
     border: 1px solid var(--popover-border);
     border-radius: var(--radius-lg);
     background: var(--popover);
     color: var(--popover-foreground);
     box-shadow: var(--shadow-popover);
-  }
-
-  /* The 6px gap between trigger and popover is not part of either box, so
-     crossing it would fire `mouseleave` and close the menu on the way in.
-     This invisible bridge keeps the pointer "inside" the descendant. */
-  .popover::before {
-    content: "";
-    position: absolute;
-    top: -8px;
-    left: 0;
-    right: 0;
-    height: 8px;
   }
 
   .item {
@@ -376,24 +422,45 @@
     color: var(--accent-foreground);
   }
 
-  /* A select styled as a menu row: the classifier is a black box the user has
-     to be able to correct, and a submenu of three items would not fit here. */
   .item.category {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    flex-direction: column;
+    gap: var(--space-2);
     cursor: default;
   }
 
-  .item.category select {
-    padding: 2px 4px;
+  .cat-label {
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+  }
+
+  .cat-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-1);
+  }
+
+  .cat-btn {
+    padding: 2px var(--space-2);
     border: 1px solid var(--input);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: var(--text-sm);
+    font-size: var(--text-xs);
+    cursor: pointer;
+  }
+
+  .cat-btn:hover:not(:disabled) {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .cat-btn.active {
+    border-color: var(--primary);
+    background: var(--primary-surface);
+    color: var(--primary);
+    font-weight: 600;
   }
 
   .item.danger {

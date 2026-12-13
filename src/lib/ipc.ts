@@ -542,6 +542,10 @@ export function rebuildIndex(): Promise<ScanHealth> {
   return invoke<ScanHealth>("rebuild_index");
 }
 
+/** Tell the backend it is safe to exit after flushing unsaved editor edits. */
+export function finishQuit(): Promise<void> {
+  return invoke<void>("finish_quit");
+}
 /** What importing from the Windows Sticky Notes app would do. Writes nothing. */
 export interface SntProbe {
   /** The database that would be read. */

@@ -32,6 +32,22 @@ describe("toggleTask", () => {
     const body = "  * [ ] a\n1. [ ] b";
     expect(toggleTask(body, 1)).toBe("  * [ ] a\n1. [x] b");
   });
+
+  it("ignores checkboxes inside fenced code blocks", () => {
+    const body = [
+      "```md",
+      "- [ ] example inside fence",
+      "```",
+      "- [ ] real task",
+    ].join("\n");
+    const todos = collectOpenTodos([note("fence.md", body)]);
+    expect(todos.map((t) => ({ index: t.index, text: t.text }))).toEqual([
+      { index: 0, text: "real task" },
+    ]);
+    expect(toggleTask(body, 0)).toBe(
+      ["```md", "- [ ] example inside fence", "```", "- [x] real task"].join("\n"),
+    );
+  });
 });
 
 describe("collectOpenTodos", () => {

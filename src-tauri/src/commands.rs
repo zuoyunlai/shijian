@@ -621,6 +621,12 @@ pub async fn init_data_dir(
     Ok(crate::core::scan(&target))
 }
 
+/// Called by the frontend once unsaved editor edits have flushed after a tray
+/// `quit-requested` event.
+#[tauri::command]
+pub fn finish_quit(app: tauri::AppHandle) {
+    app.exit(0);
+}
 #[cfg(test)]
 mod tests {
     use super::*;

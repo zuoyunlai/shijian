@@ -13,6 +13,7 @@
   let busy = $state(false);
   /** Trash name awaiting the second confirmation click. */
   let confirming = $state<string | null>(null);
+  let confirmingAll = $state(false);
   let purgingAll = $state(false);
   let error = $state<string | null>(null);
   let message = $state<string | null>(null);
@@ -85,6 +86,7 @@
     if (busy || entries.length === 0) return;
     busy = true;
     purgingAll = true;
+    confirmingAll = false;
     error = null;
     message = null;
     let removed = 0;
@@ -191,11 +193,33 @@
     <div class="footer">
       {#if purgingAll}
         <span class="hint">{t("trash.purging")}</span>
+      {:else if confirmingAll}
+        <div class="confirm-all">
+          <span class="hint warn">{t("trash.confirmPurgeAll", entries.length)}</span>
+          <div class="confirm-row">
+            <button
+              type="button"
+              class="ghost danger-text"
+              onclick={() => void purgeAll()}
+              disabled={busy}
+            >
+              {t("trash.confirmPurge")}
+            </button>
+            <button
+              type="button"
+              class="ghost"
+              onclick={() => (confirmingAll = false)}
+              disabled={busy}
+            >
+              {t("trash.cancel")}
+            </button>
+          </div>
+        </div>
       {:else}
         <button
           type="button"
           class="ghost danger-text"
-          onclick={() => void purgeAll()}
+          onclick={() => (confirmingAll = true)}
           disabled={busy}
         >
           {t("trash.purgeAll")}
@@ -400,6 +424,22 @@
     display: flex;
     justify-content: flex-end;
     padding: var(--space-2) 0 var(--space-5);
+  }
+
+  .confirm-all {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--space-3);
+  }
+
+  .confirm-row {
+    display: flex;
+    gap: var(--space-3);
+  }
+
+  .hint.warn {
+    color: var(--destructive);
   }
 
   .danger-text {

@@ -9,6 +9,7 @@
     applySummary,
     applyTodos,
     askAi,
+    cancelAiChat,
     clearAiChat,
     closeAi,
     dismissAiResult,
@@ -33,6 +34,7 @@
   /** Transient "copied"/"saved" note under one assistant reply. */
   let replyToast = $state<{ index: number; text: string } | null>(null);
   let replyToastTimer: ReturnType<typeof setTimeout> | null = null;
+  let savingReplyIndex = $state<number | null>(null);
   /** Seconds the current turn has been running; a web search can take a while. */
   let elapsed = $state(0);
 
@@ -182,8 +184,14 @@
   }
 
   async function saveReply(index: number, content: string): Promise<void> {
-    const record = await saveAnswerAsCard(content);
-    flashReply(index, record ? t("ai.savedCard") : t("ai.saveFailed"));
+    if (savingReplyIndex === index) return;
+    savingReplyIndex = index;
+    try {
+      const record = await saveAnswerAsCard(content);
+      flashReply(index, record ? t("ai.savedCard") : t("ai.saveFailed"));
+    } finally {
+      savingReplyIndex = null;
+    }
   }
 
   function chooseContext(kind: AiContextKind): void {
@@ -246,13 +254,14 @@
   async function doSend(text: string): Promise<void> {
     input = "";
     // A failed send keeps the draft so the user can retry (spec §10.4).
-    if (!(await askAi(text))) input = text;
+    // Aborted turns (cleared/cancelled) never overwrite a newly typed draft.
+    const outcome = await askAi(text);
+    if (outcome === "error" && input === "") input = text;
   }
 
   async function confirmNotice(): Promise<void> {
     if (!store.settings?.ai || !noticeFingerprintValue) return;
     const action = pendingAction;
-    pendingAction = null;
     const acks = store.settings.ai.noticeAcks;
     const nextAcks = acks.includes(noticeFingerprintValue)
       ? acks
@@ -262,6 +271,7 @@
       ai: { ...store.settings.ai, noticeAcks: nextAcks },
     });
     if (!ok) return;
+    pendingAction = null;
     await action?.();
   }
 
@@ -295,9 +305,10 @@
 
   async function appendResult(): Promise<void> {
     if (!resultData || !resultApplies) return;
-    if (resultData.summary.trim()) await applySummary();
-    if (resultData.todos.length) await applyTodos();
-    appended = true;
+    let ok = true;
+    if (resultData.summary.trim()) ok = (await applySummary()) && ok;
+    if (resultData.todos.length) ok = (await applyTodos()) && ok;
+    appended = ok;
   }
 </script>
 
@@ -470,9 +481,20 @@
             <div class="cites">
               <span class="cites-label">{t("ai.sources")}</span>
               {#each store.ai.citations[index] as citation, position}
-                <a href={citation.url} class="cite">
-                  {position + 1}. {citation.title ?? hostOf(citation.url)}
-                </a>
+                {#if /^https?:\/\//i.test(citation.url)}
+                  <a
+                    href={citation.url}
+                    class="cite"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {position + 1}. {citation.title?.trim() || hostOf(citation.url)}
+                  </a>
+                {:else}
+                  <span class="cite">
+                    {position + 1}. {citation.title?.trim() || hostOf(citation.url)}
+                  </span>
+                {/if}
               {/each}
             </div>
           {/if}
@@ -488,6 +510,7 @@
               <button
                 type="button"
                 class="link"
+                disabled={savingReplyIndex === index}
                 onclick={() => void saveReply(index, message.content)}
               >
                 {t("ai.saveReplyAsNote")}
@@ -502,9 +525,20 @@
     {/each}
     {#if store.ai.busy}
       <div class="msg assistant typing">
-        {elapsed >= 3
-          ? t("ai.generatingFor", elapsed)
-          : t("ai.generating")}
+        <span>
+          {elapsed >= 3
+            ? store.ai.web && webSupported
+              ? t("ai.generatingFor", elapsed)
+              : t("ai.generatingPlainFor", elapsed)
+            : t("ai.generating")}
+        </span>
+        <button
+          type="button"
+          class="link stop-btn"
+          onclick={() => cancelAiChat()}
+        >
+          {t("ai.stop")}
+        </button>
       </div>
     {/if}
     {#if lastMeta}

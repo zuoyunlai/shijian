@@ -17,6 +17,7 @@
     createNote,
     editingNote,
     expandPanel,
+    flushEditor,
     loadNotes,
     loadSettings,
     needsOnboarding,
@@ -30,7 +31,7 @@
     store,
     syncPanelState,
   } from "$lib/stores.svelte";
-  import { clipboardExcerpt } from "$lib/ipc";
+  import { clipboardExcerpt, finishQuit } from "$lib/ipc";
   import { applyAppearance } from "$lib/theme";
   import { t, setLocale } from "$lib/i18n.svelte";
 
@@ -121,11 +122,17 @@
         store.expanded = event.payload;
       }),
       // Focus was lost and `collapse_on_blur` is on: flush edits, then collapse.
-      // Exception: the settings screen stays expanded because native dialogs
-      // (the folder picker) steal focus, and collapsing would hide the result.
+      // Exceptions: settings / onboarding (native folder picker steals focus)
+      // and the unlock modal stay expanded so dialogs are never lost.
       listen("collapse-requested", () => {
-        if (store.screen === "settings") return;
+        if (store.screen === "settings" || needsOnboarding() || store.unlockPrompt) {
+          return;
+        }
         void collapsePanel();
+      }),
+      // Tray requested quit: flush any open editor before exiting the process.
+      listen("quit-requested", () => {
+        void flushEditor().finally(() => void finishQuit());
       }),
       // The data folder changed outside this app (sync, another editor): reload
       // the list, keeping an active search fresh.
@@ -142,20 +149,27 @@
     // single bad event name would silently disable the geometry mirror and
     // leave the window expanded while this page paints the collapsed handle.
     const unlisteners: Array<() => void> = [];
+    let disposed = false;
     void Promise.allSettled(registrations).then((results) => {
       for (const result of results) {
         if (result.status === "fulfilled") {
-          unlisteners.push(result.value);
+          if (disposed) {
+            result.value();
+          } else {
+            unlisteners.push(result.value);
+          }
         } else {
           console.error("订阅事件失败", result.reason);
         }
       }
+      if (disposed) return;
       // Read the authoritative state after listening, so a change in between
       // arrives as an event and both paths converge.
       void syncPanelState();
     });
 
     return () => {
+      disposed = true;
       unlisteners.forEach((unlisten) => unlisten());
       unlisteners.length = 0;
     };

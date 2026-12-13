@@ -41,6 +41,10 @@ export function attachPasteHandler(
   textarea: HTMLTextAreaElement,
   relPath: string,
   onInsert: () => void,
+  options?: {
+    onPendingChange?: (pending: boolean) => void;
+    onError?: (error: unknown) => void;
+  },
 ): () => void {
   async function handlePaste(event: ClipboardEvent): Promise<void> {
     const files = Array.from(event.clipboardData?.items ?? [])
@@ -53,6 +57,8 @@ export function attachPasteHandler(
     // default paste still runs.
     event.preventDefault();
 
+    options?.onPendingChange?.(true);
+    try {
     for (const file of files) {
       const ext = imageExtension(file.type);
       if (!ext) continue; // unsupported image type: skip rather than store
@@ -63,7 +69,11 @@ export function attachPasteHandler(
         onInsert();
       } catch (error) {
         console.error("粘贴图片失败", error);
+        options?.onError?.(error);
       }
+    }
+    } finally {
+      options?.onPendingChange?.(false);
     }
   }
 

@@ -292,6 +292,12 @@
     align-items: center;
     gap: var(--space-1);
     min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .chips::-webkit-scrollbar {
+    display: none;
   }
 
   /* The brief's 3px 6px would need 276px for seven CJK labels and overflow

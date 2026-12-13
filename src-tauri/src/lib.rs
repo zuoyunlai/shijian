@@ -275,7 +275,17 @@ fn create_tray(app: &AppHandle, autostart: bool, locale: &str) -> tauri::Result<
             MENU_NEW_CLIPBOARD => show_and_emit(app, "new-note-from-clipboard-requested"),
             MENU_SETTINGS => show_and_emit(app, "open-settings-requested"),
             MENU_AUTOSTART => toggle_autostart_from_tray(app),
-            MENU_QUIT => app.exit(0),
+            MENU_QUIT => {
+                // Give the frontend a brief window to flush unsaved editor
+                // changes before exiting; fall back to exiting after 1.5s if
+                // the webview is unresponsive.
+                let _ = app.emit("quit-requested", ());
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    handle.exit(0);
+                });
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -516,6 +526,7 @@ pub fn run() {
             commands::snt_probe,
             commands::snt_import,
             commands::init_data_dir,
+            commands::finish_quit,
             ai::commands::ai_status,
             ai::commands::ai_set_key,
             ai::commands::ai_clear_key,

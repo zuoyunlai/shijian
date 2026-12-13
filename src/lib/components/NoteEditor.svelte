@@ -6,6 +6,7 @@
     applySuggestedCategory,
     confirmClassifyNotice,
     backToList,
+    createNote,
     classifyNote,
     confirmTranslationNotice,
     discardEmptyNote,
@@ -42,9 +43,14 @@
   let body = $state(initialBody);
   let saved = initialBody;
   let saving = $state(false);
+  let saveFailed = $state(false);
+  let externalBody = $state<string | null>(null);
+  let pendingPasteCount = 0;
+  let insertingTranslation = $state(false);
+  let flushedOnExit = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   // Serialize saves so a slow earlier request can never overwrite a newer body.
-  let queue: Promise<void> = Promise.resolve();
+  let queue: Promise<boolean> = Promise.resolve(true);
 
   // Source display + edits. The source fields are written through the same
   // debounced save queue as the body, so ordering is preserved.
@@ -193,19 +199,67 @@
     };
   }
 
+  // Sync external updates (cloud sync / another editor) when the buffer is
+  // clean; when the user has unsaved local edits, surface a conflict bar
+  // instead of silently clobbering either side.
+  $effect(() => {
+    const incoming = record.body;
+    if (incoming === saved) return;
+    const hasPendingSource =
+      pendingSource.title !== undefined ||
+      pendingSource.url !== undefined ||
+      pendingSource.app !== undefined;
+    if (body === saved && !hasPendingSource && !saving) {
+      body = incoming;
+      saved = incoming;
+      externalBody = null;
+      if (previewing) {
+        void buildPreviewHtml().then((html) => (previewHtml = html));
+      }
+    } else {
+      externalBody = incoming;
+    }
+  });
+
+  function acceptExternal(): void {
+    if (externalBody === null) return;
+    clearTimer();
+    body = externalBody;
+    saved = externalBody;
+    externalBody = null;
+    saveFailed = false;
+    if (previewing) {
+      void buildPreviewHtml().then((html) => (previewHtml = html));
+    }
+  }
+
+  async function keepLocalOverExternal(): Promise<void> {
+    externalBody = null;
+    await flush();
+  }
+
+  async function saveLocalAsCopy(): Promise<void> {
+    const draft = body;
+    acceptExternal();
+    await createNote(draft);
+  }
+
   /** A note left with no body text and no metadata is moved to the trash. */
   async function discardIfBlank(): Promise<void> {
+    if (pendingPasteCount > 0) return;
     if (body.trim() !== "") return;
     await discardEmptyNote(record.relPath);
   }
 
   /** Flush the pending edit, then discard it if it ended up blank. */
-  async function flushAndDiscard(): Promise<void> {
-    await flush();
+  async function flushAndDiscard(): Promise<boolean> {
+    const ok = await flush();
+    if (!ok) return false;
     await discardIfBlank();
+    return true;
   }
 
-  function flush(): Promise<void> {
+  function flush(): Promise<boolean> {
     clearTimer();
     // Snapshot before queueing so later edits schedule their own save.
     const pendingBody = body;
@@ -218,10 +272,10 @@
       pendingUrl === undefined &&
       pendingApp === undefined
     ) {
-      return queue;
+      return queue.then((ok) => ok && !saveFailed);
     }
 
-    queue = queue.then(async () => {
+    const run = queue.then(async () => {
       saving = true;
       try {
         const patch: NotePatch = { body: pendingBody };
@@ -229,8 +283,12 @@
         if (pendingUrl !== undefined) patch.sourceUrl = pendingUrl;
         if (pendingApp !== undefined) patch.sourceApp = pendingApp;
         const result = await saveNote(record.relPath, patch);
-        if (!result) return;
-        saved = pendingBody;
+        if (!result) {
+          saveFailed = true;
+          return false;
+        }
+        saveFailed = false;
+        saved = result.record.body;
         if (pendingTitle !== undefined) {
           if (pendingSource.title === pendingTitle) delete pendingSource.title;
           sourceTitle = pendingTitle;
@@ -243,11 +301,13 @@
           if (pendingSource.app === pendingApp) delete pendingSource.app;
           sourceApp = pendingApp;
         }
+        return true;
       } finally {
         saving = false;
       }
     });
-    return queue;
+    queue = run;
+    return run;
   }
 
   $effect(() => {
@@ -365,17 +425,35 @@
 
   /** Write the merged translation into the note without leaving the editor. */
   async function insertTranslation(): Promise<void> {
+    if (insertingTranslation) return;
     const current = store.ai.translate;
     if (!current?.reply) return;
     if (!canInsertTranslation(current.reply.sourceBody, body)) return;
-    // Land any debounced edit first so the write order is deterministic.
-    await flush();
-    const result = await saveNote(record.relPath, { body: current.reply.body });
-    if (!result) return;
-    body = current.reply.body;
-    saved = current.reply.body;
-    if (previewing) previewHtml = await buildPreviewHtml();
-    dismissTranslation();
+    insertingTranslation = true;
+    try {
+      const flushed = await flush();
+      if (!flushed) return;
+      // Re-verify the user did not type while waiting for flush.
+      if (!canInsertTranslation(current.reply.sourceBody, body)) return;
+      const merged = current.reply.body;
+      const run = queue.then(async () => {
+        const result = await saveNote(record.relPath, { body: merged });
+        if (!result) {
+          saveFailed = true;
+          return false;
+        }
+        saveFailed = false;
+        body = result.record.body;
+        saved = result.record.body;
+        return true;
+      });
+      queue = run;
+      if (!(await run)) return;
+      if (previewing) previewHtml = await buildPreviewHtml();
+      dismissTranslation();
+    } finally {
+      insertingTranslation = false;
+    }
   }
 
   onMount(() => {
@@ -388,6 +466,14 @@
         textarea,
         record.relPath,
         () => void flush(),
+        {
+          onPendingChange: (pending) => {
+            pendingPasteCount = Math.max(0, pendingPasteCount + (pending ? 1 : -1));
+          },
+          onError: (error) => {
+            store.error = error instanceof Error ? error.message : String(error);
+          },
+        },
       );
     }
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -397,15 +483,15 @@
     detachPaste?.();
     registerEditorFlush(null);
     document.removeEventListener("visibilitychange", onVisibilityChange);
-    // Leaving is not always "back": collapsing the panel, switching to another
-    // card or the app shutting down all unmount this component. Flushing alone
-    // saved the blank note and left an empty card behind, so every exit route
-    // gets the same discard-if-blank as the back button.
-    void flushAndDiscard();
+    if (!flushedOnExit) {
+      void flushAndDiscard();
+    }
   });
 
   async function goBack(): Promise<void> {
-    await flushAndDiscard();
+    const ok = await flushAndDiscard();
+    if (!ok) return;
+    flushedOnExit = true;
     backToList();
   }
 
@@ -443,7 +529,17 @@
       ‹ {t("noteEditor.back")}
     </button>
     <div class="bar-right">
-      <span class="state">{saving ? t("noteEditor.saving") : t("noteEditor.autoSave")}</span>
+      {#if saveFailed}
+        <button
+          type="button"
+          class="retry-save"
+          onclick={() => void flush()}
+        >
+          {t("noteEditor.saveFailed")} · {t("noteEditor.retrySave")}
+        </button>
+      {:else}
+        <span class="state">{saving ? t("noteEditor.saving") : t("noteEditor.autoSave")}</span>
+      {/if}
       <button
         type="button"
         class="preview-toggle"
@@ -506,6 +602,21 @@
         aria-label={t("noteEditor.clearSource")}
         onclick={clearSource}>✕</button
       >
+    </div>
+  {/if}
+
+  {#if externalBody !== null}
+    <div class="ai-bar conflict-bar" role="alert">
+      <span class="ai-text">{t("noteEditor.externalChanged")}</span>
+      <button type="button" class="ai-action" onclick={acceptExternal}>
+        {t("noteEditor.useExternal")}
+      </button>
+      <button type="button" class="ai-action" onclick={() => void keepLocalOverExternal()}>
+        {t("noteEditor.keepMine")}
+      </button>
+      <button type="button" class="ai-action" onclick={() => void saveLocalAsCopy()}>
+        {t("noteEditor.saveCopy")}
+      </button>
     </div>
   {/if}
 
@@ -731,11 +842,24 @@
           <button
             type="button"
             class="ai-action"
-            disabled={translationStale}
+            disabled={translationStale || insertingTranslation}
             onclick={() => void insertTranslation()}
           >
             {t("translation.insert")}
           </button>
+          {#if translationStale}
+            <button
+              type="button"
+              class="ai-action"
+              onclick={() =>
+                void translateNote(
+                  translation.relPath,
+                  translation.reply?.target || translation.target || undefined,
+                )}
+            >
+              {t("translation.retranslateSame")}
+            </button>
+          {/if}
           <button
             type="button"
             class="ai-action"
@@ -821,6 +945,17 @@
     display: flex;
     align-items: center;
     gap: var(--space-4);
+  }
+
+  .retry-save {
+    padding: 2px var(--space-3);
+    border: 1px solid var(--destructive);
+    border-radius: var(--radius-xs);
+    background: var(--destructive-soft);
+    color: var(--destructive);
+    font: inherit;
+    font-size: var(--text-xs);
+    cursor: pointer;
   }
 
   .preview-toggle {

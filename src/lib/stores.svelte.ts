@@ -335,6 +335,7 @@ export async function rebuildIndexNow(): Promise<void> {
 
 export async function createNote(body?: string): Promise<NoteRecord | null> {
   store.error = null;
+  if (!(await flushEditor())) return null;
   try {
     const record = await ipc.createNote(body);
     store.notes.unshift(record);
@@ -532,6 +533,7 @@ export async function refreshDuplicateFlags(): Promise<void> {
 
 export async function openSettings(): Promise<void> {
   store.error = null;
+  if (!(await flushEditor())) return;
   store.editingPath = null;
   store.screen = "settings";
   try {
@@ -631,8 +633,11 @@ export async function saveSettings(settings: AppSettings): Promise<boolean> {
   }
 }
 
-export function openNote(relPath: string): void {
+export async function openNote(relPath: string): Promise<void> {
   store.error = null;
+  if (store.editingPath && store.editingPath !== relPath) {
+    if (!(await flushEditor())) return;
+  }
   store.screen = "notes";
   store.editingPath = relPath;
 }
@@ -642,16 +647,31 @@ export function backToList(): void {
 }
 
 // The open note editor registers its pending-save flush here so collapsing the
-// panel can wait for the debounced write before the window shrinks.
-let editorFlush: (() => Promise<void>) | null = null;
+// panel, locking the vault, or switching views waits for the write to land.
+let editorFlush: (() => Promise<boolean>) | null = null;
 
-export function registerEditorFlush(fn: (() => Promise<void>) | null): void {
+export function registerEditorFlush(fn: (() => Promise<boolean>) | null): void {
   editorFlush = fn;
 }
+
+/** Flush any open editor's pending changes. Returns `false` when save failed. */
+export async function flushEditor(): Promise<boolean> {
+  if (!editorFlush) return true;
+  try {
+    return await editorFlush();
+  } catch (error) {
+    store.error = describeError(error);
+    return false;
+  }
+}
+
+// Guards against a collapse finishing after a newer expand already won.
+let panelSeq = 0;
 
 /** Expand the panel; the backend resizes the window and echoes the new state. */
 export async function expandPanel(): Promise<void> {
   store.error = null;
+  const seq = ++panelSeq;
   let resized = false;
   try {
     await ipc.setPanelExpanded(true);
@@ -659,6 +679,7 @@ export async function expandPanel(): Promise<void> {
   } catch (error) {
     store.error = describeError(error);
   }
+  if (seq !== panelSeq) return;
   // Render what the user asked for as soon as the backend confirms it resized.
   // The echo event and the state read both proved unreliable, and when either
   // fails the window ends up panel-sized with the collapsed handle painted in
@@ -686,14 +707,17 @@ export async function syncPanelState(): Promise<void> {
 /** Flush any pending edit, then let the backend collapse the window. */
 export async function collapsePanel(): Promise<void> {
   store.error = null;
+  const seq = ++panelSeq;
   let resized = false;
   try {
-    await editorFlush?.();
+    if (!(await flushEditor())) return;
+    if (seq !== panelSeq) return;
     await ipc.setPanelExpanded(false);
     resized = true;
   } catch (error) {
     store.error = describeError(error);
   }
+  if (seq !== panelSeq) return;
   if (resized) store.expanded = false;
   await syncPanelState();
 }
@@ -734,12 +758,7 @@ export async function refreshAiStatus(): Promise<void> {
  */
 export async function openAiChatFor(relPath: string): Promise<void> {
   store.error = null;
-  try {
-    await editorFlush?.();
-  } catch (error) {
-    store.error = describeError(error);
-    return;
-  }
+  if (!(await flushEditor())) return;
   if (
     store.ai.context.kind !== "note" ||
     store.ai.context.relPath !== relPath
@@ -754,14 +773,9 @@ export async function openAiChatFor(relPath: string): Promise<void> {
 /** Flush the open editor, then open the AI screen. */
 export async function openAi(): Promise<void> {
   store.error = null;
-  try {
-    await editorFlush?.();
-  } catch (error) {
-    // Never open the assistant over stale on-disk content: keep the editor up
-    // so the user can retry the save.
-    store.error = describeError(error);
-    return;
-  }
+  // Never open the assistant over stale on-disk content: keep the editor up
+  // so the user can retry the save.
+  if (!(await flushEditor())) return;
   // "This note" context is frozen; follow the note that is now open. A
   // transcript or result belongs to the old target, so it is dropped.
   if (
@@ -874,10 +888,21 @@ function dropChatMessage(message: ChatMessage): void {
   if (index !== -1) store.ai.messages.splice(index, 1);
 }
 
+/** Cancel the in-flight chat request without clearing the existing transcript. */
+export function cancelAiChat(): void {
+  aiSeq++;
+  if (aiBusyOwner === "chat") {
+    store.ai.busy = false;
+    aiBusyOwner = null;
+  }
+}
+
+export type AskAiOutcome = "ok" | "aborted" | "error";
+
 /** Send one chat turn to the assistant; `true` when the reply was accepted. */
-export async function askAi(text: string): Promise<boolean> {
+export async function askAi(text: string): Promise<AskAiOutcome> {
   const content = text.trim();
-  if (!content || store.ai.busy) return false;
+  if (!content || store.ai.busy) return "aborted";
   store.error = null;
   const userMessage: ChatMessage = { role: "user", content };
   store.ai.messages.push(userMessage);
@@ -896,7 +921,7 @@ export async function askAi(text: string): Promise<boolean> {
     );
     if (seq !== aiSeq) {
       dropChatMessage(userMessage);
-      return false;
+      return "aborted";
     }
     store.ai.messages.push({ role: "assistant", content: reply.content });
     // Citations belong to the reply that cited them, so they are keyed by its
@@ -922,12 +947,13 @@ export async function askAi(text: string): Promise<boolean> {
       searches: reply.searches ?? 0,
       searchFailed: reply.searchFailed ?? false,
     };
-    return true;
+    return "ok";
   } catch (error) {
     // A failed or superseded send leaves no dangling user turn.
     dropChatMessage(userMessage);
-    if (seq === aiSeq) store.error = describeError(error);
-    return false;
+    if (seq !== aiSeq) return "aborted";
+    store.error = describeError(error);
+    return "error";
   } finally {
     if (seq === aiSeq) {
       store.ai.busy = false;
@@ -1006,39 +1032,45 @@ export async function extractTodosCurrent(): Promise<void> {
 const AI_RESULT_STALE = "AI 结果来自另一条便签，已失效";
 
 /** Append (or replace) the AI summary callout in the open note. */
-export async function applySummary(): Promise<void> {
+export async function applySummary(): Promise<boolean> {
   store.error = null;
   const relPath = activeAiNotePath();
   if (!store.ai.result) {
     store.error = "暂无 AI 结果可应用";
-    return;
+    return false;
   }
   if (!canApplyResult(store.ai.resultSource, relPath)) {
     store.error = AI_RESULT_STALE;
-    return;
+    return false;
   }
   const summary = store.ai.result.result?.summary?.trim();
   const record = noteByPath(relPath);
-  if (!relPath || !summary || !record) return;
-  await saveNote(relPath, { body: appendSummary(record.body, summary) });
+  if (!relPath || !summary || !record) return false;
+  const saved = await saveNote(relPath, {
+    body: appendSummary(record.body, summary),
+  });
+  return saved !== null;
 }
 
 /** Append the result's todos to the open note, skipping existing tasks. */
-export async function applyTodos(): Promise<void> {
+export async function applyTodos(): Promise<boolean> {
   store.error = null;
   const relPath = activeAiNotePath();
   if (!store.ai.result) {
     store.error = "暂无 AI 结果可应用";
-    return;
+    return false;
   }
   if (!canApplyResult(store.ai.resultSource, relPath)) {
     store.error = AI_RESULT_STALE;
-    return;
+    return false;
   }
   const todos = store.ai.result.result?.todos ?? [];
   const record = noteByPath(relPath);
-  if (!relPath || !todos.length || !record) return;
-  await saveNote(relPath, { body: appendTodos(record.body, todos) });
+  if (!relPath || !todos.length || !record) return false;
+  const saved = await saveNote(relPath, {
+    body: appendTodos(record.body, todos),
+  });
+  return saved !== null;
 }
 
 /**
@@ -1176,6 +1208,9 @@ export async function classifyNote(relPath: string): Promise<void> {
   // Same first-outbound gate as translation. Classify used to skip it while
   // the card menu offered the action, which meant a click could ship the note
   // to a provider the user had never acknowledged.
+  if (store.editingPath === relPath) {
+    if (!(await flushEditor())) return;
+  }
   if (!store.ai.status) await refreshAiStatus();
   if (store.ai.status?.fastNoticeAccepted === false) {
     store.ai.classSuggestion = { relPath, reply: null, needsNotice: true };
@@ -1318,6 +1353,9 @@ export async function translateNote(
 ): Promise<void> {
   const ai = store.settings?.ai;
   if (!ai) return;
+  if (store.editingPath === relPath) {
+    if (!(await flushEditor())) return;
+  }
   if (!noticeAccepted(ai, ai.provider, ai.baseUrl)) {
     store.ai.translate = {
       relPath,
@@ -1481,9 +1519,14 @@ export async function unlockVault(password: string): Promise<boolean> {
 }
 
 /** Lock now: the open editor holds decrypted text, so it is closed. */
-export async function lockVault(): Promise<boolean> {
+export async function lockVault(force = false): Promise<boolean> {
   store.error = null;
   try {
+    // Flush unsaved edits while the vault key is still alive; abort locking on
+    // failure unless explicitly forced so 800ms autosave edits are never lost.
+    if (!force && !(await flushEditor())) {
+      return false;
+    }
     await ipc.vaultLock();
     store.editingPath = null;
     resetAi();

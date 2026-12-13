@@ -4,8 +4,9 @@
 
 import type { NoteRecord } from "./ipc";
 
-/** A task-list marker: optional indent, bullet or number, then `[ ]`/`[x]`. */
-const TASK_PATTERN = "(^|\\n)([ \\t]*(?:[-*+]|\\d+\\.)[ \\t]+\\[)([ xX])(\\])";
+/** A task-list line outside fenced code blocks: indent, bullet/num, `[ ]`/`[x]`. */
+const TASK_LINE_RE = /^([ \t]*(?:[-*+]|\d+\.)[ \t]+\[)([ xX])(\])(?:[ \t]|$)/;
+const FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 
 export interface TodoItem {
   relPath: string;
@@ -15,8 +16,57 @@ export interface TodoItem {
   updated: string;
 }
 
-function taskRegex(): RegExp {
-  return new RegExp(TASK_PATTERN, "g");
+interface MatchedTask {
+  /** Character offset of the checkbox character (` ` / `x` / `X`) in `body`. */
+  markerOffset: number;
+  checked: boolean;
+  text: string;
+}
+
+/**
+ * Scans `body` line-by-line, skipping fenced code blocks (``` / ~~~) so task
+ * indexes stay aligned with what `marked` renders as `<input type="checkbox">`.
+ */
+function scanTasks(body: string): MatchedTask[] {
+  const matches: MatchedTask[] = [];
+  let offset = 0;
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+
+  const lines = body.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
+    const fence = clean.match(FENCE_RE);
+    if (fence) {
+      const marker = fence[1];
+      const ch = marker[0] as "`" | "~";
+      if (fenceChar === null) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+      } else if (fenceChar === ch && marker.length >= fenceLen && clean.trim() === marker) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      offset += line.length + 1;
+      continue;
+    }
+
+    if (fenceChar === null) {
+      const m = clean.match(TASK_LINE_RE);
+      if (m) {
+        const markerOffset = offset + m[1].length;
+        const textStart = m[1].length + 2;
+        matches.push({
+          markerOffset,
+          checked: m[2] !== " ",
+          text: clean.slice(textStart).trim(),
+        });
+      }
+    }
+    offset += line.length + 1;
+  }
+  return matches;
 }
 
 /** Open (unchecked) tasks across `notes`, in note order. */
@@ -24,25 +74,17 @@ export function collectOpenTodos(notes: NoteRecord[]): TodoItem[] {
   const items: TodoItem[] = [];
   for (const record of notes) {
     if (!record.body) continue;
-    const regex = taskRegex();
-    let match: RegExpExecArray | null;
-    let index = 0;
-    while ((match = regex.exec(record.body)) !== null) {
-      if (match[3] === " ") {
-        // Skip the marker char and the closing `]`.
-        const textStart = match.index + match[1].length + match[2].length + 2;
-        const lineEnd = record.body.indexOf("\n", textStart);
-        const text = record.body
-          .slice(textStart, lineEnd === -1 ? undefined : lineEnd)
-          .trim();
+    const tasks = scanTasks(record.body);
+    for (let index = 0; index < tasks.length; index++) {
+      const task = tasks[index];
+      if (!task.checked) {
         items.push({
           relPath: record.relPath,
           index,
-          text,
+          text: task.text,
           updated: record.note.updated,
         });
       }
-      index++;
     }
   }
   return items;
@@ -53,18 +95,12 @@ export function collectOpenTodos(notes: NoteRecord[]): TodoItem[] {
  * Unknown indexes leave the body unchanged.
  */
 export function toggleTask(body: string, index: number): string {
-  const regex = taskRegex();
-  let match: RegExpExecArray | null;
-  let count = 0;
-  while ((match = regex.exec(body)) !== null) {
-    if (count === index) {
-      const marker = match.index + match[1].length + match[2].length;
-      const next = body[marker] === " " ? "x" : " ";
-      return body.slice(0, marker) + next + body.slice(marker + 1);
-    }
-    count++;
-  }
-  return body;
+  const tasks = scanTasks(body);
+  const target = tasks[index];
+  if (!target) return body;
+  const marker = target.markerOffset;
+  const next = body[marker] === " " ? "x" : " ";
+  return body.slice(0, marker) + next + body.slice(marker + 1);
 }
 
 /**
