@@ -1,0 +1,766 @@
+// Feature modules split out of the former single `stores.svelte.ts`.
+// Every existing import keeps working through the barrel in that file.
+
+import * as ipc from "./ipc";
+import {
+  store,
+  describeError,
+  type AiContextKind,
+} from "./store-state.svelte";
+import {
+  appendSummary,
+  appendTodos,
+  canApplyResult,
+  noticeAccepted,
+  noticeFingerprint,
+  resultMarkdown,
+  shouldAutoClassify,
+  shouldAutoEncrypt,
+} from "./ai";
+import type { ChatMessage, ClassifyReply, NoteRecord } from "./ipc";
+import { flushEditor, refreshNotes, saveNote, saveSettings } from "./stores.svelte";
+import { encryptNoteRecord } from "./store-vault.svelte";
+
+let aiSeq = 0;
+/** In-flight organize/todos replies are dropped once the preview is cleared. */
+let aiResultSeq = 0;
+/** In-flight classify replies are dropped once a newer request supersedes them. */
+let classSeq = 0;
+/** In-flight translation replies are dropped once superseded or dismissed. */
+let translateSeq = 0;
+/**
+ * Which flow currently owns `store.ai.busy`. Closing the result preview must not
+ * re-enable the composer while a chat reply is still in flight.
+ */
+let aiBusyOwner: "chat" | "result" | null = null;
+
+/** Read the assistant's configuration/readiness. */
+export async function refreshAiStatus(): Promise<void> {
+  try {
+    store.ai.status = await ipc.aiStatus();
+  } catch (error) {
+    store.error = describeError(error);
+  }
+}
+
+/**
+ * Open the assistant already pointed at one note.
+ *
+ * The card menu can ask about a card without opening its editor first, so the
+ * context is set from the path rather than from `editingPath`. Any previous
+ * transcript belongs to the old target and is dropped.
+ */
+export async function openAiChatFor(relPath: string): Promise<void> {
+  store.error = null;
+  if (!(await flushEditor())) return;
+  if (
+    store.ai.context.kind !== "note" ||
+    store.ai.context.relPath !== relPath
+  ) {
+    clearAiChat();
+  }
+  store.ai.context = { kind: "note", relPath, searchPaths: [] };
+  store.screen = "ai";
+  await refreshAiStatus();
+}
+
+/** Flush the open editor, then open the AI screen. */
+export async function openAi(): Promise<void> {
+  store.error = null;
+  // Never open the assistant over stale on-disk content: keep the editor up
+  // so the user can retry the save.
+  if (!(await flushEditor())) return;
+  // "This note" context is frozen; follow the note that is now open. A
+  // transcript or result belongs to the old target, so it is dropped.
+  if (
+    store.ai.context.kind === "note" &&
+    store.ai.context.relPath !== store.editingPath
+  ) {
+    if (store.ai.messages.length > 0 || store.ai.result !== null) {
+      clearAiChat();
+    }
+    store.ai.context = {
+      kind: "note",
+      relPath: store.editingPath,
+      searchPaths: [],
+    };
+  }
+  store.screen = "ai";
+  await refreshAiStatus();
+}
+
+export function closeAi(): void {
+  store.screen = "notes";
+  aiResultSeq++;
+  store.ai.result = null;
+  store.ai.resultSource = null;
+  // Only the result flow is cancelled here; an in-flight chat keeps the
+  // composer disabled until its reply arrives.
+  if (aiBusyOwner === "result") {
+    store.ai.busy = false;
+    aiBusyOwner = null;
+  }
+}
+
+/**
+ * Toggle "let the model go beyond the notes".
+ *
+ * Not persisted on purpose: it is a per-question intent ("this time, look
+ * wider"), and a sticky setting would quietly change what the panel promises
+ * for every later question.
+ */
+export function setAiExtend(value: boolean): void {
+  store.ai.extend = value;
+}
+
+/**
+ * Toggle web search for the next turn.
+ *
+ * Not persisted: with it on, the question itself goes out to a search service
+ * in addition to the model provider, and that should be a per-question choice.
+ */
+export function setAiWeb(value: boolean): void {
+  store.ai.web = value;
+}
+
+/**
+ * Point the assistant at no context, the open note, or a frozen snapshot of
+ * the current search hits. Any transcript belongs to the old context.
+ */
+export function setAiContext(kind: AiContextKind): void {
+  if (kind === "note") {
+    store.ai.context = {
+      kind,
+      relPath: store.editingPath,
+      searchPaths: [],
+    };
+  } else if (kind === "search") {
+    store.ai.context = {
+      kind,
+      relPath: null,
+      searchPaths: (store.searchResults ?? []).map((record) => record.relPath),
+    };
+  } else {
+    store.ai.context = { kind: "none", relPath: null, searchPaths: [] };
+  }
+  clearAiChat();
+}
+
+/** Notes to send as context, derived from the frozen context snapshot. */
+function aiContextPaths(): string[] {
+  const context = store.ai.context;
+  if (context.kind === "note") {
+    return context.relPath ? [context.relPath] : [];
+  }
+  if (context.kind === "search") {
+    return [...context.searchPaths];
+  }
+  return [];
+}
+
+/** Whether any note in the current context is stored encrypted. */
+function aiContextHasEncrypted(): boolean {
+  const context = store.ai.context;
+  if (context.kind === "note" && context.relPath) {
+    return isEncrypted(context.relPath);
+  }
+  if (context.kind === "search") {
+    return context.searchPaths.some(isEncrypted);
+  }
+  return false;
+}
+
+function isEncrypted(relPath: string): boolean {
+  return (
+    store.notes.find((record) => record.relPath === relPath)?.encrypted === true
+  );
+}
+
+/** Remove a message by identity; a superseded send must not leave a fake turn. */
+function dropChatMessage(message: ChatMessage): void {
+  const index = store.ai.messages.indexOf(message);
+  if (index !== -1) store.ai.messages.splice(index, 1);
+}
+
+/** Cancel the in-flight chat request without clearing the existing transcript. */
+export function cancelAiChat(): void {
+  aiSeq++;
+  if (aiBusyOwner === "chat") {
+    store.ai.busy = false;
+    aiBusyOwner = null;
+  }
+}
+
+export type AskAiOutcome = "ok" | "aborted" | "error";
+
+/** Send one chat turn to the assistant; `true` when the reply was accepted. */
+export async function askAi(text: string): Promise<AskAiOutcome> {
+  const content = text.trim();
+  if (!content || store.ai.busy) return "aborted";
+  store.error = null;
+  const userMessage: ChatMessage = { role: "user", content };
+  store.ai.messages.push(userMessage);
+  store.ai.busy = true;
+  aiBusyOwner = "chat";
+  store.ai.lastMeta = null;
+  const seq = ++aiSeq;
+  const relPaths = aiContextPaths();
+  try {
+    const reply = await ipc.aiChat(
+      [...store.ai.messages],
+      relPaths,
+      // "不附带" already means ungrounded, so extension is implied there.
+      store.ai.extend && relPaths.length > 0,
+      store.ai.web,
+    );
+    if (seq !== aiSeq) {
+      dropChatMessage(userMessage);
+      return "aborted";
+    }
+    store.ai.messages.push({ role: "assistant", content: reply.content });
+    // Citations belong to the reply that cited them, so they are keyed by its
+    // index rather than kept as "the last reply's sources".
+    const replyIndex = store.ai.messages.length - 1;
+    if (reply.citations?.length) {
+      // One entry per source. The API can cite the same URL from several text
+      // blocks, and a source list that repeats a link is both noisier to read
+      // and (as a keyed list) enough to break the render outright.
+      const seen = new Set<string>();
+      store.ai.citations[replyIndex] = reply.citations.filter((citation) => {
+        if (seen.has(citation.url)) return false;
+        seen.add(citation.url);
+        return true;
+      });
+    }
+    store.ai.lastMeta = {
+      promptTokens: reply.usage?.promptTokens ?? null,
+      completionTokens: reply.usage?.completionTokens ?? null,
+      skippedEncrypted: reply.skippedEncrypted,
+      skippedLocked: reply.skippedLocked,
+      truncated: reply.truncated,
+      searches: reply.searches ?? 0,
+      searchFailed: reply.searchFailed ?? false,
+    };
+    return "ok";
+  } catch (error) {
+    // A failed or superseded send leaves no dangling user turn.
+    dropChatMessage(userMessage);
+    if (seq !== aiSeq) return "aborted";
+    store.error = describeError(error);
+    return "error";
+  } finally {
+    if (seq === aiSeq) {
+      store.ai.busy = false;
+      aiBusyOwner = null;
+    }
+  }
+}
+
+/**
+ * Target note path for single-note AI actions (organize / extract todos /
+ * append). Prefers the assistant's bound note context so card-menu "Ask AI"
+ * works even without opening the editor first.
+ */
+export function activeAiNotePath(): string | null {
+  if (store.ai.context.kind === "note" && store.ai.context.relPath) {
+    return store.ai.context.relPath;
+  }
+  return store.editingPath;
+}
+
+function noteByPath(relPath: string | null): NoteRecord | null {
+  if (!relPath) return null;
+  return store.notes.find((n) => n.relPath === relPath) ?? null;
+}
+
+/** Summarize + extract todos from the open note. */
+export async function organizeCurrent(): Promise<void> {
+  const relPath = activeAiNotePath();
+  if (!relPath || store.ai.busy) return;
+  store.error = null;
+  store.ai.busy = true;
+  aiBusyOwner = "result";
+  const seq = ++aiResultSeq;
+  try {
+    const reply = await ipc.aiOrganize(relPath);
+    if (seq !== aiResultSeq) return;
+    store.ai.result = reply;
+    store.ai.resultSource = relPath;
+  } catch (error) {
+    if (seq === aiResultSeq) store.error = describeError(error);
+  } finally {
+    if (seq === aiResultSeq) {
+      store.ai.busy = false;
+      aiBusyOwner = null;
+    }
+  }
+}
+
+/** Extract open todos from the open note as an organize-shaped result. */
+export async function extractTodosCurrent(): Promise<void> {
+  const relPath = activeAiNotePath();
+  if (!relPath || store.ai.busy) return;
+  store.error = null;
+  store.ai.busy = true;
+  aiBusyOwner = "result";
+  const seq = ++aiResultSeq;
+  try {
+    const reply = await ipc.aiExtractTodos(relPath);
+    if (seq !== aiResultSeq) return;
+    store.ai.result = {
+      result: { summary: "", keywords: [], todos: reply.todos },
+      raw: reply.raw,
+    };
+    store.ai.resultSource = relPath;
+  } catch (error) {
+    if (seq === aiResultSeq) store.error = describeError(error);
+  } finally {
+    if (seq === aiResultSeq) {
+      store.ai.busy = false;
+      aiBusyOwner = null;
+    }
+  }
+}
+
+/** Guard message when the previewed result no longer belongs to the open note. */
+const AI_RESULT_STALE = "AI 结果来自另一条便签，已失效";
+
+/** Append (or replace) the AI summary callout in the open note. */
+export async function applySummary(): Promise<boolean> {
+  store.error = null;
+  const relPath = activeAiNotePath();
+  if (!store.ai.result) {
+    store.error = "暂无 AI 结果可应用";
+    return false;
+  }
+  if (!canApplyResult(store.ai.resultSource, relPath)) {
+    store.error = AI_RESULT_STALE;
+    return false;
+  }
+  const summary = store.ai.result.result?.summary?.trim();
+  const record = noteByPath(relPath);
+  if (!relPath || !summary || !record) return false;
+  const saved = await saveNote(relPath, {
+    body: appendSummary(record.body, summary),
+  });
+  return saved !== null;
+}
+
+/** Append the result's todos to the open note, skipping existing tasks. */
+export async function applyTodos(): Promise<boolean> {
+  store.error = null;
+  const relPath = activeAiNotePath();
+  if (!store.ai.result) {
+    store.error = "暂无 AI 结果可应用";
+    return false;
+  }
+  if (!canApplyResult(store.ai.resultSource, relPath)) {
+    store.error = AI_RESULT_STALE;
+    return false;
+  }
+  const todos = store.ai.result.result?.todos ?? [];
+  const record = noteByPath(relPath);
+  if (!relPath || !todos.length || !record) return false;
+  const saved = await saveNote(relPath, {
+    body: appendTodos(record.body, todos),
+  });
+  return saved !== null;
+}
+
+/**
+ * Remove a just-created card for good: deleting it moves it to `.trash/`, so
+ * the matching trash entry is purged too — no plaintext copy may survive.
+ */
+async function purgeNewCard(relPath: string, noteId: string): Promise<void> {
+  const before = await ipc.listTrash();
+  await ipc.deleteNote(relPath);
+  const after = await ipc.listTrash();
+  const known = new Set(before.map((entry) => entry.trashName));
+  const added = after.filter((entry) => !known.has(entry.trashName));
+  const entry =
+    added.find((candidate) => candidate.note?.id === noteId) ?? added[0];
+  if (entry) await ipc.purgeTrashEntry(entry.trashName);
+}
+
+/**
+ * Create a note from AI text without leaving the AI screen, tag it as
+ * AI-authored, mirror the context's encryption, and refresh the list.
+ */
+async function saveAsCard(text: string): Promise<NoteRecord | null> {
+  const body = text.trim();
+  if (!body) return null;
+  store.error = null;
+  const mirrorEncryption = aiContextHasEncrypted();
+  // Never write AI output derived from an encrypted note as a plaintext card
+  // while the vault is locked: the card could not be encrypted afterwards.
+  if (mirrorEncryption && store.ai.status?.vaultLocked) {
+    store.error = "保险箱已锁定，无法将 AI 结果保存为加密卡片";
+    return null;
+  }
+  let created: NoteRecord | null = null;
+  try {
+    created = await ipc.createNote(body);
+    const saved = await saveNote(created.relPath, {
+      sourceTitle: "AI 助手",
+      sourceApp: "shijian",
+    });
+    if (!saved) {
+      // `saveNote` reports its own error and returns `null`; treat it as a
+      // failure so the created card is purged instead of left behind.
+      throw new Error(store.error ?? "保存卡片失败");
+    }
+    if (mirrorEncryption) {
+      try {
+        await ipc.encryptNote(created.relPath);
+      } catch (error) {
+        const message = describeError(error);
+        try {
+          await purgeNewCard(created.relPath, created.note.id);
+          await refreshNotes();
+        } catch (cleanupError) {
+          // Report both: the card may still exist as plaintext on disk.
+          store.error = `${message}；明文卡片清理失败：${describeError(cleanupError)}`;
+          return null;
+        }
+        store.error = message;
+        return null;
+      }
+    }
+    await refreshNotes();
+    return saved.record;
+  } catch (error) {
+    const message = describeError(error);
+    if (created) {
+      // Any failure after creation must leave no card in `notes/` or `.trash/`.
+      try {
+        await purgeNewCard(created.relPath, created.note.id);
+        await refreshNotes();
+      } catch (cleanupError) {
+        store.error = `${message}；卡片清理失败：${describeError(cleanupError)}`;
+        return null;
+      }
+    }
+    store.error = message;
+    return null;
+  }
+}
+
+/** Save one assistant answer as a note card. */
+export function saveAnswerAsCard(text: string): Promise<NoteRecord | null> {
+  return saveAsCard(text);
+}
+
+/** Save the current organize/todos result as a note card. */
+export function saveResultAsCard(): Promise<NoteRecord | null> {
+  const reply = store.ai.result;
+  if (!reply) return Promise.resolve(null);
+  const text = reply.result ? resultMarkdown(reply.result) : reply.raw;
+  return saveAsCard(text);
+}
+
+/** Dismiss the previewed result ("忽略"): no pending organize reply may revive it. */
+export function dismissAiResult(): void {
+  aiResultSeq++;
+  store.ai.result = null;
+  store.ai.resultSource = null;
+  // Leave an in-flight chat's ownership (and the disabled composer) untouched.
+  if (aiBusyOwner === "result") {
+    store.ai.busy = false;
+    aiBusyOwner = null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Capture classification (捕获判断)
+// ---------------------------------------------------------------------------
+
+/**
+ * Auto-classify a clipboard capture when the fast provider is ready and its
+ * outbound notice was accepted; otherwise leave the manual button for the
+ * editor to show. Never sends before the provider is acked.
+ */
+export async function classifyCapture(relPath: string): Promise<void> {
+  // Never auto-send a note that local rules already recognise as a secret.
+  const record = noteByPath(relPath);
+  if (
+    record &&
+    (record.encrypted || record.note.secret || record.category === "secret")
+  ) {
+    return;
+  }
+  if (!store.ai.status) await refreshAiStatus();
+  const enabled = store.settings?.ai.enabled === true;
+  if (!shouldAutoClassify(store.ai.status, enabled)) {
+    store.ai.classPrompt = relPath;
+    return;
+  }
+  await runClassify(relPath);
+}
+
+/** Classify on explicit request (card menu / manual "让 AI 判断" button). */
+export async function classifyNote(relPath: string): Promise<void> {
+  // Same first-outbound gate as translation. Classify used to skip it while
+  // the card menu offered the action, which meant a click could ship the note
+  // to a provider the user had never acknowledged.
+  if (store.editingPath === relPath) {
+    if (!(await flushEditor())) return;
+  }
+  if (!store.ai.status) await refreshAiStatus();
+  if (store.ai.status?.fastNoticeAccepted === false) {
+    store.ai.classSuggestion = { relPath, reply: null, needsNotice: true };
+    store.ai.classPrompt = null;
+    return;
+  }
+  await runClassify(relPath);
+}
+
+/** The connection the fast role actually talks to (it inherits by default). */
+function fastConnection(ai: import("./ipc").AiSettings): {
+  provider: string;
+  baseUrl: string;
+} {
+  if (ai.fast.useChat) {
+    return { provider: ai.provider, baseUrl: ai.baseUrl };
+  }
+  return {
+    provider: ai.fast.provider || ai.provider,
+    baseUrl: ai.fast.baseUrl || ai.baseUrl,
+  };
+}
+
+/** Accept the outbound notice for the fast role, then retry the judgement. */
+export async function confirmClassifyNotice(): Promise<void> {
+  const current = store.ai.classSuggestion;
+  if (!current?.needsNotice || !store.settings) return;
+  const ai = store.settings.ai;
+  const { provider, baseUrl } = fastConnection(ai);
+  const fingerprint = noticeFingerprint(provider, baseUrl);
+  const noticeAcks = ai.noticeAcks.includes(fingerprint)
+    ? ai.noticeAcks
+    : [...ai.noticeAcks, fingerprint];
+  const ok = await saveSettings({
+    ...store.settings,
+    ai: { ...ai, noticeAcks },
+  });
+  if (!ok) return;
+  await refreshAiStatus();
+  await runClassify(current.relPath);
+}
+
+async function runClassify(relPath: string): Promise<void> {
+  store.ai.classBusy = true;
+  const seq = ++classSeq;
+  try {
+    const reply = await ipc.aiClassify(relPath);
+    if (seq !== classSeq) return;
+    store.ai.classSuggestion = { relPath, reply };
+    store.ai.classPrompt = null;
+    await autoEncryptIfSecret(relPath, reply);
+  } catch (error) {
+    if (seq !== classSeq) return;
+    // A best-effort suggestion does not raise the global error banner, but the
+    // reason has to survive: "未能判断" alone left the user with no way to tell
+    // a locked vault from a dead network.
+    store.ai.classSuggestion = {
+      relPath,
+      reply: null,
+      error: describeError(error),
+    };
+    store.ai.classPrompt = null;
+  } finally {
+    if (seq === classSeq) store.ai.classBusy = false;
+  }
+}
+
+/**
+ * Encrypts a note the classifier called a secret, when the user opted in.
+ *
+ * Requires an unlocked vault: encryption needs the vault key, and doing only
+ * part of the job silently would leave the setting behaving differently
+ * depending on when the user happened to be unlocked. When it cannot run, the
+ * suggestion bar is still there, so the option is never taken away.
+ */
+async function autoEncryptIfSecret(
+  relPath: string,
+  reply: ClassifyReply | null,
+): Promise<void> {
+  const record = store.notes.find((item) => item.relPath === relPath);
+  const go = shouldAutoEncrypt(reply?.kind ?? null, {
+    enabled: store.settings?.ai.autoEncryptSecret === true,
+    // Only run when the status positively says the vault is open.
+    vaultLocked: store.ai.status?.vaultLocked !== false,
+    alreadyEncrypted: record?.note.encrypted === true,
+  });
+  if (!go) return;
+  await encryptNoteRecord(relPath);
+}
+
+/**
+ * Apply one suggested marker. Suggestions only ever add a flag: the patch is
+ * `true`, never `false`, so an existing marker is never cleared.
+ */
+export async function applyClassSuggestion(
+  flag: "secret" | "excerpt",
+): Promise<void> {
+  const suggestion = store.ai.classSuggestion;
+  if (!suggestion) return;
+  const result = await saveNote(
+    suggestion.relPath,
+    flag === "secret" ? { secret: true } : { excerpt: true },
+  );
+  if (result) dismissClassSuggestion();
+}
+
+/**
+ * File the note under the category the model read (`link`/`note`).
+ *
+ * Without this the model's category opinion was unusable: it showed up as a
+ * reason, never as something the user could apply, while the category itself
+ * stayed at whatever the local regex had decided.
+ */
+export async function applySuggestedCategory(kind: string): Promise<void> {
+  const suggestion = store.ai.classSuggestion;
+  if (!suggestion) return;
+  const result = await saveNote(suggestion.relPath, {
+    categoryOverride: kind,
+  });
+  if (result) dismissClassSuggestion();
+}
+
+/** Close the suggestion bar and the manual prompt. */
+export function dismissClassSuggestion(): void {
+  store.ai.classSuggestion = null;
+  store.ai.classPrompt = null;
+}
+
+// ---------------------------------------------------------------------------
+// Paragraph-by-paragraph translation (逐段翻译)
+// ---------------------------------------------------------------------------
+
+/**
+ * Translate the note's body. The first send to an unacknowledged chat provider
+ * only sets `needsNotice`; the editor confirms before anything is sent.
+ */
+export async function translateNote(
+  relPath: string,
+  target?: string,
+): Promise<void> {
+  const ai = store.settings?.ai;
+  if (!ai) return;
+  if (store.editingPath === relPath) {
+    if (!(await flushEditor())) return;
+  }
+  if (!noticeAccepted(ai, ai.provider, ai.baseUrl)) {
+    store.ai.translate = {
+      relPath,
+      target: target ?? "",
+      reply: null,
+      busy: false,
+      needsNotice: true,
+      error: null,
+    };
+    return;
+  }
+
+  const seq = ++translateSeq;
+  store.ai.translate = {
+    relPath,
+    target: target ?? "",
+    reply: null,
+    busy: true,
+    needsNotice: false,
+    error: null,
+  };
+  try {
+    const reply = await ipc.aiTranslate(relPath, target);
+    if (seq !== translateSeq) return;
+    store.ai.translate = {
+      relPath,
+      target: reply.target,
+      reply,
+      busy: false,
+      needsNotice: false,
+      error: null,
+    };
+  } catch (error) {
+    if (seq !== translateSeq) return;
+    store.ai.translate = {
+      relPath,
+      target: target ?? "",
+      reply: null,
+      busy: false,
+      needsNotice: false,
+      error: describeError(error),
+    };
+  }
+}
+
+/**
+ * Record the chat provider's outbound notice ack, then retry the pending
+ * translation. The panel stays open if saving the ack fails.
+ */
+export async function confirmTranslationNotice(): Promise<void> {
+  const current = store.ai.translate;
+  if (!current || !store.settings?.ai) return;
+  const ai = store.settings.ai;
+  const fingerprint = noticeFingerprint(ai.provider, ai.baseUrl);
+  const nextAcks = ai.noticeAcks.includes(fingerprint)
+    ? ai.noticeAcks
+    : [...ai.noticeAcks, fingerprint];
+  const ok = await saveSettings({
+    ...store.settings,
+    ai: { ...ai, noticeAcks: nextAcks },
+  });
+  if (!ok) return;
+  await translateNote(current.relPath, current.target || undefined);
+}
+
+/** Translate the same note into the opposite language. */
+export function retranslate(): void {
+  const current = store.ai.translate;
+  if (!current) return;
+  const next = current.reply?.target === "zh" ? "en" : "zh";
+  void translateNote(current.relPath, next);
+}
+
+/** Close the translation panel and drop any in-flight reply. */
+export function dismissTranslation(): void {
+  translateSeq++;
+  store.ai.translate = null;
+}
+
+export function clearAiChat(): void {
+  aiSeq++;
+  aiResultSeq++;
+  store.ai.messages = [];
+  store.ai.result = null;
+  store.ai.resultSource = null;
+  store.ai.busy = false;
+  aiBusyOwner = null;
+  store.ai.lastMeta = null;
+  store.ai.citations = {};
+}
+
+/** Drop the transcript, reset the context and re-read status (data-dir switch / vault). */
+export function resetAi(): void {
+  clearAiChat();
+  // A suggestion points at a note in the old root (or one that is now locked),
+  // so it must not survive a reset either.
+  classSeq++;
+  store.ai.classSuggestion = null;
+  store.ai.classPrompt = null;
+  store.ai.classBusy = false;
+  // A translation reply also belongs to a note in the old root / a locked note.
+  translateSeq++;
+  store.ai.translate = null;
+  // The frozen context may point at notes in the old root (or at notes that
+  // are now locked), so it must not survive a reset either.
+  store.ai.context = { kind: "none", relPath: null, searchPaths: [] };
+  void refreshAiStatus();
+}
+
+// ---------------------------------------------------------------------------
+// Vault (保险箱)
+// ---------------------------------------------------------------------------
+
+/** Read the vault state (configured / unlocked). */

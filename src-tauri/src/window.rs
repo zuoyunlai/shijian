@@ -65,7 +65,7 @@ pub fn panel_rect(work: Rect, edge: Edge, width: u32) -> Rect {
 /// Position and size the main window for `expanded`, using the configured edge
 /// and the primary monitor's work area (v1 does not follow the cursor).
 pub fn apply(window: &WebviewWindow, expanded: bool) -> tauri::Result<()> {
-    let edge = window.state::<AppState>().settings.lock().unwrap().edge;
+    let edge = crate::lock(&window.state::<AppState>().settings).edge;
     let Some(monitor) = window.primary_monitor()? else {
         return Ok(());
     };
@@ -121,7 +121,7 @@ pub fn set_expanded(window: &WebviewWindow, expanded: bool) -> tauri::Result<()>
     state.expanded.store(expanded, Ordering::SeqCst);
     // Auto-lock timing starts when the panel collapses; an expanded panel
     // suspends it.
-    *state.collapsed_at.lock().unwrap() = if expanded {
+    *crate::lock(&state.collapsed_at) = if expanded {
         None
     } else {
         Some(std::time::Instant::now())
@@ -159,7 +159,7 @@ pub fn on_focus_lost(window: &Window) {
     if !state.expanded.load(Ordering::SeqCst) {
         return;
     }
-    if state.settings.lock().unwrap().collapse_on_blur {
+    if crate::lock(&state.settings).collapse_on_blur {
         let _ = window.emit("collapse-requested", ());
     }
 }

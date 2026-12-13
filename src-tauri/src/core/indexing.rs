@@ -1,0 +1,257 @@
+use super::*;
+
+impl Core {
+    pub fn vault_status(&self) -> VaultStatus {
+        VaultStatus {
+            configured: self.vault.is_configured(),
+            unlocked: self.vault.is_unlocked(),
+            multiple: self.vault.has_multiple_configs(),
+        }
+    }
+
+    /// Conflict groups (same front-matter id) followed by content groups
+    /// (same normalized hash).
+    pub fn duplicates(&self) -> Vec<DuplicateGroup> {
+        let mut groups = self.index.find_conflicts_by_id();
+        groups.extend(self.index.find_content_duplicates());
+        groups
+    }
+
+    /// Re-derives category, normalized body and content hash for every file.
+    pub fn rebuild_index(&mut self) {
+        let (loaded, _skipped) = self.store.load_all();
+        let rows: Vec<(String, Note, String, String, String)> = loaded
+            .into_iter()
+            .map(|loaded_note| {
+                let mut note = loaded_note.note;
+                // Encrypted bodies never reach SQLite, not even in a rebuild:
+                // the row keeps its metadata and a per-note sentinel hash so
+                // masked notes are not all seen as the same content.
+                if note.encrypted {
+                    let sentinel = format!("encrypted:{}", loaded_note.rel_path);
+                    note.body.clear();
+                    return (
+                        loaded_note.rel_path,
+                        note,
+                        "secret".to_owned(),
+                        String::new(),
+                        sentinel,
+                    );
+                }
+                let category = effective_category(&note).to_owned();
+                let norm_body = normalize_body(&note.body);
+                let hash = content_hash(&note.body);
+                (loaded_note.rel_path, note, category, norm_body, hash)
+            })
+            .collect();
+        // One transaction for the whole rebuild: thousands of per-note
+        // commits froze the panel for seconds under the global lock.
+        self.index.rebuild_all(&rows);
+        // Notes that vanished or became encrypted must not leave vectors behind.
+        self.index.prune_vectors();
+        // The unlocked search cache must match what is on disk.
+        self.populate_decrypted();
+    }
+
+    /// Re-reads every note file and reports what could not be read.
+    ///
+    /// The store deliberately returns unreadable files instead of failing the
+    /// whole scan; without this the UI would show a short list and the user
+    /// would have no way to tell "deleted" from "not downloaded yet". A fresh
+    /// scan (rather than a cached list) keeps the answer current when a sync
+    /// client finishes downloading in the background.
+    pub fn health(&self) -> ScanHealthDto {
+        let (loaded, skipped) = self.store.load_all();
+        ScanHealthDto {
+            total: loaded.len() + skipped.len(),
+            readable: loaded.len(),
+            skipped: skipped
+                .into_iter()
+                .map(|file| SkippedFileDto {
+                    rel_path: file.rel_path,
+                    reason: file.reason,
+                })
+                .collect(),
+            // Cheap probe: the index is a cache, so a read failure means
+            // "rebuild me", not "the user's notes are gone".
+            index_error: self.index.try_list(1).err().map(|err| err.to_string()),
+        }
+    }
+
+    /// Remembers an absolute path this process just wrote or moved, dropping
+    /// stale entries so the map does not grow without bound.
+    pub(super) fn record_write(&mut self, path: PathBuf) {
+        self.prune_self_writes();
+        self.self_writes.insert(path, Instant::now());
+    }
+
+    pub(super) fn prune_self_writes(&mut self) {
+        self.self_writes
+            .retain(|_, at| at.elapsed() <= SELF_WRITE_TTL);
+    }
+
+    /// True when every non-empty path was written by this process within
+    /// [`SELF_WRITE_TTL`]. Duplicate paths count once (an overwrite on Windows
+    /// reports the target both as removed and as modified). Entries are consumed
+    /// only when every unique path matches, so a later identical (external)
+    /// event is no longer suppressed while a partial batch consumes nothing.
+    pub fn is_self_write(&mut self, paths: &[PathBuf]) -> bool {
+        self.prune_self_writes();
+        let unique: HashSet<&PathBuf> = paths
+            .iter()
+            .filter(|path| !path.as_os_str().is_empty())
+            .collect();
+        if unique.is_empty() {
+            return false;
+        }
+        if !unique
+            .iter()
+            .all(|path| self.self_writes.contains_key(*path))
+        {
+            return false;
+        }
+        for path in unique {
+            self.self_writes.remove(path);
+        }
+        true
+    }
+
+    pub(super) fn upsert(&mut self, rel: &str, note: &Note) {
+        if note.encrypted {
+            // R11: ciphertext bodies never reach SQLite. The metadata stays
+            // searchable (titles, source); Task 7 adds the unlocked in-memory
+            // index that lets search cover decrypted bodies. A per-note
+            // sentinel hash keeps masked rows out of content-duplicate groups
+            // (a shared empty hash would make them all look identical).
+            let mut masked = note.clone();
+            masked.body.clear();
+            let sentinel = format!("encrypted:{rel}");
+            self.index.upsert(rel, &masked, "secret", "", &sentinel);
+        } else {
+            let category = effective_category(note);
+            let norm_body = normalize_body(&note.body);
+            let hash = content_hash(&note.body);
+            self.index.upsert(rel, note, category, &norm_body, &hash);
+        }
+    }
+
+    pub(super) fn record_from_disk(&self, rel: &str) -> Result<NoteRecord> {
+        let note = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        self.record(rel.to_owned(), note)
+    }
+
+    /// Applies the vault lock rules to a loaded note: an encrypted note exposes
+    /// an empty body and `locked = true` while the vault is locked, and its
+    /// decrypted plaintext while it is unlocked.
+    pub(super) fn record(&self, rel_path: String, note: Note) -> Result<NoteRecord> {
+        let encrypted = note.encrypted;
+        let mut locked = false;
+        let body = if encrypted {
+            if self.vault.is_unlocked() {
+                if let Some(cached) = self.decrypted.get(&rel_path) {
+                    cached.to_string()
+                } else {
+                    self.decrypt_note_body(&note)?.to_string()
+                }
+            } else {
+                locked = true;
+                String::new()
+            }
+        } else {
+            note.body.clone()
+        };
+        let category = effective_category_for(&note, &body).to_owned();
+        Ok(NoteRecord {
+            rel_path,
+            note,
+            body,
+            category,
+            encrypted,
+            locked,
+        })
+    }
+
+    /// Keeps the unlocked plaintext cache in step with one note on disk.
+    pub(super) fn cache_decrypted(&mut self, rel: &str, note: &Note) {
+        if !note.encrypted {
+            self.decrypted.remove(rel);
+            return;
+        }
+        match self.decrypt_note_body(note) {
+            Ok(text) => {
+                self.decrypted.insert(rel.to_owned(), text);
+            }
+            Err(_) => {
+                self.decrypted.remove(rel);
+            }
+        }
+    }
+
+    /// Decrypts an encrypted note's body with strict algorithm validation and
+    /// domain-separated AAD (`note:v2:{id}`), keeping backward compatibility
+    /// with legacy v1 notes while blocking reserved cross-domain IDs.
+    pub(super) fn decrypt_note_body(&self, note: &Note) -> Result<Zeroizing<String>> {
+        let crypto = note
+            .crypto
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("加密便签缺少 crypto 参数"))?;
+        if crypto.alg != NOTE_CRYPTO_ALG {
+            anyhow::bail!("不支持的加密算法：{}", crypto.alg);
+        }
+        let aad = match crypto.aad_version {
+            Some(NOTE_AAD_V2) => note_aad_v2(&note.id),
+            None => {
+                if !is_safe_id(&note.id) || RESERVED_CROSS_DOMAIN_IDS.contains(&note.id.as_str()) {
+                    anyhow::bail!("加密便签标识无效");
+                }
+                note.id.as_bytes().to_vec()
+            }
+            Some(other) => anyhow::bail!("不支持的加密版本：{other}"),
+        };
+        self.vault
+            .decrypt_text(&aad, &crypto.nonce, &note.body)
+            .map_err(|err| anyhow::anyhow!("解密便签失败：{err}"))
+    }
+
+    /// Rebuilds the unlocked plaintext cache from disk; empty while locked.
+    pub(super) fn populate_decrypted(&mut self) {
+        self.decrypted.clear();
+        if !self.vault.is_unlocked() {
+            return;
+        }
+        let (loaded, _skipped) = self.store.load_all();
+        for LoadedNote { rel_path, note } in loaded {
+            if note.encrypted {
+                self.cache_decrypted(&rel_path, &note);
+            }
+        }
+    }
+
+    /// First stored note with the same content hash. Plain notes come from the
+    /// SQLite index; encrypted notes (unlocked) from the in-memory plaintext.
+    pub(super) fn find_duplicate(&self, rel: &str, hash: &str) -> Option<DuplicateInfo> {
+        if let Some(other) = self.index.find_by_hash(hash, rel) {
+            return Some(DuplicateInfo {
+                rel_path: other.rel_path,
+                updated: other.note.updated,
+                source_title: other.note.source_title,
+            });
+        }
+        for (other_rel, body) in &self.decrypted {
+            if other_rel == rel || content_hash(body) != hash {
+                continue;
+            }
+            if let Ok(other) = self.store.load(other_rel) {
+                return Some(DuplicateInfo {
+                    rel_path: other_rel.clone(),
+                    updated: other.updated,
+                    source_title: other.source_title,
+                });
+            }
+        }
+        None
+    }
+}

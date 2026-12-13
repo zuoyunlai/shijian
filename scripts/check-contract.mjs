@@ -79,7 +79,8 @@ function rustFields(source, name) {
 
 const ipc = readFileSync(join(root, "src/lib/ipc.ts"), "utf8");
 const noteRs = readFileSync(join(root, "src-tauri/src/note.rs"), "utf8");
-const coreRs = readFileSync(join(root, "src-tauri/src/core.rs"), "utf8");
+// `core` is a directory module; the DTOs live in its `mod.rs`.
+const coreRs = readFileSync(join(root, "src-tauri/src/core/mod.rs"), "utf8");
 
 const pairs = [
   { name: "Note", ts: tsFields(ipc, "Note"), rust: rustFields(noteRs, "Note") },

@@ -44,7 +44,7 @@ pub fn is_clip_combo(app: &AppHandle, shortcut: &Shortcut) -> bool {
     let Some(state) = app.try_state::<AppState>() else {
         return false;
     };
-    let configured = state.settings.lock().unwrap().clip_hotkey.clone();
+    let configured = crate::lock(&state.settings).clip_hotkey.clone();
     let Ok(clip) = configured.parse::<Shortcut>() else {
         return false;
     };

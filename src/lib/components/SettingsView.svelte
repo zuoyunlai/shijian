@@ -543,7 +543,7 @@
           class="link"
           onclick={() => (emptyNotesConfirm = false)}
         >
-          {t("ai.cancel")}
+          {t("settings.cancel")}
         </button>
       </div>
     {:else}

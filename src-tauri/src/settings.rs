@@ -200,7 +200,6 @@ pub struct AppSettings {
     /// note, without going through the panel.
     pub clip_hotkey: String,
     pub capture_source: bool,
-    pub favicon: bool,
     pub autostart: bool,
     pub always_on_top: bool,
     /// "light" | "dark" | "system".
@@ -226,7 +225,6 @@ impl Default for AppSettings {
             hotkey: "Ctrl+Alt+N".into(),
             clip_hotkey: "Ctrl+Alt+C".into(),
             capture_source: true,
-            favicon: true,
             autostart: false,
             always_on_top: true,
             theme: "system".into(),

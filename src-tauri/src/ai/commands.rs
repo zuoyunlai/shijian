@@ -142,7 +142,7 @@ pub struct EmbeddingTest {
 }
 
 fn current_settings(state: &AppState) -> AiSettings {
-    state.settings.lock().unwrap().ai.clone()
+    crate::lock(&state.settings).ai.clone()
 }
 
 /// Whitelist role names coming from the frontend; absent means chat.
@@ -156,7 +156,7 @@ fn parse_role(role: Option<String>) -> Result<String, String> {
 }
 
 fn session_key(state: &AppState, role: &str) -> Option<AiKey> {
-    state.ai_session.lock().unwrap().get(role).cloned()
+    crate::lock(&state.ai_session).get(role).cloned()
 }
 
 /// Candidate key roles for a resolved config: the role's own key first, then
@@ -171,7 +171,7 @@ fn key_roles(cfg: &AiRoleConfig) -> Vec<&'static str> {
 
 /// 配置过保险箱但当前锁定才算“锁定”：从未配置的保险箱不算。
 fn vault_locked(state: &AppState) -> bool {
-    let core = state.core.lock().unwrap();
+    let core = crate::lock(&state.core);
     core.vault.is_configured() && !core.vault.is_unlocked()
 }
 
@@ -204,8 +204,8 @@ fn key_state(state: &AppState, vault_locked: bool) -> String {
     let has_stored = if vault_locked {
         false
     } else {
-        let root = state.root.lock().unwrap().clone();
-        let core = state.core.lock().unwrap();
+        let root = crate::lock(&state.root).clone();
+        let core = crate::lock(&state.core);
         core.vault.is_unlocked()
             && matches!(config::load_role(&root, &core.vault, "chat"), Ok(Some(_)))
     };
@@ -223,7 +223,7 @@ fn role_config_ready(ai: &AiSettings, kind: AiRoleKind) -> bool {
 fn role_has_key(state: &AppState, _ai: &AiSettings, cfg: &AiRoleConfig) -> bool {
     let roles = key_roles(cfg);
     {
-        let session = state.ai_session.lock().unwrap();
+        let session = crate::lock(&state.ai_session);
         for role in &roles {
             if session
                 .get(*role)
@@ -233,8 +233,8 @@ fn role_has_key(state: &AppState, _ai: &AiSettings, cfg: &AiRoleConfig) -> bool 
             }
         }
     }
-    let root = state.root.lock().unwrap().clone();
-    let core = state.core.lock().unwrap();
+    let root = crate::lock(&state.root).clone();
+    let core = crate::lock(&state.core);
     if core.vault.is_unlocked() {
         for role in &roles {
             if let Ok(Some(key)) = config::load_role(&root, &core.vault, role)
@@ -347,11 +347,11 @@ pub fn ai_set_key(
         }
         // 无需密钥的服务商（Ollama / 自定义）：空 key 等同“不使用密钥”。只清
         // 该角色的会话副本；remember 时连同落盘副本一起清掉。
-        state.ai_session.lock().unwrap().remove(&role);
+        crate::lock(&state.ai_session).remove(&role);
         if remember {
-            let root = state.root.lock().unwrap().clone();
+            let root = crate::lock(&state.root).clone();
             {
-                let core = state.core.lock().unwrap();
+                let core = crate::lock(&state.core);
                 if !core.vault.is_configured() || !core.vault.is_unlocked() {
                     return Err(REMEMBER_HINT.into());
                 }
@@ -368,17 +368,16 @@ pub fn ai_set_key(
     };
 
     if remember {
-        let root = state.root.lock().unwrap().clone();
-        let core = state.core.lock().unwrap();
+        let root = crate::lock(&state.root).clone();
+        let core = crate::lock(&state.core);
         if !core.vault.is_configured() || !core.vault.is_unlocked() {
             return Err(REMEMBER_HINT.into());
         }
         config::save_stored(&root, &core.vault, &role, &ai_key).map_err(|err| err.to_string())?;
         drop(core);
-        // The key now lives on disk; the session copy is redundant.
-        state.ai_session.lock().unwrap().remove(&role);
+        // The key now lives on disk; the session copy is crate::lock(&redundant.state.ai_session).remove(&role);
     } else {
-        state.ai_session.lock().unwrap().insert(role, ai_key);
+        crate::lock(&state.ai_session).insert(role, ai_key);
     }
 
     Ok(status(&state))
@@ -388,9 +387,9 @@ pub fn ai_set_key(
 #[tauri::command]
 pub fn ai_clear_key(state: State<'_, AppState>, role: Option<String>) -> Result<(), String> {
     let role = parse_role(role)?;
-    state.ai_session.lock().unwrap().remove(&role);
-    let root = state.root.lock().unwrap().clone();
-    let core = state.core.lock().unwrap();
+    crate::lock(&state.ai_session).remove(&role);
+    let root = crate::lock(&state.root).clone();
+    let core = crate::lock(&state.core);
     config::clear_stored(&root, &core.vault, &role).map_err(|err| match err {
         config::AiKeyError::Locked => "保险箱已锁定".into(),
         other => format!("清除 AI 密钥失败：{other}"),
@@ -415,7 +414,7 @@ fn resolve_role_key(
     let mut mismatched = false;
 
     {
-        let session = state.ai_session.lock().unwrap();
+        let session = crate::lock(&state.ai_session);
         for role in &roles {
             if let Some(key) = session.get(*role) {
                 if key.matches(&cfg.provider, &cfg.base_url) {
@@ -426,8 +425,8 @@ fn resolve_role_key(
         }
     }
 
-    let root = state.root.lock().unwrap().clone();
-    let core = state.core.lock().unwrap();
+    let root = crate::lock(&state.root).clone();
+    let core = crate::lock(&state.core);
     if core.vault.is_unlocked() {
         for role in &roles {
             match config::load_role(&root, &core.vault, role).map_err(|err| err.to_string())? {
@@ -636,7 +635,7 @@ pub async fn ai_chat(
         require_notice(&ai, &cfg)?;
         let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         let bundle = {
-            let core = state.core.lock().unwrap();
+            let core = crate::lock(&state.core);
             context::build_context(&core, &rel_paths, ai.allow_encrypted)
         };
         (cfg, key, bundle)
@@ -745,7 +744,7 @@ pub async fn ai_organize(
         require_notice(&ai, &cfg)?;
         let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         let bundle = {
-            let core = state.core.lock().unwrap();
+            let core = crate::lock(&state.core);
             context::build_context(&core, std::slice::from_ref(&rel_path), ai.allow_encrypted)
         };
         (cfg, key, bundle)
@@ -779,7 +778,7 @@ pub async fn ai_extract_todos(
         require_notice(&ai, &cfg)?;
         let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         let bundle = {
-            let core = state.core.lock().unwrap();
+            let core = crate::lock(&state.core);
             context::build_context(&core, std::slice::from_ref(&rel_path), ai.allow_encrypted)
         };
         (cfg, key, bundle)
@@ -816,7 +815,7 @@ pub async fn ai_classify(
         require_notice(&ai, &cfg)?;
         let key = resolve_role_key(&state, &ai, AiRoleKind::Fast)?;
         let record = {
-            let core = state.core.lock().unwrap();
+            let core = crate::lock(&state.core);
             core.get(&rel_path).map_err(|err| err.to_string())?
         };
         note_send_gate(&record, ai.allow_encrypted)?;
@@ -864,7 +863,7 @@ pub async fn ai_translate(
         require_notice(&ai, &cfg)?;
         let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         let record = {
-            let core = state.core.lock().unwrap();
+            let core = crate::lock(&state.core);
             core.get(&rel_path).map_err(|err| err.to_string())?
         };
         note_send_gate(&record, ai.allow_encrypted)?;
@@ -947,7 +946,7 @@ pub fn semantic_status(state: State<'_, AppState>) -> SemanticStatus {
         .as_ref()
         .map(|cfg| semantic::model_key(&cfg.provider, &cfg.base_url, &cfg.model))
         .unwrap_or_default();
-    let core = state.core.lock().unwrap();
+    let core = crate::lock(&state.core);
     let indexed = if model_key.is_empty() {
         0
     } else {
@@ -967,7 +966,7 @@ pub fn semantic_status(state: State<'_, AppState>) -> SemanticStatus {
 pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResult, String> {
     let (cfg, key, model_key, candidates, all) = {
         let (cfg, key, model_key) = embedding_setup(&state)?;
-        let core = state.core.lock().unwrap();
+        let core = crate::lock(&state.core);
         let candidates = semantic::indexable(&core);
         // `all` counts every indexed note so `skipped` covers encrypted and
         // empty-body notes the candidate filter dropped.
@@ -986,7 +985,7 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
         let inputs: Vec<String> = chunk.iter().map(|(_, body)| body.clone()).collect();
         match embedding::embed(&cfg.base_url, &cfg.model, api_key, &inputs).await {
             Ok(vectors) if semantic::validate_batch(&vectors, chunk.len()) => {
-                let core = state.core.lock().unwrap();
+                let core = crate::lock(&state.core);
                 for ((rel, _), vector) in chunk.iter().zip(&vectors) {
                     core.index.put_vector(rel, &model_key, vector, &updated);
                 }
@@ -1008,7 +1007,7 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
     // batch writes just resurrected. Also covers a mid-run `switch_root`,
     // whose notes table no longer holds the old root's paths.
     {
-        let core = state.core.lock().unwrap();
+        let core = crate::lock(&state.core);
         core.index.prune_vectors();
     }
 
@@ -1031,7 +1030,7 @@ pub async fn semantic_update(
 ) -> Result<SemanticResult, String> {
     let (cfg, key, model_key, prepared, skipped) = {
         let (cfg, key, model_key) = embedding_setup(&state)?;
-        let core = state.core.lock().unwrap();
+        let core = crate::lock(&state.core);
         let mut prepared: Vec<(String, String)> = Vec::new();
         let mut skipped = 0usize;
         for rel in &rel_paths {
@@ -1064,7 +1063,7 @@ pub async fn semantic_update(
         let inputs: Vec<String> = chunk.iter().map(|(_, body)| body.clone()).collect();
         match embedding::embed(&cfg.base_url, &cfg.model, api_key, &inputs).await {
             Ok(vectors) if semantic::validate_batch(&vectors, chunk.len()) => {
-                let core = state.core.lock().unwrap();
+                let core = crate::lock(&state.core);
                 for ((rel, _), vector) in chunk.iter().zip(&vectors) {
                     core.index.put_vector(rel, &model_key, vector, &updated);
                 }
@@ -1073,7 +1072,7 @@ pub async fn semantic_update(
             Ok(_) | Err(_) => {
                 failed += chunk.len();
                 // A failed batch must not leave stale vectors behind.
-                let core = state.core.lock().unwrap();
+                let core = crate::lock(&state.core);
                 for (rel, _) in chunk {
                     core.index.remove_vector(rel);
                 }
@@ -1084,7 +1083,7 @@ pub async fn semantic_update(
     // Same post-run guard as `semantic_reindex`: encryption/deletion or a root
     // switch during the network calls must not leave a resurrected vector.
     {
-        let core = state.core.lock().unwrap();
+        let core = crate::lock(&state.core);
         core.index.prune_vectors();
     }
 
@@ -1116,7 +1115,7 @@ pub async fn semantic_search(
         .next()
         .ok_or_else(|| "嵌入模型没有返回向量".to_string())?;
 
-    let core = state.core.lock().unwrap();
+    let core = crate::lock(&state.core);
     let vectors = core.index.load_vectors(&model_key);
     if vectors.is_empty() {
         return Ok(Vec::new());

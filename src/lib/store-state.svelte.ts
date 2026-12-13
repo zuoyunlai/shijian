@@ -1,0 +1,206 @@
+// Shared panel state (Svelte 5 runes). The store is a single reactive object so
+// components can share the note list, settings and navigation state without
+// prop drilling.
+
+import * as ipc from "./ipc";
+import { SvelteSet } from "svelte/reactivity";
+import { filterNotes, pinnedFirst, survivingDuplicateFlags } from "./filter";
+import type { CategoryFilter } from "./filter";
+import { applyAppearance } from "./theme";
+import { detectLocale, setLocale } from "./i18n.svelte";
+import { describeBackendError } from "./errors";
+import { appendSummary, appendTodos, canApplyResult, mergeSearchResults, noticeAccepted, noticeFingerprint, resultMarkdown, shouldAutoClassify, shouldAutoEncrypt } from "./ai";
+import type {
+  AiStatus,
+  AppSettings,
+  BatchResult,
+  ChatMessage,
+  Citation,
+  ClassifyReply,
+  DataDirMode,
+  DuplicateInfo,
+  NotePatch,
+  NoteRecord,
+  OrganizeReply,
+  PaletteId,
+  SaveResult,
+  ScanHealth,
+  ScanResult,
+  ThemeMode,
+  TranslateReply,
+  VaultStatus,
+} from "./ipc";
+
+export type PanelView = "list" | "timeline" | "todo";
+export type PanelScreen = "notes" | "settings" | "ai";
+/** What the AI chat sends along: nothing, the open note, or the search hits. */
+export type AiContextKind = "none" | "note" | "search";
+/** Category filter for the note list; defined in `filter.ts`, re-exported here. */
+export type { CategoryFilter };
+
+/** Usage/skip info from the last chat reply, surfaced under the transcript. */
+export interface AiChatMeta {
+  promptTokens: number | null;
+  completionTokens: number | null;
+  skippedEncrypted: number;
+  skippedLocked: number;
+  truncated: boolean;
+  /** Searches the service ran for this turn; 0 when it stayed offline. */
+  searches: number;
+  /** A search was attempted and did not produce results; the answer is offline. */
+  searchFailed: boolean;
+}
+
+export const store = $state({
+  notes: [] as NoteRecord[],
+  settings: null as AppSettings | null,
+  query: "",
+  /** Search hits, or `null` when the list shows every note (empty query). */
+  searchResults: null as NoteRecord[] | null,
+  /** `true` when the last search merged in at least one semantic hit. */
+  semanticUsed: false,
+  /**
+   * Why semantic search failed on the last query, when the user had a working
+   * embedding setup. `null` when it worked, or when no semantic search was
+   * expected in the first place.
+   */
+  semanticError: null as string | null,
+  /** Active category chip; `all` disables filtering. */
+  filter: "all" as CategoryFilter,
+  view: "list" as PanelView,
+  /** `relPath` of the note being edited; `null` shows the list. */
+  editingPath: null as string | null,
+  screen: "notes" as PanelScreen,
+  /** `false` renders the collapsed edge handle instead of the full panel. */
+  expanded: false,
+  loading: false,
+  error: null as string | null,
+  /**
+   * Note files the last health scan could not read. `null` until the first
+   * scan finishes. A non-empty `skipped` must be shown to the user: on a
+   * second machine a cloud drive may still be holding notes online-only, and
+   * an unexplained short list looks exactly like data loss.
+   */
+  health: null as ScanHealth | null,
+  /** Notes saved as duplicates that the user has not acked yet (card badge). */
+  duplicatePaths: new SvelteSet<string>(),
+  /**
+   * The banner for the note currently being edited, if its last save collided
+   * with another note. Lives here (not in a component) so it survives the
+   * component teardown when the panel collapses.
+   */
+  duplicateBanner: null as { relPath: string; duplicate: DuplicateInfo } | null,
+  /** Vault state (`null` until the first status read). */
+  vaultStatus: null as VaultStatus | null,
+  /**
+   * When set, the unlock dialog is shown; `onSuccess` runs after a successful
+   * unlock (e.g. opening the locked note the user clicked).
+   */
+  unlockPrompt: null as { onSuccess?: () => void } | null,
+  /** AI assistant screen state: status, transcript and current context. */
+  ai: {
+    status: null as AiStatus | null,
+    messages: [] as ChatMessage[],
+    context: {
+      kind: "none" as AiContextKind,
+      relPath: null as string | null,
+      searchPaths: [] as string[],
+    },
+    /**
+     * Let the model go beyond the attached notes. Off by default: the panel's
+     * promise has been "answers come from your notes", and a silent switch to
+     * general knowledge would break that trust.
+     */
+    extend: false,
+    /**
+     * Declare DeepSeek's server-side web tools for the next turn. Off by
+     * default: with it on, the question itself goes out to a search service,
+     * not just to the model provider.
+     */
+    web: false,
+    /** Citations of each assistant reply, keyed by its index in `messages`. */
+    citations: {} as Record<number, Citation[]>,
+    busy: false,
+    result: null as OrganizeReply | null,
+    /** `relPath` of the note `result` was generated from; guards apply. */
+    resultSource: null as string | null,
+    /** Usage/skip info from the last chat reply; cleared with the chat. */
+    lastMeta: null as AiChatMeta | null,
+    /** Latest capture-classify suggestion, tied to the note it belongs to. */
+    classSuggestion: null as {
+      relPath: string;
+      reply: ClassifyReply | null;
+      /** Why the request failed, when it did: shown instead of a bare "could not judge". */
+      error?: string | null;
+      /** Nothing has been sent yet: the user must accept the outbound notice. */
+      needsNotice?: boolean;
+    } | null,
+    /** `relPath` whose editor should show the manual "让 AI 判断" button. */
+    classPrompt: null as string | null,
+    /** A classify request is in flight. */
+    classBusy: false,
+    /**
+     * In-editor translation state; the editor renders it only when `relPath`
+     * matches its own note. `target` keeps the requested/returned language.
+     */
+    translate: null as {
+      relPath: string;
+      target: string;
+      reply: TranslateReply | null;
+      busy: boolean;
+      needsNotice: boolean;
+      error: string | null;
+    } | null,
+  },
+});
+
+/**
+ * Never hot-update this module; reload the page instead.
+ *
+ * `store` holds the whole application's state at module scope. A hot update
+ * re-evaluates the module and builds a second object, but components that were
+ * not re-executed keep the first one, so the UI splits in two: the panel stayed
+ * collapsed-looking inside an expanded window, and a finished AI request kept
+ * showing "生成中…" because `busy` was stuck in the copy nobody rendered.
+ * A full reload is cheap here and is the only way to guarantee one store.
+ *
+ * `accept` keeps the module as its own boundary and `invalidate` pushes the
+ * change out to the page: the callback only runs on an update, so a normal
+ * first load is unaffected. In a production build `import.meta.hot` is
+ * undefined and none of this exists.
+ */
+if (import.meta.hot) {
+  import.meta.hot.accept(() => {
+    import.meta.hot?.invalidate();
+  });
+}
+
+export function describeError(error: unknown): string {
+  if (error instanceof Error) return describeBackendError(error.message);
+  return describeBackendError(String(error));
+}
+
+export function sortByUpdated(notes: NoteRecord[]): NoteRecord[] {
+  return notes.sort(
+    (a, b) => Date.parse(b.note.updated) - Date.parse(a.note.updated),
+  );
+}
+
+/**
+ * Best-effort semantic re-embed after a body change. Only fires for plaintext,
+ * unlocked, non-empty notes when auto-update is on, and never blocks the save.
+ */
+export function triggerSemanticUpdate(record: NoteRecord): void {
+  if (!store.settings?.ai.semanticAutoUpdate) return;
+  if (
+    record.encrypted ||
+    record.locked ||
+    record.note.secret ||
+    record.category === "secret" ||
+    record.body.trim() === ""
+  ) {
+    return;
+  }
+  void ipc.semanticUpdate([record.relPath]).catch(() => {});
+}
+

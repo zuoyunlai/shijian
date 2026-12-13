@@ -1,0 +1,131 @@
+use super::*;
+
+impl Core {
+    /// Moves the note to the trash and drops it from the index and ack set.
+    pub fn delete(&mut self, rel: &str) -> Result<()> {
+        // Capture the id before the file moves so the attachment directory it
+        // drags along is also treated as our own write.
+        let id = self.store.load(rel).ok().map(|note| note.id);
+        self.store
+            .delete_to_trash(rel)
+            .with_context(|| format!("trash note {rel}"))?;
+        if let Some(dir) = id.and_then(|id| self.store.attachments_dir(&id)) {
+            self.record_write(dir);
+        }
+        let written = self.store.abs_path(rel);
+        self.record_write(written);
+        self.index.remove(rel);
+        self.acked.remove(rel);
+        self.decrypted.remove(rel);
+        Ok(())
+    }
+
+    /// Moves an abandoned blank note to the trash: only when its body is blank
+    /// and it carries no source fields and no color. Returns whether it was
+    /// discarded. Notes with any content are kept untouched.
+    pub fn discard_empty(&mut self, rel: &str) -> Result<bool> {
+        let note = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        // A captured source is not content. `create_note` fills in whatever
+        // window was in the foreground, so requiring the source to be empty
+        // meant a brand-new note could never be discarded: press 新建, type
+        // nothing, go back, and an empty card stayed in the list. A colour is
+        // different — setting only a colour is a deliberate mark.
+        // A colour is different — setting only a colour is a deliberate mark.
+        // So are the other markers: a pinned, excerpt, secret or manually
+        // filed note carries meaning the user chose, and an attachment
+        // directory means the note is not empty either.
+        let has_attachments = self
+            .store
+            .attachments_dir(&note.id)
+            .is_some_and(|dir| dir.is_dir());
+        let carries_metadata = note.color.is_some()
+            || note.pinned
+            || note.secret
+            || note.excerpt
+            || note.category_override.is_some()
+            || note.encrypted
+            || note
+                .source_url
+                .as_deref()
+                .is_some_and(|url| !url.trim().is_empty());
+        if !note.body.trim().is_empty() || carries_metadata || has_attachments {
+            return Ok(false);
+        }
+
+        self.store
+            .delete_to_trash(rel)
+            .with_context(|| format!("trash empty note {rel}"))?;
+        if let Some(dir) = self.store.attachments_dir(&note.id) {
+            self.record_write(dir);
+        }
+        let written = self.store.abs_path(rel);
+        self.record_write(written);
+        self.index.remove(rel);
+        self.acked.remove(rel);
+        self.decrypted.remove(rel);
+        Ok(true)
+    }
+
+    /// Moves every blank note to the trash; returns how many went.
+    ///
+    /// Uses the same rule as [`Core::discard_empty`], so there is one definition
+    /// of "empty" in the app and the bulk action can never delete something the
+    /// single-note action would have kept. A note that fails to load is skipped
+    /// rather than aborting the sweep — one unreadable file must not stop the
+    /// rest from being cleaned.
+    pub fn purge_empty(&mut self) -> Result<usize> {
+        let mut moved = 0;
+        // The sweep must cover the whole library: a capped list would leave
+        // blank notes behind while reporting a clean sweep.
+        let candidates: Vec<String> = self
+            .index
+            .list_all()
+            .into_iter()
+            .map(|indexed| indexed.rel_path)
+            .collect();
+        for rel in candidates {
+            if matches!(self.discard_empty(&rel), Ok(true)) {
+                moved += 1;
+            }
+        }
+        Ok(moved)
+    }
+
+    pub fn list_trash(&self) -> Vec<TrashEntryDto> {
+        self.store
+            .list_trash()
+            .into_iter()
+            .map(TrashEntryDto::from)
+            .collect()
+    }
+
+    /// Moves a trashed note back into `notes/`, re-indexing it at its new path.
+    pub fn restore(&mut self, trash_name: &str) -> Result<NoteRecord> {
+        let rel_path = self
+            .store
+            .restore(trash_name)
+            .with_context(|| format!("restore trashed note {trash_name}"))?;
+        let note = self
+            .store
+            .load(&rel_path)
+            .with_context(|| format!("load restored note {rel_path}"))?;
+        if let Some(dir) = self.store.attachments_dir(&note.id) {
+            self.record_write(dir);
+        }
+        let written = self.store.abs_path(&rel_path);
+        self.record_write(written);
+        self.upsert(&rel_path, &note);
+        self.cache_decrypted(&rel_path, &note);
+        self.record(rel_path, note)
+    }
+
+    pub fn purge_entry(&self, trash_name: &str) -> Result<()> {
+        self.store
+            .purge_entry(trash_name)
+            .with_context(|| format!("purge trash entry {trash_name}"))?;
+        Ok(())
+    }
+}

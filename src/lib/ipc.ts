@@ -175,7 +175,6 @@ export interface AppSettings {
   /** Second global hotkey: clip the clipboard straight into a note. */
   clipHotkey: string;
   captureSource: boolean;
-  favicon: boolean;
   autostart: boolean;
   alwaysOnTop: boolean;
   theme: ThemeMode;
@@ -350,10 +349,6 @@ export interface ClipboardExcerpt {
  */
 export function clipboardExcerpt(): Promise<ClipboardExcerpt | null> {
   return invoke<ClipboardExcerpt | null>("clipboard_excerpt");
-}
-
-export function getNote(relPath: string): Promise<NoteRecord> {
-  return invoke<NoteRecord>("get_note", { relPath });
 }
 
 export function saveNote(relPath: string, patch: NotePatch): Promise<SaveResult> {

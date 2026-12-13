@@ -1,0 +1,229 @@
+use super::*;
+
+impl Core {
+    /// Unlocks the vault and fills the in-memory plaintext cache that search
+    /// and duplicate detection use.
+    pub fn unlock(&mut self, password: &str) -> Result<(), VaultError> {
+        self.vault.unlock(password)?;
+        self.populate_decrypted();
+        Ok(())
+    }
+
+    /// Locks the vault and drops every decrypted body from memory.
+    pub fn lock(&mut self) {
+        self.vault.lock();
+        self.decrypted.clear();
+    }
+
+    /// Encrypts one note's body with the vault key. The file keeps its `.md`
+    /// form with `encrypted: true`, `secret: true` and a fresh `crypto.nonce`.
+    pub fn encrypt_note(&mut self, rel: &str) -> Result<NoteRecord> {
+        let mut note = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        if note.encrypted {
+            // Retry path: finish any attachment conversion a previous run left.
+            self.encrypt_attachments(&note.id)?;
+            return self.record(rel.to_owned(), note);
+        }
+        // Convert attachments before the body: if one fails, the note is still
+        // plaintext and a retry continues with the remaining files.
+        self.encrypt_attachments(&note.id)?;
+        let (nonce, ciphertext) = self
+            .vault
+            .encrypt_text(&note_aad_v2(&note.id), &note.body)
+            .map_err(|err| anyhow::anyhow!("加密便签失败：{err}"))?;
+        note.encrypted = true;
+        note.secret = true;
+        note.crypto = Some(NoteCrypto {
+            alg: NOTE_CRYPTO_ALG.into(),
+            nonce,
+            aad_version: Some(NOTE_AAD_V2),
+        });
+        note.body = ciphertext;
+        note.updated = now_rfc3339();
+
+        self.store
+            .save(rel, &note)
+            .with_context(|| format!("write note {rel}"))?;
+        let written = self.store.abs_path(rel);
+        self.record_write(written);
+        self.upsert(rel, &note);
+        // Encrypted bodies must never be sent to the embedding endpoint, so any
+        // vector from the note's plaintext era is now invalid.
+        self.index.remove_vector(rel);
+        self.cache_decrypted(rel, &note);
+        self.record(rel.to_owned(), note)
+    }
+
+    /// Decrypts one note back to plain Markdown, dropping `encrypted`/`crypto`.
+    /// The `secret` marker stays (it is a user-visible flag, not key material).
+    pub fn decrypt_note(&mut self, rel: &str) -> Result<NoteRecord> {
+        let mut note = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        if !note.encrypted {
+            // Retry path: finish any attachment decryption left from before.
+            self.decrypt_attachments(&note.id)?;
+            return self.record(rel.to_owned(), note);
+        }
+        note.body = self.decrypt_note_body(&note)?.to_string();
+        note.encrypted = false;
+        note.crypto = None;
+        note.updated = now_rfc3339();
+
+        self.store
+            .save(rel, &note)
+            .with_context(|| format!("write note {rel}"))?;
+        let written = self.store.abs_path(rel);
+        self.record_write(written);
+        self.upsert(rel, &note);
+        self.cache_decrypted(rel, &note);
+        // The note is plaintext from here on, so converting attachments now
+        // can only ever fail towards "still encrypted" (the safe side).
+        self.decrypt_attachments(&note.id)?;
+        self.record(rel.to_owned(), note)
+    }
+
+    /// Encrypts every note the classifier or the user marked as secret that is
+    /// not encrypted yet.
+    pub fn batch_encrypt(&mut self) -> Result<BatchResult> {
+        if !self.vault.is_unlocked() {
+            anyhow::bail!("保险箱已锁定");
+        }
+        let candidates: Vec<String> = self
+            .index
+            .list_all()
+            .into_iter()
+            .filter(|indexed| {
+                !indexed.note.encrypted && (indexed.category == "secret" || indexed.note.secret)
+            })
+            .map(|indexed| indexed.rel_path)
+            .collect();
+        let mut result = BatchResult {
+            encrypted: 0,
+            skipped: 0,
+        };
+        for rel in candidates {
+            match self.encrypt_note(&rel) {
+                Ok(_) => result.encrypted += 1,
+                Err(err) => {
+                    eprintln!("加密便签 {rel} 失败：{err}");
+                    result.skipped += 1;
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Decrypts every encrypted note back to plain Markdown.
+    pub fn batch_decrypt(&mut self) -> Result<BatchResult> {
+        if !self.vault.is_unlocked() {
+            anyhow::bail!("保险箱已锁定");
+        }
+        let candidates: Vec<String> = self
+            .index
+            .list_all()
+            .into_iter()
+            .filter(|indexed| indexed.note.encrypted)
+            .map(|indexed| indexed.rel_path)
+            .collect();
+        let mut result = BatchResult {
+            encrypted: 0,
+            skipped: 0,
+        };
+        for rel in candidates {
+            match self.decrypt_note(&rel) {
+                Ok(_) => result.encrypted += 1,
+                Err(err) => {
+                    eprintln!("解密便签 {rel} 失败：{err}");
+                    result.skipped += 1;
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Encrypts every plaintext file in the note's attachment directory in
+    /// place: writes `{name}.enc` (nonce line + ciphertext) then removes the
+    /// plaintext file.
+    fn encrypt_attachments(&mut self, id: &str) -> Result<()> {
+        let Some(dir) = self.store.attachments_dir(id) else {
+            return Ok(());
+        };
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        let entries = std::fs::read_dir(&dir)
+            .with_context(|| format!("read attachment directory {}", dir.display()))?;
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".enc") {
+                continue;
+            }
+            let path = entry.path();
+            let bytes = std::fs::read(&path)
+                .with_context(|| format!("read attachment {}", path.display()))?;
+            let aad = attachment_aad(id, &name);
+            let (nonce, ciphertext) = self
+                .vault
+                .encrypt_bytes(aad.as_bytes(), &bytes)
+                .map_err(|err| anyhow::anyhow!("加密附件失败：{err}"))?;
+            let enc_path = dir.join(format!("{name}.enc"));
+            std::fs::write(&enc_path, encrypted_payload(&nonce, &ciphertext))
+                .with_context(|| format!("write attachment {}", enc_path.display()))?;
+            std::fs::remove_file(&path)
+                .with_context(|| format!("remove plaintext attachment {}", path.display()))?;
+            self.record_write(enc_path);
+            self.record_write(path);
+        }
+        Ok(())
+    }
+
+    /// Converts every `.enc` attachment back to its plain file name.
+    fn decrypt_attachments(&mut self, id: &str) -> Result<()> {
+        let Some(dir) = self.store.attachments_dir(id) else {
+            return Ok(());
+        };
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        let entries = std::fs::read_dir(&dir)
+            .with_context(|| format!("read attachment directory {}", dir.display()))?;
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(original) = name.strip_suffix(".enc") else {
+                continue;
+            };
+            let path = entry.path();
+            let raw = std::fs::read(&path)
+                .with_context(|| format!("read attachment {}", path.display()))?;
+            let Some((nonce, ciphertext)) = split_encrypted(&raw) else {
+                anyhow::bail!("附件密文格式无效：{name}");
+            };
+            let aad = attachment_aad(id, original);
+            let plaintext = self
+                .vault
+                .decrypt_bytes(aad.as_bytes(), nonce, ciphertext)
+                .map_err(|err| anyhow::anyhow!("解密附件失败：{err}"))?;
+            let out_path = dir.join(original);
+            std::fs::write(&out_path, &*plaintext)
+                .with_context(|| format!("write attachment {}", out_path.display()))?;
+            std::fs::remove_file(&path)
+                .with_context(|| format!("remove attachment ciphertext {}", path.display()))?;
+            self.record_write(out_path);
+            self.record_write(path);
+        }
+        Ok(())
+    }
+}

@@ -97,6 +97,23 @@ struct TrayMenu {
     autostart: CheckMenuItem<tauri::Wry>,
 }
 
+/// Takes a lock, recovering it if a previous holder panicked.
+///
+/// `Mutex::lock().unwrap()` turns one panic while holding the lock into a
+/// permanent one: the mutex is poisoned, and every later command panics too,
+/// so a single bad note file could take the whole app down until a restart.
+/// The data behind these locks is plain state, not a multi-step invariant, so
+/// recovering the guard is safe and far better than bricking the panel.
+pub fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            eprintln!("互斥锁曾被 panic 污染，已恢复继续使用");
+            poisoned.into_inner()
+        }
+    }
+}
+
 /// The data directory from settings, falling back to `Documents/StickyNotes`.
 fn data_root(settings: &AppSettings) -> PathBuf {
     match settings
@@ -150,7 +167,7 @@ pub(crate) fn watch_root(app: &AppHandle, root: PathBuf) {
         },
     );
     if let Some(state) = app.try_state::<AppState>()
-        && let Some(previous) = state.watcher.lock().unwrap().replace(watcher)
+        && let Some(previous) = crate::lock(&state.watcher).replace(watcher)
     {
         previous.stop();
     }
@@ -185,10 +202,10 @@ fn start_auto_lock_thread(app: AppHandle) {
             // must not race a fresh unlock, which resets the same timer. The
             // lock order is always core → collapsed_at.
             let locked = {
-                let mut core = state.core.lock().unwrap();
+                let mut core = crate::lock(&state.core);
                 let expanded = state.expanded.load(Ordering::SeqCst);
-                let start = *state.collapsed_at.lock().unwrap();
-                let minutes = state.settings.lock().unwrap().auto_lock_minutes;
+                let start = *crate::lock(&state.collapsed_at);
+                let minutes = crate::lock(&state.settings).auto_lock_minutes;
                 let unlocked = core.vault.is_unlocked();
                 if vault::timer::should_auto_lock(
                     unlocked && !expanded,
@@ -204,7 +221,7 @@ fn start_auto_lock_thread(app: AppHandle) {
             };
             if locked {
                 // Auto-lock must also drop every role's in-memory key.
-                state.ai_session.lock().unwrap().clear();
+                crate::lock(&state.ai_session).clear();
                 let _ = app.emit("vault-locked", ());
             }
         }
@@ -232,7 +249,7 @@ pub(crate) fn set_autostart_checked(app: &AppHandle, checked: bool) {
 /// Flip the autostart setting from the tray menu and persist it.
 fn toggle_autostart_from_tray(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let mut current = state.settings.lock().unwrap().clone();
+    let mut current = crate::lock(&state.settings).clone();
     let enabled = !current.autostart;
 
     if let Err(err) = set_autostart(app, enabled) {
@@ -244,7 +261,7 @@ fn toggle_autostart_from_tray(app: &AppHandle) {
     if let Err(err) = settings::save(&settings::settings_path(), &current) {
         eprintln!("保存设置失败：{err}");
     }
-    *state.settings.lock().unwrap() = current;
+    *crate::lock(&state.settings) = current;
     set_autostart_checked(app, enabled);
 }
 
@@ -502,7 +519,7 @@ pub fn run() {
             // External edits (another device syncing the folder, an outside
             // editor) invalidate the in-memory index. Rebuild it from disk and
             // tell the frontend to reload. The watcher thread outlives setup.
-            let watch_path = app.state::<AppState>().root.lock().unwrap().clone();
+            let watch_path = crate::lock(&app.state::<AppState>().root).clone();
             watch_root(&handle, watch_path);
 
             // The window starts hidden; park it on its edge as a collapsed

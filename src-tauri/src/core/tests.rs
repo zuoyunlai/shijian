@@ -1,0 +1,1252 @@
+use super::*;
+
+fn core(dir: &std::path::Path) -> Core {
+    Core::open(dir, &dir.join("index.sqlite")).unwrap()
+}
+
+#[test]
+fn create_save_list_delete_flow() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    let saved = c
+        .save(
+            &rec.rel_path,
+            NotePatch {
+                body: Some("ghp_abcdefghijklmnopqrstuvwx1234567890".into()),
+                source_title: Some("GitHub".into()),
+                source_url: None,
+                source_app: None,
+                color: None,
+                excerpt: None,
+                secret: None,
+                pinned: None,
+                category_override: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(saved.record.category, "secret");
+    assert_eq!(c.list().len(), 1);
+    c.delete(&rec.rel_path).unwrap();
+    assert!(c.list().is_empty());
+}
+
+#[test]
+fn deleting_one_of_a_duplicate_pair_clears_the_group() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let a = c.create(Some("完全相同的内容".into()), None).unwrap();
+    let b = c.create(Some("完全相同的内容".into()), None).unwrap();
+    assert_eq!(c.duplicates().len(), 1, "identical bodies form one group");
+
+    // Trashing one side must dissolve the group: the survivor has no twin.
+    c.delete(&a.rel_path).unwrap();
+    assert!(
+        c.duplicates().is_empty(),
+        "the trashed note must leave the duplicate groups"
+    );
+    // A rebuild (what the file watcher triggers) must not resurrect it.
+    c.rebuild_index();
+    assert!(c.duplicates().is_empty());
+    assert_eq!(c.list().len(), 1);
+    assert_eq!(c.list()[0].rel_path, b.rel_path);
+}
+
+#[test]
+fn a_category_override_beats_the_classifier_and_can_be_cleared() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    // A bare URL is classified as `link` by the local rules.
+    let rec = c
+        .create(Some("https://example.com/x".into()), None)
+        .unwrap();
+    assert_eq!(rec.category, "link");
+
+    let overridden = c
+        .save(
+            &rec.rel_path,
+            NotePatch {
+                body: Some("https://example.com/x".into()),
+                category_override: Some("secret".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(overridden.record.category, "secret");
+
+    // It lives in the front matter, so rebuilding the index keeps it.
+    c.rebuild_index();
+    assert_eq!(c.list()[0].category, "secret");
+
+    let cleared = c
+        .save(
+            &rec.rel_path,
+            NotePatch {
+                body: Some("https://example.com/x".into()),
+                category_override: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(cleared.record.category, "link");
+}
+
+#[test]
+fn an_unknown_category_override_is_rejected() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("body".into()), None).unwrap();
+    let err = c
+        .save(
+            &rec.rel_path,
+            NotePatch {
+                body: Some("body".into()),
+                category_override: Some("nonsense".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("未知的分类"), "{err}");
+}
+
+#[test]
+fn search_finds_notes_by_their_source_url() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("这段正文里没有网址".into()), None).unwrap();
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            body: Some("这段正文里没有网址".into()),
+            source_url: Some("https://cookbook.example/chapter-3".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // The body does not contain this string; only the stored source URL does.
+    let hits = c.search("cookbook.example");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rel_path, rec.rel_path);
+
+    // A miss stays a miss.
+    assert!(c.search("nowhere.example").is_empty());
+}
+
+#[test]
+fn pinning_is_written_to_the_note_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("pin me".into()), None).unwrap();
+    assert!(!rec.note.pinned);
+
+    let saved = c
+        .save(
+            &rec.rel_path,
+            NotePatch {
+                body: Some("pin me".into()),
+                pinned: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(saved.record.note.pinned);
+
+    // The flag lives in the front matter, so it survives a restart and the
+    // file is the only thing that has to say so.
+    let reloaded = c.store.load(&rec.rel_path).unwrap();
+    assert!(reloaded.pinned);
+
+    // Un-pinning is a normal patch too, not a special case.
+    let cleared = c
+        .save(
+            &rec.rel_path,
+            NotePatch {
+                body: Some("pin me".into()),
+                pinned: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(!cleared.record.note.pinned);
+}
+
+#[test]
+fn health_reports_a_healthy_index() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.create(Some("hello".into()), None).unwrap();
+    let health = c.health();
+    assert_eq!(health.index_error, None);
+    assert_eq!(health.readable, 1);
+    assert!(health.skipped.is_empty());
+}
+
+#[test]
+fn health_reports_unreadable_files_instead_of_dropping_them() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.create(None, None).unwrap();
+    // Valid on disk, but not valid UTF-8: the store skips it instead of
+    // failing the whole scan, and health must surface that rather than
+    // letting the list look shorter for no visible reason.
+    std::fs::write(d.path().join("notes/broken.md"), b"\xff\xfe\xff").unwrap();
+    let health = c.health();
+    assert_eq!(health.readable, 1);
+    assert_eq!(health.total, 2);
+    assert_eq!(health.skipped.len(), 1);
+    assert!(health.skipped[0].rel_path.ends_with("broken.md"));
+    assert!(!health.skipped[0].reason.is_empty());
+}
+
+#[test]
+fn trash_preview_flattens_lines_and_hides_encrypted() {
+    let mut note = Note {
+        body: "第一行\n\n第二行".into(),
+        ..Default::default()
+    };
+    assert_eq!(trash_preview(&note).as_deref(), Some("第一行 第二行"));
+
+    note.encrypted = true;
+    assert_eq!(trash_preview(&note), None);
+
+    note.encrypted = false;
+    note.body = "  \n\n ".into();
+    assert_eq!(trash_preview(&note), None);
+
+    note.body = "x".repeat(200);
+    assert_eq!(
+        trash_preview(&note).unwrap().chars().count(),
+        TRASH_PREVIEW_CHARS
+    );
+}
+
+#[test]
+fn create_records_captured_source() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c
+        .create(
+            None,
+            Some(CapturedSource {
+                title: "GitHub · Settings".into(),
+                app: "chrome.exe".into(),
+            }),
+        )
+        .unwrap();
+    assert_eq!(rec.note.source_title.as_deref(), Some("GitHub · Settings"));
+    assert_eq!(rec.note.source_app.as_deref(), Some("chrome.exe"));
+
+    // Empty captured fields are dropped rather than stored as "".
+    let plain = c.create(None, Some(CapturedSource::default())).unwrap();
+    assert_eq!(plain.note.source_title, None);
+    assert_eq!(plain.note.source_app, None);
+}
+
+#[test]
+fn duplicate_prompt_once_then_ack_silences() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let a = c.create(None, None).unwrap();
+    c.save(
+        &a.rel_path,
+        NotePatch {
+            body: Some("same".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let b = c.create(None, None).unwrap();
+    let first = c
+        .save(
+            &b.rel_path,
+            NotePatch {
+                body: Some("same".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(first.duplicate.is_some());
+    c.ack(&b.rel_path);
+    let second = c
+        .save(
+            &b.rel_path,
+            NotePatch {
+                body: Some("same".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(second.duplicate.is_none());
+}
+
+#[test]
+fn empty_body_is_not_persisted() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    let r = c.save(&rec.rel_path, NotePatch::default()).unwrap();
+    assert_eq!(r.record.body, "");
+    // create already wrote the file; a body-less save must not add another.
+    assert_eq!(
+        std::fs::read_dir(d.path().join("notes")).unwrap().count(),
+        1
+    );
+}
+
+#[test]
+fn source_patch_on_empty_body_is_persisted() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c
+        .create(
+            None,
+            Some(CapturedSource {
+                title: "Old title".into(),
+                app: "chrome.exe".into(),
+            }),
+        )
+        .unwrap();
+
+    // Clearing the source with no body must still hit disk, preserving the
+    // (empty) body.
+    let cleared = c
+        .save(
+            &rec.rel_path,
+            NotePatch {
+                body: Some(String::new()),
+                source_title: Some(String::new()),
+                source_url: Some(String::new()),
+                source_app: Some(String::new()),
+                color: None,
+                excerpt: None,
+                secret: None,
+                pinned: None,
+                category_override: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(cleared.record.body, "");
+    assert_eq!(cleared.record.note.source_title.as_deref(), Some(""));
+    assert_eq!(cleared.record.note.source_app.as_deref(), Some(""));
+
+    // Reload from disk to prove it persisted rather than only living in memory.
+    let reloaded = c.get(&rec.rel_path).unwrap();
+    assert_eq!(reloaded.note.source_title.as_deref(), Some(""));
+    assert_eq!(reloaded.note.source_app.as_deref(), Some(""));
+    assert_eq!(reloaded.body, "");
+}
+
+#[test]
+fn pasted_images_get_sequential_names() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    let a = c.save_image(&rec.rel_path, vec![1, 2], "png").unwrap();
+    let b = c.save_image(&rec.rel_path, vec![3], "png").unwrap();
+    assert!(a.ends_with("/img-1.png)"));
+    assert!(b.ends_with("/img-2.png)"));
+    assert!(
+        d.path()
+            .join("attachments")
+            .join(&rec.note.id)
+            .join("img-2.png")
+            .exists()
+    );
+}
+
+#[test]
+fn unsupported_image_extension_is_rejected() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    assert!(c.save_image(&rec.rel_path, vec![1], "svg").is_err());
+    assert!(!d.path().join("attachments").exists());
+}
+
+#[test]
+fn scan_counts_markdown_files_only() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("notes")).unwrap();
+    std::fs::write(d.path().join("notes/a.md"), "x").unwrap();
+    std::fs::write(d.path().join("notes/b.md"), "x").unwrap();
+    std::fs::write(d.path().join("notes/ignore.txt"), "x").unwrap();
+    std::fs::create_dir_all(d.path().join("notes/sub")).unwrap();
+    assert_eq!(scan(d.path()).note_count, 2);
+    // A missing directory scans as empty rather than failing.
+    assert_eq!(scan(&d.path().join("missing")).note_count, 0);
+}
+
+#[test]
+fn switch_root_rebuilds_index_from_new_store() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let index = first.path().join("index.sqlite");
+    let mut c = Core::open(first.path(), &index).unwrap();
+    let rec = c.create(None, None).unwrap();
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            body: Some("old root".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(c.list().len(), 1);
+
+    // The new root already has a note, as after a 网盘 sync or a migration.
+    let store = NoteStore::new(second.path().to_path_buf());
+    let n = Note {
+        id: "02J".into(),
+        created: "t".into(),
+        updated: "t".into(),
+        body: "new root".into(),
+        ..Default::default()
+    };
+    store.save("notes/02J.md", &n).unwrap();
+
+    c.switch_root(second.path(), &index).unwrap();
+    let listed = c.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].body, "new root");
+    assert_eq!(c.search("new").len(), 1); // index rebuilt, not stale
+    assert!(c.search("old").is_empty());
+}
+
+#[test]
+fn discard_empty_trashes_a_blank_note() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    // An empty save is a no-op, leaving the file created by `create`.
+    c.save(&rec.rel_path, NotePatch::default()).unwrap();
+
+    assert!(c.discard_empty(&rec.rel_path).unwrap());
+    assert!(c.list().is_empty());
+    assert!(!d.path().join(&rec.rel_path).exists());
+    assert_eq!(c.list_trash().len(), 1);
+}
+
+#[test]
+fn discard_empty_trashes_a_blank_note_that_captured_a_source() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    // `create_note` attaches the foreground window, so a brand-new note
+    // already has source fields. That must not make it look non-empty.
+    let rec = c
+        .create(
+            None,
+            Some(CapturedSource {
+                title: "拾笺产品审计".into(),
+                app: "DeepSeek Harness.exe".into(),
+            }),
+        )
+        .unwrap();
+    assert!(rec.note.source_app.is_some());
+
+    assert!(c.discard_empty(&rec.rel_path).unwrap());
+    assert!(c.list().is_empty());
+    assert_eq!(c.list_trash().len(), 1);
+}
+
+#[test]
+fn purge_empty_sweeps_only_the_blank_notes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    // Blank with a captured source, blank, colour-only, and one real note.
+    c.create(
+        None,
+        Some(CapturedSource {
+            title: "来源标题".into(),
+            app: "chrome.exe".into(),
+        }),
+    )
+    .unwrap();
+    c.create(None, None).unwrap();
+    let coloured = c.create(None, None).unwrap();
+    c.save(
+        &coloured.rel_path,
+        NotePatch {
+            color: Some("green".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let kept = c.create(None, None).unwrap();
+    c.save(
+        &kept.rel_path,
+        NotePatch {
+            body: Some("有内容".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(c.purge_empty().unwrap(), 2);
+    assert_eq!(c.list().len(), 2, "colour-only and written notes stay");
+    assert_eq!(c.list_trash().len(), 2);
+    // A second sweep finds nothing: the rule is idempotent.
+    assert_eq!(c.purge_empty().unwrap(), 0);
+}
+
+#[test]
+fn discard_empty_keeps_a_note_that_only_has_a_colour() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            color: Some("green".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // A colour with no text is a deliberate mark, not an accident.
+    assert!(!c.discard_empty(&rec.rel_path).unwrap());
+    assert_eq!(c.list().len(), 1);
+}
+
+#[test]
+fn discard_empty_keeps_a_note_with_body() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            body: Some("x".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert!(!c.discard_empty(&rec.rel_path).unwrap());
+    assert_eq!(c.list().len(), 1);
+    assert!(d.path().join(&rec.rel_path).exists());
+}
+
+#[test]
+fn save_image_rejects_an_unsafe_note_id() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("notes")).unwrap();
+    let raw = "---\nid: ..\ncreated: t\nupdated: t\n---\n\nx";
+    std::fs::write(d.path().join("notes/evil.md"), raw).unwrap();
+    let mut c = core(d.path());
+
+    assert!(c.save_image("notes/evil.md", vec![1], "png").is_err());
+    assert!(!d.path().join("attachments").exists());
+}
+
+#[test]
+fn self_writes_are_consumed_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            body: Some("own write".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let own = d.path().join(&rec.rel_path);
+    assert!(c.is_self_write(std::slice::from_ref(&own)));
+    assert!(!c.is_self_write(&[own]));
+    assert!(!c.is_self_write(&[d.path().join("notes/foreign.md")]));
+}
+
+/// A Windows overwrite (temp file + rename) reports both `Remove(target)`
+/// and `Modify(Name(To), target)` for the same path, so the watcher batch
+/// can repeat it. Repeated paths must not consume the record more than once.
+#[test]
+fn self_write_dedupes_repeated_paths() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            body: Some("own write".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let own = d.path().join(&rec.rel_path);
+    assert!(c.is_self_write(&[own.clone(), own.clone(), own.clone()]));
+    assert!(!c.is_self_write(&[own]));
+}
+
+#[test]
+fn restore_reindexes_and_search_finds_notes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            body: Some("sticky note body".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(c.search("sticky").len(), 1);
+
+    c.delete(&rec.rel_path).unwrap();
+    assert!(c.search("sticky").is_empty());
+    let trash = c.list_trash();
+    assert_eq!(trash.len(), 1);
+    assert!(trash[0].note.is_some());
+
+    let restored = c.restore(&trash[0].trash_name).unwrap();
+    assert_eq!(restored.body, "sticky note body");
+    assert_eq!(c.search("sticky").len(), 1);
+}
+
+#[test]
+fn locked_notes_hide_body_and_block_save() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("top secret".into()), None).unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+    c.vault.lock();
+
+    let locked = c.get(&rec.rel_path).unwrap();
+    assert!(locked.locked && locked.encrypted);
+    assert_eq!(locked.body, "");
+    assert!(
+        c.save(
+            &rec.rel_path,
+            NotePatch {
+                body: Some("x".into()),
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+
+    // The list payload follows the same lock rules.
+    let listed = c.list();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].locked && listed[0].encrypted);
+    assert_eq!(listed[0].body, "");
+
+    c.vault.unlock("pw").unwrap();
+    let open = c.get(&rec.rel_path).unwrap();
+    assert!(!open.locked);
+    assert_eq!(open.body, "top secret");
+    assert_eq!(c.list()[0].body, "top secret");
+}
+
+#[test]
+fn save_reencrypts_encrypted_body_and_keeps_it_off_disk() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("first secret".into()), None).unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+
+    let saved = c
+        .save(
+            &rec.rel_path,
+            NotePatch {
+                body: Some("second secret".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(saved.record.body, "second secret");
+    assert!(saved.record.encrypted && !saved.record.locked);
+
+    let raw = std::fs::read_to_string(d.path().join(&rec.rel_path)).unwrap();
+    assert!(!raw.contains("second secret"));
+    assert!(raw.contains("encrypted: true"));
+
+    c.vault.lock();
+    c.vault.unlock("pw").unwrap();
+    assert_eq!(c.get(&rec.rel_path).unwrap().body, "second secret");
+}
+
+#[test]
+fn encrypt_and_decrypt_require_an_unlocked_vault() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("x".into()), None).unwrap();
+    // Not configured yet: the vault is locked.
+    assert!(c.encrypt_note(&rec.rel_path).is_err());
+
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+    c.vault.lock();
+    assert!(c.decrypt_note(&rec.rel_path).is_err());
+
+    c.vault.unlock("pw").unwrap();
+    let plain = c.decrypt_note(&rec.rel_path).unwrap();
+    assert!(!plain.encrypted && !plain.locked);
+    assert_eq!(plain.body, "x");
+    let raw = std::fs::read_to_string(d.path().join(&rec.rel_path)).unwrap();
+    assert!(raw.contains("x"));
+    assert!(!raw.contains("encrypted"));
+}
+
+#[test]
+fn vault_status_tracks_lifecycle() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    assert_eq!(
+        c.vault_status(),
+        VaultStatus {
+            configured: false,
+            unlocked: false,
+            multiple: false
+        }
+    );
+    c.vault.configure("pw").unwrap();
+    assert_eq!(
+        c.vault_status(),
+        VaultStatus {
+            configured: true,
+            unlocked: true,
+            multiple: false
+        }
+    );
+    c.vault.lock();
+    assert_eq!(
+        c.vault_status(),
+        VaultStatus {
+            configured: true,
+            unlocked: false,
+            multiple: false
+        }
+    );
+}
+
+/// R9: the vault is bound to a data root; switching replaces it with a
+/// locked instance and drops the old VMK.
+#[test]
+fn switching_root_locks_the_vault_for_the_new_directory() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let index = first.path().join("index.sqlite");
+    let mut c = Core::open(first.path(), &index).unwrap();
+    c.vault.configure("pw").unwrap();
+    assert!(c.vault_status().unlocked);
+
+    c.switch_root(second.path(), &index).unwrap();
+    assert_eq!(
+        c.vault_status(),
+        VaultStatus {
+            configured: false,
+            unlocked: false,
+            multiple: false
+        }
+    );
+}
+
+/// R11: encrypted bodies never reach SQLite, not even after a rebuild.
+#[test]
+fn encrypted_body_never_reaches_sqlite() {
+    let d = tempfile::tempdir().unwrap();
+    let idx_path = d.path().join("index.sqlite");
+    let mut c = Core::open(d.path(), &idx_path).unwrap();
+    let rec = c.create(Some("zebra secret".into()), None).unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+
+    let body_sql = "SELECT body FROM notes WHERE path=?1";
+    let conn = rusqlite::Connection::open(&idx_path).unwrap();
+    let body: String = conn
+        .query_row(body_sql, [&rec.rel_path], |row| row.get(0))
+        .unwrap();
+    assert_eq!(body, "");
+
+    c.rebuild_index();
+    let body: String = conn
+        .query_row(body_sql, [&rec.rel_path], |row| row.get(0))
+        .unwrap();
+    assert_eq!(body, "");
+}
+
+/// Masking must not make every encrypted note look like a duplicate of
+/// every other one in the cleanup view.
+#[test]
+fn encrypted_notes_are_not_reported_as_content_duplicates() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let a = c.create(Some("alpha secret".into()), None).unwrap();
+    let b = c.create(Some("bravo secret".into()), None).unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&a.rel_path).unwrap();
+    c.encrypt_note(&b.rel_path).unwrap();
+    assert!(c.duplicates().is_empty());
+}
+
+#[test]
+fn encrypted_image_roundtrip() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("pw").unwrap();
+    let rec = c.create(None, None).unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+
+    let payload = b"SECRET-IMAGE-DATA".to_vec();
+    let snippet = c.save_image(&rec.rel_path, payload.clone(), "png").unwrap();
+    assert!(snippet.contains("img-1.png"));
+
+    let dir = d.path().join("attachments").join(&rec.note.id);
+    assert!(dir.join("img-1.png.enc").exists());
+    assert!(!dir.join("img-1.png").exists());
+    // The ciphertext file must not contain the plaintext.
+    let raw = std::fs::read(dir.join("img-1.png.enc")).unwrap();
+    assert!(!raw.windows(payload.len()).any(|w| w == payload));
+
+    assert_eq!(
+        c.read_attachment(&rec.rel_path, "img-1.png").unwrap(),
+        payload
+    );
+    let url = c
+        .attachment_data_url(&rec.rel_path, "img-1.png", "image/png")
+        .unwrap();
+    assert!(url.starts_with("data:image/png;base64,"));
+
+    c.vault.lock();
+    assert!(c.read_attachment(&rec.rel_path, "img-1.png").is_err());
+}
+
+#[test]
+fn plain_attachment_read_and_unsafe_names() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    c.save_image(&rec.rel_path, b"png-bytes".to_vec(), "png")
+        .unwrap();
+
+    assert_eq!(
+        c.read_attachment(&rec.rel_path, "img-1.png").unwrap(),
+        b"png-bytes"
+    );
+    assert!(c.read_attachment(&rec.rel_path, "../evil.png").is_err());
+}
+
+#[test]
+fn encrypted_bodies_never_reach_sqlite_and_search_after_unlock() {
+    let d = tempfile::tempdir().unwrap();
+    let idx_path = d.path().join("index.sqlite");
+    let mut c = Core::open(d.path(), &idx_path).unwrap();
+    let rec = c.create(Some("keyboard zebra".into()), None).unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+
+    c.lock();
+    assert_eq!(c.search("zebra").len(), 0);
+    c.unlock("pw").unwrap();
+    assert_eq!(c.search("zebra").len(), 1);
+    // Short queries also reach decrypted bodies via the memory scan.
+    assert_eq!(c.search("ze").len(), 1);
+
+    c.lock();
+    let conn = rusqlite::Connection::open(&idx_path).unwrap();
+    let body: String = conn
+        .query_row(
+            "SELECT body FROM notes WHERE path=?1",
+            [&rec.rel_path],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(body, "");
+}
+
+#[test]
+fn dedup_compares_plain_and_encrypted_notes_when_unlocked() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let secret = c.create(Some("same secret body".into()), None).unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&secret.rel_path).unwrap();
+
+    // A plain note with the encrypted note's plaintext is a duplicate.
+    let plain = c.create(None, None).unwrap();
+    let saved = c
+        .save(
+            &plain.rel_path,
+            NotePatch {
+                body: Some("same secret body".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        saved.duplicate.as_ref().map(|dup| dup.rel_path.clone()),
+        Some(secret.rel_path.clone())
+    );
+
+    // And an encrypted note matching a plain note is flagged too.
+    let another = c.create(Some("other secret".into()), None).unwrap();
+    c.encrypt_note(&another.rel_path).unwrap();
+    let saved = c
+        .save(
+            &another.rel_path,
+            NotePatch {
+                body: Some("same secret body".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        saved.duplicate.as_ref().map(|dup| dup.rel_path.clone()),
+        Some(plain.rel_path.clone())
+    );
+}
+
+#[test]
+fn batch_encrypts_secret_category_and_restores() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c
+        .create(Some("ghp_abcdefghijklmnopqrstuvwx1234567890".into()), None)
+        .unwrap();
+    c.vault.configure("pw").unwrap();
+
+    let res = c.batch_encrypt().unwrap();
+    assert_eq!(res.encrypted, 1);
+    assert_eq!(res.skipped, 0);
+    let raw = std::fs::read_to_string(d.path().join(&rec.rel_path)).unwrap();
+    assert!(!raw.contains("ghp_abcdefghijklmnopqrstuvwx1234567890"));
+    assert!(raw.contains("encrypted: true"));
+
+    let res = c.batch_decrypt().unwrap();
+    assert_eq!(res.encrypted, 1);
+    let raw = std::fs::read_to_string(d.path().join(&rec.rel_path)).unwrap();
+    assert!(raw.contains("ghp_abcdefghijklmnopqrstuvwx1234567890"));
+    assert!(!raw.contains("encrypted"));
+}
+
+#[test]
+fn encrypt_note_converts_existing_attachments() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    c.save_image(&rec.rel_path, b"image-bytes".to_vec(), "png")
+        .unwrap();
+    let dir = d.path().join("attachments").join(&rec.note.id);
+    assert!(dir.join("img-1.png").exists());
+
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+    assert!(!dir.join("img-1.png").exists());
+    assert!(dir.join("img-1.png.enc").exists());
+    assert_eq!(
+        c.read_attachment(&rec.rel_path, "img-1.png").unwrap(),
+        b"image-bytes"
+    );
+
+    c.decrypt_note(&rec.rel_path).unwrap();
+    assert!(dir.join("img-1.png").exists());
+    assert!(!dir.join("img-1.png.enc").exists());
+    assert_eq!(
+        c.read_attachment(&rec.rel_path, "img-1.png").unwrap(),
+        b"image-bytes"
+    );
+}
+
+#[test]
+fn batch_operations_require_an_unlocked_vault() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("pw").unwrap();
+    c.lock();
+    assert!(c.batch_encrypt().is_err());
+    assert!(c.batch_decrypt().is_err());
+}
+
+#[test]
+fn excerpt_marker_persists_through_save_and_list() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("quoted paragraph".into()), None).unwrap();
+
+    // Marking an excerpt is metadata-only and must still hit disk.
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            excerpt: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(c.get(&rec.rel_path).unwrap().note.excerpt);
+    assert!(c.list()[0].note.excerpt);
+    let raw = std::fs::read_to_string(d.path().join(&rec.rel_path)).unwrap();
+    assert!(raw.contains("excerpt: true"));
+
+    // And it can be cleared again.
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            excerpt: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!c.get(&rec.rel_path).unwrap().note.excerpt);
+    let raw = std::fs::read_to_string(d.path().join(&rec.rel_path)).unwrap();
+    assert!(!raw.contains("excerpt"));
+}
+
+#[test]
+fn secret_patch_persists_without_touching_the_body() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("body stays".into()), None).unwrap();
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            secret: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let got = c.get(&rec.rel_path).unwrap();
+    assert!(got.note.secret);
+    assert_eq!(got.body, "body stays");
+}
+
+#[test]
+fn encrypting_a_note_drops_its_vector() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("secret body".into()), None).unwrap();
+    c.index.put_vector(&rec.rel_path, "m", &[1.0, 0.0], "t");
+    assert_eq!(c.index.vector_count("m"), 1);
+
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+    assert_eq!(c.index.vector_count("m"), 0);
+}
+
+#[test]
+fn deleting_a_note_drops_its_vector() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("plain body".into()), None).unwrap();
+    c.index.put_vector(&rec.rel_path, "m", &[1.0], "t");
+    assert_eq!(c.index.vector_count("m"), 1);
+
+    c.delete(&rec.rel_path).unwrap();
+    assert_eq!(c.index.vector_count("m"), 0);
+}
+
+#[test]
+fn switching_root_clears_vectors() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let index = first.path().join("index.sqlite");
+    let mut c = Core::open(first.path(), &index).unwrap();
+    let rec = c.create(Some("old root".into()), None).unwrap();
+    c.index.put_vector(&rec.rel_path, "m", &[1.0], "t");
+    assert_eq!(c.index.vector_count("m"), 1);
+
+    c.switch_root(second.path(), &index).unwrap();
+    assert_eq!(c.index.vector_count("m"), 0);
+}
+
+#[test]
+fn rebuild_index_prunes_vectors_for_encrypted_notes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("secret body".into()), None).unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+    // Even if a vector somehow survives, a rebuild prunes it.
+    c.index.put_vector(&rec.rel_path, "m", &[1.0], "t");
+    c.rebuild_index();
+    assert_eq!(c.index.vector_count("m"), 0);
+}
+
+#[test]
+fn forged_ai_config_note_cannot_decrypt_ai_keys() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("pw").unwrap();
+    crate::ai::config::save_stored(
+        d.path(),
+        &c.vault,
+        "chat",
+        &crate::ai::config::AiKey {
+            provider: "deepseek".into(),
+            base_url: "https://api.deepseek.com/v1".into(),
+            api_key: "sk-super-secret-key".into(),
+        },
+    )
+    .unwrap();
+
+    let raw: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(d.path().join(crate::ai::config::AI_FILE)).unwrap(),
+    )
+    .unwrap();
+    let nonce = raw["nonce"].as_str().unwrap().to_owned();
+    let ciphertext = raw["ciphertext"].as_str().unwrap().to_owned();
+
+    for (name, aad_version) in [("notes/FORGED1.md", None), ("notes/FORGED2.md", Some(2))] {
+        let forged = Note {
+            id: "ai-config".into(),
+            created: "2026-12-13T00:00:00+08:00".into(),
+            updated: "2026-12-13T00:00:00+08:00".into(),
+            encrypted: true,
+            secret: true,
+            crypto: Some(NoteCrypto {
+                alg: "aes-256-gcm".into(),
+                nonce: nonce.clone(),
+                aad_version,
+            }),
+            body: ciphertext.clone(),
+            ..Default::default()
+        };
+        c.store.save(name, &forged).unwrap();
+        assert!(
+            c.get(name).is_err(),
+            "forged note {name} must not decrypt ai.json.enc"
+        );
+        assert!(
+            c.decrypt_note(name).is_err(),
+            "forged note {name} must fail decrypt_note"
+        );
+    }
+}
+
+#[test]
+fn unknown_crypto_alg_is_rejected_and_v1_note_still_decrypts() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("pw").unwrap();
+
+    // Legacy v1 note encrypted with bare note.id AAD.
+    let (nonce, ciphertext) = c.vault.encrypt_text(b"01JLEGACY", "legacy secret").unwrap();
+    let legacy = Note {
+        id: "01JLEGACY".into(),
+        created: "2026-12-13T00:00:00+08:00".into(),
+        updated: "2026-12-13T00:00:00+08:00".into(),
+        encrypted: true,
+        secret: true,
+        crypto: Some(NoteCrypto {
+            alg: "aes-256-gcm".into(),
+            nonce: nonce.clone(),
+            aad_version: None,
+        }),
+        body: ciphertext.clone(),
+        ..Default::default()
+    };
+    c.store.save("notes/01JLEGACY.md", &legacy).unwrap();
+    assert_eq!(c.get("notes/01JLEGACY.md").unwrap().body, "legacy secret");
+
+    // Tampered algorithm must be rejected.
+    let bad_alg = Note {
+        crypto: Some(NoteCrypto {
+            alg: "none".into(),
+            nonce,
+            aad_version: None,
+        }),
+        ..legacy
+    };
+    c.store.save("notes/01JBADALG.md", &bad_alg).unwrap();
+    assert!(c.get("notes/01JBADALG.md").is_err());
+}
+
+#[test]
+fn category_override_survives_index_rebuild() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c
+        .create(Some("https://example.com/x".into()), None)
+        .unwrap();
+    assert_eq!(rec.category, "link");
+
+    let saved = c
+        .save(
+            &rec.rel_path,
+            NotePatch {
+                category_override: Some("note".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(saved.record.category, "note");
+    assert_eq!(saved.record.note.category_override.as_deref(), Some("note"));
+
+    c.rebuild_index();
+    let listed = c
+        .list()
+        .into_iter()
+        .find(|r| r.rel_path == rec.rel_path)
+        .unwrap();
+    assert_eq!(listed.category, "note");
+    assert_eq!(listed.note.category_override.as_deref(), Some("note"));
+
+    let cleared = c
+        .save(
+            &rec.rel_path,
+            NotePatch {
+                category_override: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(cleared.record.category, "link");
+    assert!(cleared.record.note.category_override.is_none());
+    c.rebuild_index();
+    let listed = c
+        .list()
+        .into_iter()
+        .find(|r| r.rel_path == rec.rel_path)
+        .unwrap();
+    assert_eq!(listed.category, "link");
+    assert!(listed.note.category_override.is_none());
+}
+
+#[test]
+fn duplicate_keeps_encrypted_notes_encrypted_on_disk_and_off_sqlite() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let orig = c.create(Some("top-secret-password".into()), None).unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&orig.rel_path).unwrap();
+
+    let copy = c.duplicate(&orig.rel_path).unwrap();
+    assert_ne!(copy.rel_path, orig.rel_path);
+    assert!(copy.encrypted);
+    assert!(copy.note.secret);
+    assert_eq!(copy.body, "top-secret-password");
+
+    let raw = std::fs::read_to_string(d.path().join(&copy.rel_path)).unwrap();
+    assert!(!raw.contains("top-secret-password"));
+    assert!(raw.contains("encrypted: true"));
+
+    c.lock();
+    assert!(c.duplicate(&orig.rel_path).is_err());
+}
+
+#[test]
+fn save_can_explicitly_clear_existing_body() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("has content".into()), None).unwrap();
+    assert_eq!(rec.body, "has content");
+
+    let cleared = c
+        .save(
+            &rec.rel_path,
+            NotePatch {
+                body: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(cleared.record.body, "");
+    assert_eq!(c.get(&rec.rel_path).unwrap().body, "");
+}

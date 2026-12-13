@@ -1,0 +1,312 @@
+// Core service: all business logic above the Tauri command layer, testable
+// without Tauri. Commands in `commands.rs` are thin wrappers around this.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use chrono::{DateTime, Local};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use crate::classify::classify;
+use crate::dedup::{content_hash, normalize_body};
+use crate::index::{DuplicateGroup, Index, IndexedNote};
+use crate::note::{Note, NoteCrypto};
+use crate::store::{LoadedNote, NoteStore, TrashEntry, is_safe_id};
+use crate::vault::Vault;
+use crate::vault::crypto::VaultError;
+
+mod attachments;
+mod content;
+mod indexing;
+mod notes;
+mod search;
+mod trash;
+mod vault_ops;
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) const LIST_LIMIT: usize = 10_000;
+
+/// How long a path we wrote ourselves is remembered, so the watcher can tell
+/// our own save/rename events from external edits.
+const SELF_WRITE_TTL: Duration = Duration::from_secs(5);
+
+/// Supported AEAD algorithm recorded in `NoteCrypto.alg`.
+const NOTE_CRYPTO_ALG: &str = "aes-256-gcm";
+/// Domain-separated note AAD version (`note:v2:{id}`).
+const NOTE_AAD_V2: u8 = 2;
+/// Reserved AAD identifiers owned by other vault domains; legacy v1 notes must
+/// never borrow them as a bare `note.id`.
+const RESERVED_CROSS_DOMAIN_IDS: &[&str] = &["ai-config"];
+
+/// Result of scanning a candidate data directory: how many notes it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanResult {
+    pub note_count: usize,
+}
+
+/// Counts `notes/*.md` files under `root` without parsing them. Used by the
+/// first-run wizard and the "change data directory" flow to preview a folder.
+pub fn scan(root: &Path) -> ScanResult {
+    ScanResult {
+        note_count: NoteStore::new(root.to_path_buf()).count_notes(),
+    }
+}
+
+/// A note as the IPC/UI layer sees it. `Note`'s serde skips the body because the
+/// file format keeps it after the front matter, so the body is carried explicitly.
+///
+/// For an encrypted note the body is the *plaintext* when the vault is unlocked
+/// and an empty string when it is locked (`locked == true`). Encrypted bodies
+/// never cross this boundary in ciphertext form.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteRecord {
+    pub rel_path: String,
+    pub note: Note,
+    pub body: String,
+    pub category: String,
+    pub encrypted: bool,
+    pub locked: bool,
+}
+
+/// Vault state as the settings screen sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultStatus {
+    pub configured: bool,
+    pub unlocked: bool,
+    /// More than one `vault*.json` exists (a cloud-sync conflict copy).
+    pub multiple: bool,
+}
+
+/// Outcome of a batch encryption or decryption run. `encrypted` counts the
+/// notes processed successfully in either direction; `skipped` those that
+/// failed individually.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchResult {
+    pub encrypted: usize,
+    pub skipped: usize,
+}
+
+/// Editable fields of a note. `None` leaves the stored value unchanged; `Some`
+/// replaces it (`Some("")` clears a source field).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NotePatch {
+    /// `None` leaves the stored body untouched; `Some("")` explicitly clears an
+    /// existing body instead of silently keeping old text.
+    pub body: Option<String>,
+    pub source_title: Option<String>,
+    pub source_url: Option<String>,
+    pub source_app: Option<String>,
+    pub color: Option<String>,
+    pub excerpt: Option<bool>,
+    pub secret: Option<bool>,
+    /// Pin the note to the top of the list.
+    pub pinned: Option<bool>,
+    /// Override the derived category (`secret`/`link`/`note`); `Some("")`
+    /// clears the override so the classifier decides again.
+    pub category_override: Option<String>,
+}
+
+/// Source captured from the foreground window when a note is created, applied
+/// to the new note's front matter.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CapturedSource {
+    pub title: String,
+    pub app: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveResult {
+    pub record: NoteRecord,
+    pub duplicate: Option<DuplicateInfo>,
+}
+
+/// The already-stored note a save collided with.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateInfo {
+    pub rel_path: String,
+    pub updated: String,
+    pub source_title: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashEntryDto {
+    pub trash_name: String,
+    pub deleted_at: String,
+    /// One-line plaintext excerpt for the trash list. `None` for encrypted
+    /// notes, so a locked body never reaches the UI through the trash either.
+    pub preview: Option<String>,
+    pub note: Option<Note>,
+}
+
+/// Characters kept in [`TrashEntryDto::preview`]; enough to recognise a note
+/// in a narrow panel without shipping its body to the frontend.
+const TRASH_PREVIEW_CHARS: usize = 60;
+
+/// Flattens a note body to one line and truncates it, or `None` when there is
+/// nothing safe to show (encrypted, empty, or whitespace-only).
+fn trash_preview(note: &Note) -> Option<String> {
+    if note.encrypted {
+        return None;
+    }
+    let flattened = note
+        .body
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if flattened.is_empty() {
+        return None;
+    }
+    Some(flattened.chars().take(TRASH_PREVIEW_CHARS).collect())
+}
+
+/// One note file the store could not read this round.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedFileDto {
+    pub rel_path: String,
+    pub reason: String,
+}
+
+/// Result of re-reading every note file: how many were readable, and why the
+/// rest were not. Notes that fail to read are **never** treated as deleted —
+/// a cloud-sync placeholder on a second machine must not look like data loss.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanHealthDto {
+    /// Readable + skipped.
+    pub total: usize,
+    pub readable: usize,
+    pub skipped: Vec<SkippedFileDto>,
+    /// Set when the SQLite index cannot be read. The notes are on disk and
+    /// fine; the index is a rebuildable cache, so the fix is to rebuild it.
+    pub index_error: Option<String>,
+}
+
+/// File store plus SQLite index, kept consistent by this service.
+pub struct Core {
+    pub store: NoteStore,
+    pub index: Index,
+    /// Insurance-box runtime state for the current data root. Always starts
+    /// locked; the VMK is never persisted.
+    pub vault: Vault,
+    /// Plaintext of every encrypted note while the vault is unlocked, used by
+    /// search and duplicate detection (the SQLite index never holds it).
+    /// Cleared on lock.
+    decrypted: HashMap<String, Zeroizing<String>>,
+    pub acked: HashSet<String>,
+    /// Absolute paths this process wrote recently, used to ignore the watcher
+    /// events our own saves generate.
+    self_writes: HashMap<PathBuf, Instant>,
+}
+
+impl From<TrashEntry> for TrashEntryDto {
+    fn from(entry: TrashEntry) -> Self {
+        let preview = entry.note.as_ref().and_then(trash_preview);
+        TrashEntryDto {
+            trash_name: entry.trash_name,
+            deleted_at: DateTime::<Local>::from(entry.deleted_at).to_rfc3339(),
+            preview,
+            note: entry.note,
+        }
+    }
+}
+
+impl NoteRecord {
+    fn new(rel_path: String, note: Note) -> Self {
+        let category = effective_category(&note).to_owned();
+        Self {
+            body: note.body.clone(),
+            category,
+            encrypted: note.encrypted,
+            locked: false,
+            rel_path,
+            note,
+        }
+    }
+}
+
+/// The categories a user override may name.
+const OVERRIDE_CATEGORIES: [&str; 3] = ["secret", "link", "note"];
+
+/// The category a note is filed under.
+///
+/// Encryption wins over everything: a locked body cannot be classified, and the
+/// index masks it. Otherwise the user's explicit choice wins over the local
+/// classifier — that is the whole point of letting them correct it.
+pub(crate) fn effective_category(note: &Note) -> &str {
+    effective_category_for(note, &note.body)
+}
+
+/// [`effective_category`] with the plaintext body passed explicitly, for the
+/// encrypted case where `note.body` is still ciphertext.
+fn effective_category_for<'a>(note: &'a Note, plain_body: &'a str) -> &'a str {
+    if note.encrypted {
+        return "secret";
+    }
+    note.category_override
+        .as_deref()
+        .filter(|value| OVERRIDE_CATEGORIES.contains(value))
+        .unwrap_or_else(|| classify(plain_body).as_str())
+}
+
+fn now_rfc3339() -> String {
+    Local::now().to_rfc3339()
+}
+
+/// Moves a broken index database aside so a fresh one can be created.
+fn quarantine_index(index_path: &Path) {
+    let stamp = now_rfc3339().replace([':', '.'], "-");
+    for suffix in ["", "-wal", "-shm"] {
+        let path = {
+            let mut name = index_path.as_os_str().to_owned();
+            name.push(suffix);
+            PathBuf::from(name)
+        };
+        if path.exists() {
+            let mut backup = index_path.as_os_str().to_owned();
+            backup.push(format!(".corrupt-{stamp}{suffix}"));
+            let _ = std::fs::rename(&path, PathBuf::from(backup));
+        }
+    }
+}
+
+/// AAD for an attachment: its path relative to the data root.
+fn attachment_aad(id: &str, name: &str) -> String {
+    format!("attachments/{id}/{name}")
+}
+
+fn note_aad_v2(id: &str) -> Vec<u8> {
+    format!("note:v2:{id}").into_bytes()
+}
+
+/// On-disk form of an encrypted attachment: base64 nonce, newline, ciphertext.
+fn encrypted_payload(nonce: &str, ciphertext: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(nonce.len() + 1 + ciphertext.len());
+    payload.extend_from_slice(nonce.as_bytes());
+    payload.push(b'\n');
+    payload.extend_from_slice(ciphertext);
+    payload
+}
+
+fn split_encrypted(raw: &[u8]) -> Option<(&str, &[u8])> {
+    let split = raw.iter().position(|byte| *byte == b'\n')?;
+    let nonce = std::str::from_utf8(&raw[..split]).ok()?;
+    Some((nonce, &raw[split + 1..]))
+}
