@@ -786,17 +786,17 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 2px 0 12px;
+    padding: var(--space-1) 0 var(--space-5);
   }
 
   .back {
-    padding: 4px 8px;
+    padding: var(--space-2) var(--space-4);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -807,24 +807,24 @@
 
   .state {
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
   }
 
   .bar-right {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--space-4);
   }
 
   .preview-toggle {
-    padding: 3px 9px;
+    padding: var(--space-2) var(--space-4);
     border: 1px solid var(--input);
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -855,23 +855,24 @@
     inset-inline-end: 0;
     z-index: 20;
     min-width: 132px;
-    padding: 4px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--popover, var(--card));
-    box-shadow: var(--shadow-raised, 0 6px 18px rgb(0 0 0 / 18%));
+    padding: var(--space-2);
+    border: 1px solid var(--popover-border);
+    border-radius: var(--radius-lg);
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow: var(--shadow-popover);
   }
 
   .more-item {
     display: block;
     width: 100%;
-    padding: 7px 9px;
+    padding: var(--space-3) var(--space-4);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: transparent;
-    color: var(--foreground);
+    color: inherit;
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     text-align: start;
     cursor: pointer;
   }
@@ -889,27 +890,29 @@
   .source-row {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 7px 9px;
-    margin-bottom: 10px;
+    gap: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    margin-bottom: var(--space-4);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     background: var(--card);
-    box-shadow: var(--shadow-raised);
   }
 
+  /* The source stamp: a small square initial, the same index-card mark as
+     the card and the timeline chip. */
   .badge {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex: none;
-    width: 22px;
-    height: 22px;
-    border-radius: 6px;
+    width: 18px;
+    height: 18px;
+    border-radius: var(--radius-xs);
     background: color-mix(in oklab, var(--primary) 16%, transparent);
     color: var(--primary);
-    font-size: 12px;
+    font-size: var(--text-xs);
     font-weight: 600;
+    line-height: 1;
   }
 
   .source-text {
@@ -923,7 +926,7 @@
   .source-title {
     overflow: hidden;
     color: var(--foreground);
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 600;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -932,20 +935,20 @@
   .source-app {
     overflow: hidden;
     color: var(--muted-foreground);
-    font-size: 11px;
+    font-size: var(--text-sm);
     white-space: nowrap;
     text-overflow: ellipsis;
   }
 
   .icon {
     flex: none;
-    padding: 3px 6px;
+    padding: var(--space-2) var(--space-3);
     border: none;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
     line-height: 1;
     cursor: pointer;
   }
@@ -958,49 +961,52 @@
   .source-edit {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    margin-bottom: 8px;
-    padding: 8px;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+    padding: var(--space-4);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     background: var(--panel);
   }
 
   .source-input {
     box-sizing: border-box;
     width: 100%;
-    padding: 6px 8px;
+    padding: var(--space-3) var(--space-4);
     border: 1px solid var(--input);
-    border-radius: 7px;
+    border-radius: var(--radius-sm);
     background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .source-input:focus {
     border-color: var(--ring);
-    outline: 2px solid color-mix(in oklab, var(--ring) 24%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 30%, transparent);
   }
 
   .source-actions {
     display: flex;
-    gap: 8px;
+    gap: var(--space-4);
   }
 
   .source-save,
   .source-cancel {
-    padding: 4px 10px;
+    padding: var(--space-2) var(--space-5);
     border: none;
-    border-radius: 7px;
+    border-radius: var(--radius-sm);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
+  /* The one primary action on this screen, so it is the one place the
+     raised shadow is spent. */
   .source-save {
     background: var(--primary);
     color: var(--primary-foreground);
+    box-shadow: var(--shadow-raised);
   }
 
   .source-save:hover {
@@ -1019,30 +1025,34 @@
   .ai-bar {
     display: flex;
     align-items: center;
-    gap: 8px;
-    margin-bottom: 10px;
-    padding: 7px 9px;
-    border: 1px solid color-mix(in oklab, var(--primary) 28%, var(--border));
-    border-radius: 10px;
+    /* The bar can carry four actions at once, which is wider than the
+       panel: they wrap onto a second line instead of overflowing. */
+    flex-wrap: wrap;
+    gap: var(--space-4);
+    margin-bottom: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
     background: color-mix(in oklab, var(--primary) 8%, var(--card));
   }
 
   .ai-text {
-    flex: 1;
+    flex: 1 1 120px;
     min-width: 0;
     color: var(--foreground);
-    font-size: 12px;
+    font-size: var(--text-md);
+    line-height: 1.55;
   }
 
   .ai-action {
     flex: none;
-    padding: 3px 8px;
+    padding: var(--space-2) var(--space-4);
     border: 1px solid var(--input);
-    border-radius: 7px;
+    border-radius: var(--radius-sm);
     background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -1059,67 +1069,78 @@
   .translate-panel {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    margin-bottom: 10px;
-    padding: 8px 9px;
+    gap: var(--space-4);
+    margin-bottom: var(--space-4);
+    padding: var(--space-4);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     background: var(--panel);
   }
 
   .translate-head {
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: var(--space-4);
   }
 
   .translate-text {
-    flex: 1;
+    flex: 1 1 120px;
     min-width: 0;
     color: var(--foreground);
-    font-size: 12px;
+    font-size: var(--text-md);
+    line-height: 1.55;
   }
 
   .translate-stale {
     color: var(--destructive);
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .translate-preview {
     box-sizing: border-box;
     max-height: 200px;
     margin: 0;
-    padding: 8px;
+    padding: var(--space-4);
     overflow: auto;
     border: 1px solid var(--input);
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: var(--card);
     color: var(--foreground);
-    font-size: 12px;
-    line-height: 1.5;
+    font-size: var(--text-md);
+    line-height: 1.6;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
 
+  /* The writing surface: 13px on a 1.7 measure, because in a 250px column
+     the line length is the reading comfort, not the type size. */
   .body {
     box-sizing: border-box;
     flex: 1;
     min-height: 260px;
-    padding: 12px;
+    padding: var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 14px;
-    line-height: 1.6;
+    font-size: var(--text-md);
+    line-height: 1.7;
     outline: none;
     resize: none;
   }
 
   .body:focus {
     border-color: var(--ring);
-    box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 30%, transparent);
+  }
+
+  /* The keyboard adds the standard ring on top of the halo, so the caret is
+     never lost in a narrow column. */
+  .body:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
 
   .body.hidden {
@@ -1130,19 +1151,19 @@
     box-sizing: border-box;
     flex: 1;
     min-height: 260px;
-    padding: 12px;
+    padding: var(--space-5);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     background: var(--card);
     color: var(--foreground);
-    font-size: 14px;
-    line-height: 1.6;
+    font-size: var(--text-md);
+    line-height: 1.7;
     overflow-y: auto;
     overflow-wrap: anywhere;
   }
 
   .preview :global(p) {
-    margin: 0 0 8px;
+    margin: 0 0 var(--space-4);
   }
 
   .preview :global(p:last-child) {
@@ -1151,7 +1172,7 @@
 
   .preview :global(img) {
     max-width: 100%;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
   }
 
   .preview :global(a) {
@@ -1159,8 +1180,9 @@
   }
 
   .foot {
-    padding-top: 8px;
+    padding-top: var(--space-4);
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
   }
 </style>

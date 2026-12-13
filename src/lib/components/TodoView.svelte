@@ -56,7 +56,7 @@
   .todos {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--space-1);
     margin: 0;
     padding: 0;
     list-style: none;
@@ -65,9 +65,9 @@
   .row {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 7px 8px;
-    border-radius: 9px;
+    gap: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-sm);
   }
 
   .row:hover {
@@ -79,6 +79,8 @@
     flex: none;
     width: 16px;
     height: 16px;
+    /* A square mark, like every other stamp in the panel. */
+    border-radius: var(--radius-xs);
     accent-color: var(--primary);
     cursor: pointer;
   }
@@ -91,7 +93,7 @@
     background: transparent;
     color: inherit;
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
     text-align: left;
     overflow: hidden;
     white-space: nowrap;
@@ -106,14 +108,14 @@
   .time {
     flex: none;
     color: var(--muted-foreground);
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-variant-numeric: tabular-nums;
   }
 
   .hint {
     margin: 36px 0;
     color: var(--muted-foreground);
-    font-size: 13px;
+    font-size: var(--text-md);
     text-align: center;
   }
 </style>

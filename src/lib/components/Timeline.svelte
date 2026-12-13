@@ -56,31 +56,31 @@
   .timeline {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--space-5);
   }
 
   h3 {
-    margin: 2px 0 4px;
+    margin: var(--space-1) 0 var(--space-2);
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 600;
   }
 
   .axis {
     position: relative;
     margin: 0;
-    padding: 2px 0 2px 22px;
+    padding: var(--space-1) 0 var(--space-1) 20px;
     list-style: none;
   }
 
+  /* The axis is a hairline, not a groove: one printed rule down the page. */
   .axis::before {
     content: "";
     position: absolute;
     top: 0;
     bottom: 0;
-    left: 7px;
-    width: 2px;
-    border-radius: 1px;
+    left: 6px;
+    width: 1px;
     background: var(--border);
   }
 
@@ -88,25 +88,27 @@
     position: relative;
   }
 
+  /* The index chip: a square in the note's own tint, edged in its ink. Not a
+     circle - the panel's vocabulary is squares and pills, and a circle here
+     would read as a badge. */
   .dot {
     position: absolute;
-    top: 13px;
-    left: -21px;
-    width: 12px;
-    height: 12px;
+    top: 11px;
+    left: -16.5px;
+    width: 6px;
+    height: 6px;
     box-sizing: border-box;
-    border: 2px solid var(--background);
-    border-radius: 50%;
-    box-shadow: 0 0 0 1px var(--border);
+    border: 1px solid color-mix(in oklab, currentColor 20%, transparent);
+    border-radius: 1px;
   }
 
   .row {
     display: block;
     box-sizing: border-box;
     width: 100%;
-    padding: 5px 8px;
+    padding: var(--space-3) var(--space-4);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: transparent;
     font: inherit;
     text-align: left;
@@ -126,21 +128,21 @@
   .line {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
   }
 
   .time {
     color: var(--muted-foreground);
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-variant-numeric: tabular-nums;
   }
 
   .dup {
-    padding: 1px 5px;
-    border-radius: 999px;
+    padding: 1px var(--space-3);
+    border-radius: var(--radius-pill);
     background: color-mix(in oklab, var(--destructive) 14%, transparent);
     color: var(--destructive);
-    font-size: 10px;
+    font-size: var(--text-xs);
     font-weight: 600;
   }
 
@@ -149,7 +151,7 @@
     overflow: hidden;
     margin-top: 1px;
     color: var(--foreground);
-    font-size: 13px;
+    font-size: var(--text-md);
     white-space: nowrap;
     text-overflow: ellipsis;
   }
