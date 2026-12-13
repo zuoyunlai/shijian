@@ -26,7 +26,6 @@
     attachPasteHandler,
     attachmentImageRefs,
     attachmentsRoot,
-    imageMime,
     renderMarkdown,
     renderMarkdownWith,
   } from "$lib/editor";
@@ -89,7 +88,7 @@
           try {
             urls.set(
               href,
-              await attachmentDataUrl(record.relPath, name, imageMime(name)),
+        await attachmentDataUrl(record.relPath, name),
             );
           } catch {
             // Missing attachment: leave the image unresolved.

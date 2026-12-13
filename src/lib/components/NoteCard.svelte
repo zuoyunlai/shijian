@@ -10,7 +10,7 @@
   import { requestUnlock } from "$lib/stores.svelte";
   import { colorFor } from "$lib/colors";
   import { firstAttachmentImage, formatCardTime, previewText } from "$lib/format";
-  import { assetUrlForAttachment, attachmentsRoot, imageMime } from "$lib/editor";
+  import { assetUrlForAttachment, attachmentsRoot } from "$lib/editor";
   import CardMenu from "./CardMenu.svelte";
   import { t } from "$lib/i18n.svelte";
 
@@ -18,7 +18,21 @@
     record,
     onopen,
     duplicate = false,
-  }: { record: NoteRecord; onopen: () => void; duplicate?: boolean } = $props();
+    onmeasure,
+  }: {
+    record: NoteRecord;
+    onopen: () => void;
+    duplicate?: boolean;
+    /** Reports the card's outer height so the list can window itself. */
+    onmeasure?: (node: HTMLElement) => void;
+  } = $props();
+
+  /** Root node, handed to `onmeasure` once it exists. */
+  let root: HTMLElement | undefined = $state();
+
+  $effect(() => {
+    if (root) onmeasure?.(root);
+  });
 
   /** `sourceTitle`, else the URL host, else the app name; `null` when no source. */
   function displaySource(note: Note): string | null {
@@ -77,7 +91,7 @@
       if (record.encrypted) {
         // Encrypted attachments live on disk as ciphertext: the backend has
         // to decrypt them.
-        return attachmentDataUrl(record.relPath, name, imageMime(name));
+        return attachmentDataUrl(record.relPath, name);
       }
       const root = await attachmentsRoot();
       return assetUrlForAttachment(root, `attachments/${record.note.id}/${name}`);
@@ -135,7 +149,7 @@
   });
 </script>
 
-<div class={`card note-color-${color.key}`} class:locked>
+<div class={`card note-color-${color.key}`} class:locked bind:this={root}>
   <button type="button" class="open" onclick={() => open()}>
     <span class="meta">
       {#if source}

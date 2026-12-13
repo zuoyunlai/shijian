@@ -127,6 +127,9 @@ export type AiProvider =
   | "deepseek"
   | "siliconflow"
   | "openai"
+  | "zhipu"
+  | "qwen"
+  | "kimi"
   | "ollama"
   | "custom";
 
@@ -385,12 +388,12 @@ export function savePastedImage(
  * Inline `data:` URL for one attachment. Encrypted notes are decrypted in
  * memory by the backend, so previews never write plaintext to disk.
  */
+/** Base64 `data:` URL of an encrypted attachment; the backend picks the MIME. */
 export function attachmentDataUrl(
   relPath: string,
   name: string,
-  mime: string,
 ): Promise<string> {
-  return invoke<string>("attachment_data_url", { relPath, name, mime });
+  return invoke<string>("attachment_data_url", { relPath, name });
 }
 
 export function ackDuplicate(relPath: string): Promise<void> {

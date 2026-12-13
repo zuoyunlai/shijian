@@ -12,6 +12,16 @@
   } from "$lib/stores.svelte";
   import type { CategoryFilter } from "$lib/stores.svelte";
   import { t } from "$lib/i18n.svelte";
+  import { heightsFor, offsetsFor, rangeFor } from "$lib/virtual";
+
+  /**
+   * Above this many cards the list renders a window instead of everything.
+   *
+   * Below it the old path runs unchanged, so a normal vault looks and behaves
+   * exactly as before; the window only matters where rendering everything
+   * actually costs something.
+   */
+  const VIRTUAL_THRESHOLD = 40;
 
   const CHIPS: { key: CategoryFilter; labelKey: string }[] = [
     { key: "all", labelKey: "noteList.all" },
@@ -41,6 +51,80 @@
   let rebuilding = $state(false);
   /** The index cache itself could not be read. */
   const indexError = $derived(store.health?.indexError ?? null);
+
+  // --- windowing state -----------------------------------------------------
+  /** Measured card heights, keyed by note path (heights change with content). */
+  const measured = new Map<string, number>();
+  /** Bumped whenever a measurement lands, so the layout recomputes. */
+  let measuredVersion = $state(0);
+  let scrollTop = $state(0);
+  let viewportHeight = $state(0);
+  let scrollEl: HTMLDivElement | undefined = $state();
+  let listEl: HTMLDivElement | undefined = $state();
+  /** Extra offset above the list (health banner, hints) inside the scroller. */
+  let listTop = $state(0);
+  let frame: number | null = null;
+
+  const virtualized = $derived(visible.length > VIRTUAL_THRESHOLD);
+  const heights = $derived.by(() => {
+    measuredVersion; // dependency: re-derive after a measurement
+    return heightsFor(
+      visible.map((record) => record.relPath),
+      measured,
+    );
+  });
+  const window = $derived.by(() => {
+    if (!virtualized) return { start: 0, end: visible.length };
+    return rangeFor(heights, scrollTop - listTop, viewportHeight);
+  });
+  /** Height of everything above the window, so the cards stay in place. */
+  const padTop = $derived.by(() => {
+    if (!virtualized) return 0;
+    const offsets = offsetsFor(heights);
+    return offsets[window.start] ?? 0;
+  });
+  /** Height of everything below the window. */
+  const padBottom = $derived.by(() => {
+    if (!virtualized) return 0;
+    const offsets = offsetsFor(heights);
+    return Math.max(0, offsets[heights.length] - (offsets[window.end] ?? 0));
+  });
+  const shown = $derived.by(() =>
+    virtualized ? visible.slice(window.start, window.end) : visible,
+  );
+
+  /** Records a card's real height; no-op once it matches the cached value. */
+  function measure(relPath: string, node: HTMLElement): void {
+    // `getBoundingClientRect` excludes margins, but the cards are stacked with
+    // an 8px gap, so the outer margin is part of the space each one occupies.
+    const style = getComputedStyle(node);
+    const margin = Number.parseFloat(style.marginBottom) || 0;
+    const height = node.getBoundingClientRect().height + margin;
+    if (height <= 0) return;
+    if (Math.abs((measured.get(relPath) ?? 0) - height) < 1) return;
+    measured.set(relPath, height);
+    measuredVersion++;
+  }
+
+  /** Scroll handler: coalesced into one recompute per frame. */
+  function onScroll(): void {
+    if (!scrollEl) return;
+    if (frame !== null) return;
+    frame = requestAnimationFrame(() => {
+      frame = null;
+      if (!scrollEl) return;
+      scrollTop = scrollEl.scrollTop;
+      viewportHeight = scrollEl.clientHeight;
+      listTop = listEl?.offsetTop ?? 0;
+    });
+  }
+
+  $effect(() => {
+    if (!scrollEl) return;
+    viewportHeight = scrollEl.clientHeight;
+    scrollTop = scrollEl.scrollTop;
+    listTop = listEl?.offsetTop ?? 0;
+  });
 
   async function retryHealth(): Promise<void> {
     retryingHealth = true;
@@ -112,7 +196,7 @@
     </div>
   </div>
 
-  <div class="scroll">
+  <div class="scroll" bind:this={scrollEl} onscroll={onScroll}>
     {#if searching && store.semanticUsed}
       <p class="semantic-hint">{t("search.semantic")}</p>
     {/if}
@@ -186,14 +270,23 @@
     {:else if store.view === "todo"}
       <TodoView notes={visible} onopen={openNote} />
     {:else}
-      <div class="list">
-        {#each visible as record (record.relPath)}
+      <!-- Windowing keeps the mounts bounded on a long list; the two spacers
+           preserve the scroll height so the scrollbar never jumps. -->
+      <div class="list" bind:this={listEl}>
+        {#if padTop > 0}
+          <div class="spacer" style:height="{padTop}px" aria-hidden="true"></div>
+        {/if}
+        {#each shown as record (record.relPath)}
           <NoteCard
             {record}
             duplicate={store.duplicatePaths.has(record.relPath)}
             onopen={() => openNote(record.relPath)}
+            onmeasure={(node) => measure(record.relPath, node)}
           />
         {/each}
+        {#if padBottom > 0}
+          <div class="spacer" style:height="{padBottom}px" aria-hidden="true"></div>
+        {/if}
       </div>
     {/if}
   </div>
@@ -369,6 +462,12 @@
   .list {
     display: flex;
     flex-direction: column;
+  }
+
+  /* Stand-in for cards scrolled out of the window: zero cost to paint, keeps
+     the scroller's height (and therefore the scrollbar) stable. */
+  .spacer {
+    flex: none;
   }
 
   .hint {

@@ -382,21 +382,3 @@ export async function assetUrlForAttachment(
   if (!isAttachmentPath(safe)) return null;
   return convertFileSrc(joinPath(root, safe));
 }
-
-/** MIME type for a stored image attachment, by extension. */
-export function imageMime(name: string): string {
-  const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
-  switch (ext) {
-    case "png":
-      return "image/png";
-    case "jpg":
-    case "jpeg":
-      return "image/jpeg";
-    case "gif":
-      return "image/gif";
-    case "webp":
-      return "image/webp";
-    default:
-      return "application/octet-stream";
-  }
-}

@@ -90,8 +90,52 @@ impl Core {
 
     /// Base64 `data:` URL of an attachment, for previewing images that are
     /// encrypted at rest (the plaintext never touches disk).
-    pub fn attachment_data_url(&self, rel: &str, name: &str, mime: &str) -> Result<String> {
+    ///
+    /// The MIME type is decided here from the bytes themselves, not taken from
+    /// the caller: a frontend that guesses wrong produces an image the webview
+    /// refuses to render, and the guess would be the only thing standing
+    /// between a mislabeled file and the renderer.
+    pub fn attachment_data_url(&self, rel: &str, name: &str) -> Result<String> {
         let bytes = self.read_attachment(rel, name)?;
+        let mime = sniff_mime(&bytes, name);
         Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+    }
+}
+
+/// Image MIME type from the file's magic bytes, falling back to its extension.
+///
+/// An encrypted attachment's ciphertext is decrypted before this runs, so the
+/// bytes always carry their real signature.
+fn sniff_mime(bytes: &[u8], name: &str) -> &'static str {
+    const SIGNATURES: &[(&[u8], &str)] = &[
+        (b"\x89PNG\r\n\x1a\n", "image/png"),
+        (b"\xff\xd8\xff", "image/jpeg"),
+        (b"GIF87a", "image/gif"),
+        (b"GIF89a", "image/gif"),
+        (b"BM", "image/bmp"),
+    ];
+    for (signature, mime) in SIGNATURES {
+        if bytes.starts_with(signature) {
+            return mime;
+        }
+    }
+    // WebP is `RIFF....WEBP`: the length field sits between the two markers.
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        return "image/webp";
+    }
+    // Nothing matched: the extension is the only remaining hint, and it is
+    // already whitelisted when the file was written.
+    match name
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        _ => "image/png",
     }
 }

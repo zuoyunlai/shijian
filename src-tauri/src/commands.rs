@@ -160,10 +160,9 @@ pub fn attachment_data_url(
     state: State<'_, AppState>,
     rel_path: String,
     name: String,
-    mime: String,
 ) -> Result<String, String> {
     crate::lock(&state.core)
-        .attachment_data_url(&rel_path, &name, &mime)
+        .attachment_data_url(&rel_path, &name)
         .map_err(to_message)
 }
 

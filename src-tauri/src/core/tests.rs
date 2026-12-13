@@ -810,13 +810,32 @@ fn encrypted_image_roundtrip() {
         c.read_attachment(&rec.rel_path, "img-1.png").unwrap(),
         payload
     );
-    let url = c
-        .attachment_data_url(&rec.rel_path, "img-1.png", "image/png")
-        .unwrap();
+    let url = c.attachment_data_url(&rec.rel_path, "img-1.png").unwrap();
     assert!(url.starts_with("data:image/png;base64,"));
 
     c.vault.lock();
     assert!(c.read_attachment(&rec.rel_path, "img-1.png").is_err());
+}
+
+#[test]
+fn attachment_mime_follows_the_bytes_not_the_extension() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    // A JPEG stored under a .png name: the webview only renders it when the
+    // data URL carries the type the bytes actually have.
+    let jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10];
+    c.save_image(&rec.rel_path, jpeg, "png").unwrap();
+    let url = c.attachment_data_url(&rec.rel_path, "img-1.png").unwrap();
+    assert!(
+        url.starts_with("data:image/jpeg;base64,"),
+        "magic bytes should win over the extension: {url}"
+    );
+    // A recognised signature also beats a nameless file.
+    let png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    c.save_image(&rec.rel_path, png, "png").unwrap();
+    let url = c.attachment_data_url(&rec.rel_path, "img-2.png").unwrap();
+    assert!(url.starts_with("data:image/png;base64,"));
 }
 
 #[test]
