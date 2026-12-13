@@ -71,6 +71,21 @@ pub fn build_context(core: &Core, rel_paths: &[String], allow_encrypted: bool) -
 
 /// 中文系统提示：只依据提供的便签回答，不编造，不知道就说不知道。
 pub fn system_message(bundle: &ContextBundle) -> ChatMessage {
+    // With no notes attached ("不附带") the grounding rules below would forbid
+    // the model from using anything it knows and order it to say it does not
+    // know — with an empty note list, that is every question. So the no-context
+    // case gets a plain assistant prompt instead.
+    if bundle.notes.is_empty() {
+        return ChatMessage {
+            role: "system".into(),
+            content: "你是「拾笺」中的笔记助理。这次用户没有附带任何便签，\
+                      请正常回答提出的问题。\
+                      不要声称引用了便签内容，也不要假装看过用户的笔记。\
+                      使用 Markdown 格式组织回答。"
+                .into(),
+        };
+    }
+
     let mut content = String::from(
         "你是「拾笺」中的笔记助理。请只依据下面提供的便签内容回答用户的问题。\n\
          要求：\n\
@@ -103,6 +118,30 @@ mod tests {
         let mut core = Core::open(dir.path(), &dir.path().join("index.sqlite")).unwrap();
         let rec = core.create(Some(body.into()), None).unwrap();
         (dir, core, rec.rel_path)
+    }
+
+    #[test]
+    fn no_context_gets_a_plain_assistant_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), &dir.path().join("index.sqlite")).unwrap();
+        // "不附带": nothing is attached, so the answer may not be grounded.
+        let empty = build_context(&core, &[], false);
+        assert!(empty.notes.is_empty());
+        let message = system_message(&empty);
+        assert!(message.content.contains("没有附带任何便签"));
+        // The grounding rules must not leak into the no-context case: they
+        // would forbid every answer that is not in the (empty) note list.
+        assert!(!message.content.contains("只依据"));
+        assert!(!message.content.contains("以下是可用便签"));
+    }
+
+    #[test]
+    fn attached_notes_keep_the_grounding_rules() {
+        let (_d, core, rel) = core_with_note("今天开会说了三件事");
+        let bundle = build_context(&core, &[rel], false);
+        let message = system_message(&bundle);
+        assert!(message.content.contains("只依据"));
+        assert!(message.content.contains("今天开会说了三件事"));
     }
 
     #[test]
