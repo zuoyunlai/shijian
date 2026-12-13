@@ -23,6 +23,28 @@
   let open = $state(false);
   let busy = $state(false);
   let root: HTMLDivElement | undefined = $state();
+  /** Whether the menu is open only because the pointer is over it. */
+  let openedByHover = $state(false);
+
+  function enterMenu(): void {
+    if (open) return;
+    open = true;
+    openedByHover = true;
+  }
+
+  function leaveMenu(): void {
+    open = false;
+    openedByHover = false;
+  }
+
+  /** A click while hovering must not close what the hover just opened. */
+  function toggle(): void {
+    if (openedByHover) {
+      openedByHover = false;
+      return;
+    }
+    open = !open;
+  }
 
   // Close on outside press or Escape; only listens while the menu is open.
   $effect(() => {
@@ -140,7 +162,13 @@
   }
 </script>
 
-<div class="menu" bind:this={root}>
+<div
+  class="menu"
+  role="none"
+  bind:this={root}
+  onmouseenter={enterMenu}
+  onmouseleave={leaveMenu}
+>
   <button
     type="button"
     class="trigger"
@@ -148,7 +176,7 @@
     aria-label={t("cardMenu.moreAria")}
     aria-haspopup="menu"
     aria-expanded={open}
-    onclick={() => (open = !open)}
+    onclick={toggle}
   >
     ⋯
   </button>
@@ -294,6 +322,18 @@
     background: var(--popover);
     color: var(--popover-foreground);
     box-shadow: var(--shadow-popover);
+  }
+
+  /* The 6px gap between trigger and popover is not part of either box, so
+     crossing it would fire `mouseleave` and close the menu on the way in.
+     This invisible bridge keeps the pointer "inside" the descendant. */
+  .popover::before {
+    content: "";
+    position: absolute;
+    top: -8px;
+    left: 0;
+    right: 0;
+    height: 8px;
   }
 
   .item {

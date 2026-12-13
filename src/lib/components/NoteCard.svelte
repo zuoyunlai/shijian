@@ -345,19 +345,11 @@
     min-height: 26px;
   }
 
-  /* Hidden until hover, and unclickable while hidden so a stray click in the
-     corner cannot pop a menu the user never saw. */
+  /* Always visible: the ⋯ is how the card menu is reached, and hiding it
+     behind a hover made the menu effectively undiscoverable. It opens on
+     hover (see CardMenu) as well as on click. */
   .menu-slot {
     display: inline-flex;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.12s ease;
-  }
-
-  .card:hover .menu-slot,
-  .card:focus-within .menu-slot {
-    opacity: 1;
-    pointer-events: auto;
   }
 
   /* Pushes the menu to the right whether or not the copy button is present. */
