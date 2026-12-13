@@ -56,10 +56,18 @@ jobs:
       - run: npm ci
       # Blocking: type errors and lint warnings must fail before packaging.
       - run: npm run check
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+      # `--all-targets` lints the test code too; without it the workflow stayed
+      # green while 17 errors sat in `#[cfg(test)]`.
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       # Blocking: the tree was normalised (eaa2431), so drift from here on is
       # a regression rather than a known state.
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - run: node scripts/check-version.mjs
+      - run: node scripts/check-i18n.mjs
+      # Dependency advisories: this app runs on the user's own machine, so an
+      # upstream vulnerability reaches them directly.
+      - run: cargo audit --manifest-path src-tauri/Cargo.toml || cargo install cargo-audit --locked && cargo audit --manifest-path src-tauri/Cargo.toml
+      - run: npm audit --audit-level=high
 
   bundle:
     name: bundle (${{ matrix.name }})
@@ -146,27 +154,25 @@ jobs:
             cp "$f" "dist/shijian_$stripped"
           done
           ls -l dist
+      - name: Write release notes from the changelog
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          node -e "
+            const fs = require('fs');
+            const version = process.argv[1];
+            const text = fs.readFileSync('CHANGELOG.md', 'utf8');
+            const start = text.indexOf('## [' + version + ']');
+            if (start === -1) { console.error('CHANGELOG.md lacks ' + version); process.exit(1); }
+            const rest = text.slice(start);
+            const next = rest.indexOf('\n## [');
+            const section = next === -1 ? rest : rest.slice(0, next);
+            fs.writeFileSync('release-body.md', section.trim() + '\n');
+          " "$VERSION"
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           name: 拾笺 ${{ github.ref_name }}
-          generate_release_notes: false
-          body: |
-            拾笺首个公开版本。
-
-            ## 功能
-            - 贴屏幕边缘的便签侧板：托盘常驻、全局热键（Ctrl+Alt+N）快速新建
-            - 便签以 Markdown 文件存放，可放入 OneDrive / 坚果云同步；本地索引支持中文搜索
-            - 记住源（Windows）：自动记录网页地址、页面标题与来源应用
-            - 时间线、分类筛选、卡片颜色、重复检测与清理、回收站
-            - 五套主题色（墨白 / 琥珀 / 苔绿 / 靛蓝 / 青莲）× 浅色 / 深色 / 跟随系统
-
-            ## 安装包
-            - **Windows**：NSIS 安装包（`*_x64-setup.exe`）
-            - **macOS**：dmg（未签名，首次打开需右键 → 打开）
-            - **Linux**：deb / AppImage（建议 X11 会话；Wayland 下贴边与全局热键受限）
-
-            ## 说明
-            macOS / Linux 暂不含「记住源」，便签其余功能完整。
+          # The release notes come from CHANGELOG.md, so the page always says
+          # what this version actually contains.
+          body_path: release-body.md
           files: dist/*
-

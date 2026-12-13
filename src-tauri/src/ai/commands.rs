@@ -1196,11 +1196,13 @@ mod tests {
 
     #[test]
     fn role_ready_requires_an_effective_model() {
-        let mut ai = AiSettings::default();
-        ai.enabled = true;
-        ai.provider = "ollama".into();
-        ai.base_url = "http://localhost:11434/v1".into();
-        ai.model = "llama3.1".into();
+        let mut ai = AiSettings {
+            enabled: true,
+            provider: "ollama".into(),
+            base_url: "http://localhost:11434/v1".into(),
+            model: "llama3.1".into(),
+            ..Default::default()
+        };
         assert!(role_config_ready(&ai, AiRoleKind::Chat));
         assert!(!role_config_ready(&ai, AiRoleKind::Embedding)); // 没配 embedding 模型
         assert!(role_config_ready(&ai, AiRoleKind::Fast)); // 回退 chat 模型
@@ -1255,11 +1257,13 @@ mod tests {
 
     #[test]
     fn the_backend_refuses_to_send_before_the_notice_is_accepted() {
-        let mut ai = AiSettings::default();
-        ai.enabled = true;
-        ai.provider = "deepseek".into();
-        ai.base_url = "https://api.deepseek.com/v1".into();
-        ai.model = "deepseek-chat".into();
+        let mut ai = AiSettings {
+            enabled: true,
+            provider: "deepseek".into(),
+            base_url: "https://api.deepseek.com/v1".into(),
+            model: "deepseek-chat".into(),
+            ..Default::default()
+        };
         let cfg = ai.role(AiRoleKind::Chat).unwrap();
         // Nothing accepted yet: the backend refuses even if the frontend
         // forgets to ask.

@@ -236,6 +236,12 @@ fn decode_nonce(encoded: &str) -> Result<[u8; 12], VaultError> {
 mod tests {
     use super::*;
 
+    /// Sets a file's modification time (the std API replaced `filetime`).
+    fn set_mtime(path: &std::path::Path, time: std::time::SystemTime) -> std::io::Result<()> {
+        let file = std::fs::File::options().write(true).open(path)?;
+        file.set_times(std::fs::FileTimes::new().set_modified(time))
+    }
+
     #[test]
     fn lock_gates_encryption() {
         let dir = tempfile::tempdir().unwrap();
@@ -345,11 +351,9 @@ mod tests {
         std::fs::write(&corrupt, b"not json").unwrap();
         let base =
             std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        let mtime = |secs: u64| {
-            filetime::FileTime::from_system_time(base + std::time::Duration::from_secs(secs))
-        };
-        filetime::set_file_mtime(&corrupt, mtime(20)).unwrap();
-        filetime::set_file_mtime(&root.join(VAULT_FILE), mtime(10)).unwrap();
+        let mtime = |secs: u64| base + std::time::Duration::from_secs(secs);
+        set_mtime(&corrupt, mtime(20)).unwrap();
+        set_mtime(&root.join(VAULT_FILE), mtime(10)).unwrap();
 
         let mut v = Vault::new(root.clone());
         v.unlock("pw").unwrap();
@@ -375,11 +379,9 @@ mod tests {
         file::create(&other, "theirs").unwrap();
         let base =
             std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        let mtime = |secs: u64| {
-            filetime::FileTime::from_system_time(base + std::time::Duration::from_secs(secs))
-        };
-        filetime::set_file_mtime(&other, mtime(20)).unwrap();
-        filetime::set_file_mtime(&root.join(VAULT_FILE), mtime(10)).unwrap();
+        let mtime = |secs: u64| base + std::time::Duration::from_secs(secs);
+        set_mtime(&other, mtime(20)).unwrap();
+        set_mtime(&root.join(VAULT_FILE), mtime(10)).unwrap();
 
         let mut v = Vault::new(root);
         v.unlock("ours").unwrap();

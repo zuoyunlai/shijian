@@ -1951,7 +1951,7 @@ mod tests {
         .unwrap();
 
         let own = d.path().join(&rec.rel_path);
-        assert!(c.is_self_write(&[own.clone()]));
+        assert!(c.is_self_write(std::slice::from_ref(&own)));
         assert!(!c.is_self_write(&[own]));
         assert!(!c.is_self_write(&[d.path().join("notes/foreign.md")]));
     }

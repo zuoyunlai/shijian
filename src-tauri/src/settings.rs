@@ -315,10 +315,12 @@ mod tests {
 
     #[test]
     fn embedding_role_inherits_chat_connection_but_keeps_its_model() {
-        let mut ai = AiSettings::default();
-        ai.provider = "siliconflow".into();
-        ai.base_url = "https://api.siliconflow.cn/v1/".into();
-        ai.model = "deepseek-chat".into();
+        let mut ai = AiSettings {
+            provider: "siliconflow".into(),
+            base_url: "https://api.siliconflow.cn/v1/".into(),
+            model: "deepseek-chat".into(),
+            ..Default::default()
+        };
         ai.embedding.model = "BAAI/bge-m3".into();
         let role = ai.role(AiRoleKind::Embedding).unwrap();
         assert_eq!(role.provider, "siliconflow");
@@ -329,8 +331,10 @@ mod tests {
 
     #[test]
     fn fast_role_falls_back_to_the_chat_model() {
-        let mut ai = AiSettings::default();
-        ai.model = "chat-m".into();
+        let mut ai = AiSettings {
+            model: "chat-m".into(),
+            ..Default::default()
+        };
         assert_eq!(ai.role(AiRoleKind::Fast).unwrap().model, "chat-m");
         ai.fast.model = "fast-m".into();
         let role = ai.role(AiRoleKind::Fast).unwrap();
@@ -359,11 +363,13 @@ mod tests {
 
     #[test]
     fn notice_ack_covers_every_role_on_the_same_provider() {
-        let mut ai = AiSettings::default();
-        ai.notice_acks = vec![notice_fingerprint(
-            "siliconflow",
-            "https://api.siliconflow.cn/v1/",
-        )];
+        let mut ai = AiSettings {
+            notice_acks: vec![notice_fingerprint(
+                "siliconflow",
+                "https://api.siliconflow.cn/v1/",
+            )],
+            ..Default::default()
+        };
         assert!(ai.notice_accepted("siliconflow", "https://api.siliconflow.cn/v1"));
         ai.notice_acks.clear();
         ai.notice_ack_for = Some(notice_fingerprint(
@@ -399,9 +405,11 @@ mod tests {
     fn roundtrip_and_ignores_unknown_keys() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
-        let mut s = AppSettings::default();
-        s.edge = Edge::Left;
-        s.hotkey = "Ctrl+Shift+S".into();
+        let s = AppSettings {
+            edge: Edge::Left,
+            hotkey: "Ctrl+Shift+S".into(),
+            ..Default::default()
+        };
         save(&p, &s).unwrap();
         let mut v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();

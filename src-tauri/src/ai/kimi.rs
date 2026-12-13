@@ -8,7 +8,6 @@
 //! 本文件的结构按官方文档实现，未做线上验证（本机没有 Kimi 的 key）。
 
 use super::client::AiError;
-use std::time::Duration;
 
 /// 联网搜索 Pro 端点。相对 `base_url`（`https://api.moonshot.cn/v1`）拼出。
 const SEARCH_PATH: &str = "/tools/search_pro";
@@ -124,13 +123,13 @@ pub async fn search(
     api_key: Option<&str>,
     query: &str,
 ) -> Result<Vec<Hit>, AiError> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(SEARCH_TIMEOUT_SECS))
-        .build()
-        .map_err(|err| AiError::Io(err.to_string()))?;
-    let mut request = client
-        .post(search_endpoint(base_url))
-        .json(&build_request(query));
+    let client = super::http::client()?;
+    let mut request = super::http::with_timeout(
+        client
+            .post(search_endpoint(base_url))
+            .json(&build_request(query)),
+        SEARCH_TIMEOUT_SECS,
+    );
     if let Some(key) = api_key {
         request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"));
     }
@@ -139,10 +138,7 @@ pub async fn search(
         .await
         .map_err(|err| AiError::Io(err.to_string()))?;
     let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|err| AiError::Io(err.to_string()))?;
+    let body = super::http::read_body(response).await?;
     if !status.is_success() {
         return Err(AiError::Http(status.as_u16(), body));
     }

@@ -367,6 +367,22 @@ export function attachmentImageRefs(markdown: string): string[] {
   return [...refs];
 }
 
+/**
+ * Absolute path of the attachment directory, and the asset URL for one image.
+ *
+ * The asset protocol is scoped to `attachments/`, so a stored image can be
+ * loaded straight from disk instead of being read into base64 and shipped
+ * over IPC — which is what the card list used to do for every image note.
+ */
+export async function assetUrlForAttachment(
+  root: string,
+  relPath: string,
+): Promise<string | null> {
+  const safe = relPath.replaceAll("\\", "/");
+  if (!isAttachmentPath(safe)) return null;
+  return convertFileSrc(joinPath(root, safe));
+}
+
 /** MIME type for a stored image attachment, by extension. */
 export function imageMime(name: string): string {
   const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();

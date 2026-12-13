@@ -749,6 +749,25 @@ mod tests {
     use super::*;
     use crate::note::Note;
 
+    /// Sets a file's modification time (the std API replaced `filetime`).
+    ///
+    /// Windows keeps directory timestamps behind the same `SetFileTime` call,
+    /// but only for a handle that asks for write access *and* carries
+    /// `FILE_FLAG_BACKUP_SEMANTICS`; without the flag opening a directory
+    /// fails with "access denied".
+    fn set_mtime(path: &std::path::Path, time: std::time::SystemTime) -> std::io::Result<()> {
+        let mut options = std::fs::File::options();
+        options.write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        let file = options.open(path)?;
+        file.set_times(std::fs::FileTimes::new().set_modified(time))
+    }
+
     #[test]
     fn is_safe_id_accepts_ulids_and_rejects_traversal() {
         assert!(is_safe_id("01JBX9Z6Q4YV7N8M3K2P1R0S5T"));
@@ -947,7 +966,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(deprecated)] // filetime >= 0.2.30 points at std::fs::set_times; the brief fixed this dev-dep.
     fn purge_older_than_keeps_recent() {
         let dir = tempfile::tempdir().unwrap();
         let s = NoteStore::new(dir.path().to_path_buf());
@@ -962,8 +980,7 @@ mod tests {
         let old_path = dir.path().join(".trash/OLD.md");
         let old_time =
             std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 24 * 3600);
-        filetime::set_file_mtime(&old_path, filetime::FileTime::from_system_time(old_time))
-            .unwrap();
+        set_mtime(&old_path, old_time).unwrap();
 
         let recent = Note {
             id: "NEW".into(),
@@ -980,7 +997,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(deprecated)] // filetime >= 0.2.30 points at std::fs::set_times; the brief fixed this dev-dep.
     fn trashing_old_note_starts_fresh_recovery_window() {
         let dir = tempfile::tempdir().unwrap();
         let s = NoteStore::new(dir.path().to_path_buf());
@@ -998,11 +1014,7 @@ mod tests {
         let old_time =
             std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 24 * 3600);
         for path in ["notes/OLD.md", "attachments/OLD"] {
-            filetime::set_file_mtime(
-                dir.path().join(path),
-                filetime::FileTime::from_system_time(old_time),
-            )
-            .unwrap();
+            set_mtime(&dir.path().join(path), old_time).unwrap();
         }
 
         s.delete_to_trash("notes/OLD.md").unwrap();

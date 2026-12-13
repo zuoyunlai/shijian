@@ -41,12 +41,29 @@ const steps = [
   },
   {
     name: "cargo clippy -D warnings",
-    cmd: "cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings",
+    // `--all-targets` also lints the test code; without it the CI stayed green
+    // while 17 errors sat in `#[cfg(test)]`.
+    cmd: "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
     blocking: true,
   },
   {
     name: "cargo fmt --check",
     cmd: "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
+    blocking: true,
+  },
+  {
+    name: "version consistency",
+    cmd: "node scripts/check-version.mjs",
+    blocking: true,
+  },
+  {
+    name: "i18n keys",
+    cmd: "node scripts/check-i18n.mjs",
+    blocking: true,
+  },
+  {
+    name: "DTO contract",
+    cmd: "node scripts/check-contract.mjs",
     blocking: true,
   },
   ...(quick

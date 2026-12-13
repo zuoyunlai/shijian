@@ -452,7 +452,7 @@ mod tests {
         let marked = "\\id=95153146-46d7-425e-938e-64672b064ea7 https://example.com";
         let cleaned = strip_sticky_markers(marked);
         assert_eq!(classify(&cleaned).as_str(), "link");
-        assert_eq!(classify(&marked).as_str(), "note");
+        assert_eq!(classify(marked).as_str(), "note");
     }
 
     #[test]

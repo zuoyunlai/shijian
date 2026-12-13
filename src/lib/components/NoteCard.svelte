@@ -10,7 +10,7 @@
   import { requestUnlock } from "$lib/stores.svelte";
   import { colorFor } from "$lib/colors";
   import { firstAttachmentImage, formatCardTime, previewText } from "$lib/format";
-  import { imageMime } from "$lib/editor";
+  import { assetUrlForAttachment, attachmentsRoot, imageMime } from "$lib/editor";
   import CardMenu from "./CardMenu.svelte";
   import { t } from "$lib/i18n.svelte";
 
@@ -59,18 +59,32 @@
       : textPreview || (imageName ? "" : t("noteCard.emptyNote")),
   );
 
-  /** Thumbnail for an image-only note, read through the backend (works for
-   * encrypted notes too: the attachment is decrypted in memory). */
+  /** Thumbnail for an image-only note. A plaintext image loads straight from
+   * the asset protocol; only an encrypted note needs the backend to decrypt
+   * it. */
   let thumb = $state<string | null>(null);
 
   $effect(() => {
     const name = imageName;
+    const hasText = textPreview;
     thumb = null;
-    if (!name) return;
+    // Only image-only notes show a thumbnail; a note with text never renders
+    // one, so fetching it was pure waste (a full read plus base64 over IPC
+    // for every card in the list).
+    if (!name || hasText) return;
     let cancelled = false;
-    attachmentDataUrl(record.relPath, name, imageMime(name))
+    const load = async () => {
+      if (record.encrypted) {
+        // Encrypted attachments live on disk as ciphertext: the backend has
+        // to decrypt them.
+        return attachmentDataUrl(record.relPath, name, imageMime(name));
+      }
+      const root = await attachmentsRoot();
+      return assetUrlForAttachment(root, `attachments/${record.note.id}/${name}`);
+    };
+    load()
       .then((url) => {
-        if (!cancelled) thumb = url;
+        if (!cancelled && url) thumb = url;
       })
       .catch(() => {
         if (!cancelled) thumb = null;
@@ -167,7 +181,7 @@
     {/if}
     {#if imageName && !locked && !textPreview}
       {#if thumb}
-        <img class="thumb" src={thumb} alt="" />
+        <img class="thumb" src={thumb} alt="" loading="lazy" decoding="async" />
       {:else}
         <span class="preview">{t("noteCard.imageOnly")}</span>
       {/if}

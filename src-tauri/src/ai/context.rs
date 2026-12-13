@@ -217,7 +217,7 @@ mod tests {
         let (_d, mut core, rel) = core_with_note("secret body");
         core.vault.configure("pw").unwrap();
         core.encrypt_note(&rel).unwrap();
-        let skipped = build_context(&core, &[rel.clone()], false);
+        let skipped = build_context(&core, std::slice::from_ref(&rel), false);
         assert!(skipped.notes.is_empty());
         assert_eq!(skipped.skipped_encrypted, 1);
         let allowed = build_context(&core, &[rel], true);
@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn unencrypted_secret_notes_are_never_sent() {
         let (_d, core, rel) = core_with_note("ghp_abcdefghijklmnopqrstuvwx1234567890");
-        let bundle = build_context(&core, &[rel.clone()], true);
+        let bundle = build_context(&core, std::slice::from_ref(&rel), true);
         assert!(bundle.notes.is_empty());
         assert_eq!(bundle.skipped_secret, 1);
         let bundle = build_context(&core, &[rel], false);

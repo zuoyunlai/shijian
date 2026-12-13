@@ -1,7 +1,5 @@
 //! OpenAI 兼容的 `/chat/completions` 客户端：请求构造、回复解析与 HTTP 调用。
 
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -233,27 +231,27 @@ pub async fn chat(params: ChatParams<'_>) -> Result<ChatReply, AiError> {
     } else {
         TIMEOUT_SECS
     };
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout))
-        .build()
-        .map_err(|err| AiError::Io(err.to_string()))?;
+    let client = super::http::client()?;
 
-    let mut request = client.post(endpoint(base_url)).json(&build_request(
-        model,
-        messages,
-        temperature,
-        max_tokens,
-        tools,
-        disable_thinking,
-        extra_body,
-    ));
+    let mut request = super::http::with_timeout(
+        client.post(endpoint(base_url)).json(&build_request(
+            model,
+            messages,
+            temperature,
+            max_tokens,
+            tools,
+            disable_thinking,
+            extra_body,
+        )),
+        timeout,
+    );
     if let Some(key) = api_key {
         request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"));
     }
 
     let response = request.send().await.map_err(map_request_error)?;
     let status = response.status().as_u16();
-    let body = response.text().await.map_err(map_request_error)?;
+    let body = super::http::read_body(response).await?;
     if !(200..300).contains(&status) {
         return Err(AiError::Http(
             status,

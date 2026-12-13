@@ -421,13 +421,18 @@ mod tests {
             std::fs::write(file, b"{}").unwrap();
         }
         let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let mtime =
-            |secs: u64| filetime::FileTime::from_system_time(base + Duration::from_secs(secs));
-        filetime::set_file_mtime(&older, mtime(0)).unwrap();
-        filetime::set_file_mtime(&latest, mtime(10)).unwrap();
+        let mtime = |secs: u64| base + Duration::from_secs(secs);
+        set_mtime(&older, mtime(0)).unwrap();
+        set_mtime(&latest, mtime(10)).unwrap();
         // 非 vault*.json 的文件更新，也不能被选中。
-        filetime::set_file_mtime(&unrelated, mtime(20)).unwrap();
+        set_mtime(&unrelated, mtime(20)).unwrap();
 
         assert_eq!(find_config(dir.path()), Some(latest));
+    }
+
+    /// Sets a file's modification time (the std API replaced `filetime`).
+    fn set_mtime(path: &Path, time: SystemTime) -> std::io::Result<()> {
+        let file = std::fs::File::options().write(true).open(path)?;
+        file.set_times(std::fs::FileTimes::new().set_modified(time))
     }
 }

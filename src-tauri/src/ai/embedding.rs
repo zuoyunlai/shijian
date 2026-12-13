@@ -1,7 +1,5 @@
 //! OpenAI 兼容的 `/embeddings` 客户端：请求构造、回复解析与 HTTP 调用。
 
-use std::time::Duration;
-
 use super::client::AiError;
 use super::config::normalize_base_url;
 
@@ -73,21 +71,21 @@ pub async fn embed(
     api_key: Option<&str>,
     inputs: &[String],
 ) -> Result<Vec<Vec<f32>>, AiError> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(TIMEOUT_SECS))
-        .build()
-        .map_err(|err| AiError::Io(err.to_string()))?;
+    let client = super::http::client()?;
 
-    let mut request = client
-        .post(endpoint(base_url))
-        .json(&build_request(model, inputs));
+    let mut request = super::http::with_timeout(
+        client
+            .post(endpoint(base_url))
+            .json(&build_request(model, inputs)),
+        TIMEOUT_SECS,
+    );
     if let Some(key) = api_key.filter(|key| !key.is_empty()) {
         request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"));
     }
 
     let response = request.send().await.map_err(map_request_error)?;
     let status = response.status().as_u16();
-    let body = response.text().await.map_err(map_request_error)?;
+    let body = super::http::read_body(response).await?;
     if !(200..300).contains(&status) {
         return Err(AiError::Http(
             status,

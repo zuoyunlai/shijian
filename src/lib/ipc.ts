@@ -28,6 +28,11 @@ export interface Note {
   encrypted?: boolean;
   /** AEAD parameters for an encrypted body; absent on plain notes. */
   crypto?: NoteCrypto | null;
+  /**
+   * Stable identity for a note that came from an import (Windows Sticky
+   * Notes). It is what makes a re-import idempotent instead of a duplicate.
+   */
+  importKey?: string | null;
 }
 
 /** Serialized as `{ alg, nonce }` with nonce in base64. */
