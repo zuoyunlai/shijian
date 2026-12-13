@@ -73,7 +73,11 @@ jobs:
       - name: Install cargo-audit
         uses: taiki-e/install-action@cargo-audit
       - name: Audit Rust dependencies
-        run: cargo audit --manifest-path src-tauri/Cargo.toml
+        # `cargo audit` has no --manifest-path; it reads Cargo.lock from the
+        # working directory. It fails on vulnerabilities and only warns on
+        # "unmaintained" notices.
+        working-directory: src-tauri
+        run: cargo audit
       # Scope to what actually ships. SvelteKit, Vite and friends are build
       # tooling: the user receives a compiled Rust binary plus static assets,
       # never these packages. Auditing them made the step red for advisories in
