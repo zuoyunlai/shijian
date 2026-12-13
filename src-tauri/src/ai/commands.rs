@@ -46,6 +46,9 @@ pub struct AiStatus {
     pub search_supported: bool,
     /// i18n key explaining why it cannot; empty when it can.
     pub search_unsupported_reason: String,
+    /// Whether the provider reports how many searches ran; when it does not, the
+    /// UI must stay silent instead of claiming nothing was searched.
+    pub search_count_supported: bool,
 }
 
 /// 对话回复，附带上下文组装时的跳过/截断统计。
@@ -272,7 +275,7 @@ fn status(state: &AppState) -> AiStatus {
     let fast_notice_accepted = fast
         .as_ref()
         .is_some_and(|cfg| ai.notice_accepted(&cfg.provider, &cfg.base_url));
-    let support = crate::ai::capability::search_support(&ai.provider);
+    let support = crate::ai::capability::search_support(&ai.provider, &ai.base_url);
     AiStatus {
         enabled: ai.enabled,
         provider: ai.provider,
@@ -289,6 +292,7 @@ fn status(state: &AppState) -> AiStatus {
         fast_notice_accepted,
         search_supported: support.native,
         search_unsupported_reason: support.reason.to_string(),
+        search_count_supported: support.reports_count,
     }
 }
 
@@ -548,19 +552,18 @@ async fn send_chat_with_tools(
         max_tokens,
         tools,
         // 联网时关掉思考，否则会变成“深度搜索”（反复搜索/开页，最多约 20 步）。
-        disable_thinking: tools.is_some(),
+        // `thinking` 是 DeepSeek 的开关，智谱不认，所以由工具形状决定而不是由 provider
+        // 字符串决定——声明了 DeepSeek 工具才关。
+        disable_thinking: tools.is_some_and(|declared| {
+            declared
+                .iter()
+                .any(|tool| tool["type"] == "deepseek_web_search")
+        }),
     })
     .await
     .map_err(|err| err.to_string())
 }
 
-/// 声明 DeepSeek 的联网搜索工具。搜索本身不额外计费，只按 token 计费。
-fn web_tools() -> Vec<serde_json::Value> {
-    vec![
-        serde_json::json!({"type": "deepseek_web_search", "name": "deepseek_web_search"}),
-        serde_json::json!({"type": "deepseek_read_url", "name": "deepseek_read_url"}),
-    ]
-}
 
 /// 基于选中的便签进行多轮对话。客户端传入的 `system` 消息会被丢弃，统一用
 /// 服务端构造的系统提示，防止绕过“只依据便签回答”的约束。
@@ -601,10 +604,11 @@ pub async fn ai_chat(
             .filter(|message| message.role != "system"),
     );
 
-    // 只有 DeepSeek 认这两件服务端工具；别的服务商会直接 400，所以按服务商
-    // 判断而不是看设置。思考模式会变成“深度搜索”，这里不开启它。
-    let enable_web = web.unwrap_or(false) && crate::ai::capability::search_support(&cfg.provider).native;
-    let tools = web_tools();
+    // 只有实现了适配器的服务商才认服务端工具；别家会直接 400，所以按能力表
+    // 判断而不是看设置。
+    let kind = crate::ai::capability::search_kind(&cfg.provider, &cfg.base_url);
+    let enable_web = web.unwrap_or(false) && kind != crate::ai::capability::SearchKind::None;
+    let tools = crate::ai::capability::tools_for(kind);
     let reply = send_chat_with_tools(
         &cfg,
         &key,

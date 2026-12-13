@@ -509,7 +509,7 @@
         {/if}
         {#if lastMeta.searches > 0}
           <span>{t("ai.searched", lastMeta.searches)}</span>
-        {:else if store.ai.web && webSupported}
+        {:else if store.ai.web && webSupported && store.ai.status?.searchCountSupported}
           <!-- The switch was on and nothing was searched. Silence here reads as
                "it searched and found nothing", which is a different claim. -->
           <span>{t("ai.searchedNone")}</span>

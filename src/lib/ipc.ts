@@ -206,6 +206,8 @@ export interface AiStatus {
   searchSupported: boolean;
   /** i18n key explaining why it cannot; empty when it can. */
   searchUnsupportedReason: string;
+  /** Whether the provider reports how many searches ran. */
+  searchCountSupported: boolean;
 }
 
 /** The frontend only ever sends user/assistant turns. */
