@@ -7,7 +7,14 @@
       "Glob",
       "Edit",
       "Write",
-      "Bash"
+      "Bash(npm run check:*)",
+      "Bash(npm test:*)",
+      "Bash(npm run build:*)",
+      "Bash(npm run dev:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(node --version)"
     ]
   }
 }

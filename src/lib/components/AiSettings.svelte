@@ -1016,7 +1016,7 @@
   /* The group's own title: the one 15px line inside the card. */
   .field > .label:first-child {
     color: var(--foreground);
-    font-size: var(--text-lg);
+    font-size: var(--text-sm);
     font-weight: 600;
   }
 

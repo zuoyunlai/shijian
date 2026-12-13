@@ -401,7 +401,7 @@
   .head > .label,
   .field > .label:not(.batch-label) {
     color: var(--foreground);
-    font-size: var(--text-lg);
+    font-size: var(--text-sm);
     font-weight: 600;
   }
 

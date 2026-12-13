@@ -604,9 +604,12 @@
   }
 
   /* The group's own title: the one 15px line inside the card. */
+  /* A group title is a landmark, not a headline: at 15px twelve of them shouted
+     the screen down. It keeps the foreground colour and the 600 weight, which
+     is what separates it from the muted labels below it. */
   .field > .label:first-child {
     color: var(--foreground);
-    font-size: var(--text-lg);
+    font-size: var(--text-sm);
     font-weight: 600;
   }
 
