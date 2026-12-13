@@ -181,6 +181,25 @@ export function classSuggestionActions(
 }
 
 /**
+ * Whether a classify verdict should be applied by encrypting the note.
+ *
+ * Encryption uses the vault key, so it is only possible with the vault open:
+ * a locked vault means the setting silently does nothing, which is why the
+ * suggestion bar stays visible either way.
+ */
+export function shouldAutoEncrypt(
+  kind: string | null,
+  opts: { enabled: boolean; vaultLocked: boolean; alreadyEncrypted: boolean },
+): boolean {
+  return (
+    kind === "secret" &&
+    opts.enabled &&
+    !opts.vaultLocked &&
+    !opts.alreadyEncrypted
+  );
+}
+
+/**
  * Auto-classify a fresh capture only once the fast provider is configured,
  * has a usable key, and its outbound notice was accepted. Otherwise the user
  * gets the manual "让 AI 判断" button.

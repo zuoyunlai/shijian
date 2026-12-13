@@ -155,6 +155,11 @@ export interface AiSettings {
   noticeAcks: string[];
   /** Re-embed a note whenever its body changes. */
   semanticAutoUpdate: boolean;
+  /**
+   * Encrypt a note as soon as the classifier calls it a secret. Off by default:
+   * a wrong guess is not reversible without the vault password.
+   */
+  autoEncryptSecret: boolean;
 }
 
 export interface AppSettings {

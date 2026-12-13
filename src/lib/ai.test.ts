@@ -12,6 +12,7 @@ import {
   noticeFingerprint,
   resultMarkdown,
   shouldAutoClassify,
+  shouldAutoEncrypt,
 } from "./ai";
 
 describe("ai helpers", () => {
@@ -115,8 +116,23 @@ describe("ai helpers", () => {
     ).toBe(true);
   });
 
-  it("only auto-classifies when the fast provider is ready and acknowledged", () => {
-    const status = (fastReady: boolean, fastNoticeAccepted: boolean) =>
+  it("only encrypts on a secret verdict, with the opt-in, and an open vault", () => {
+    const on = { enabled: true, vaultLocked: false, alreadyEncrypted: false };
+    expect(shouldAutoEncrypt("secret", on)).toBe(true);
+    // Never on a category verdict.
+    expect(shouldAutoEncrypt("link", on)).toBe(false);
+    expect(shouldAutoEncrypt(null, on)).toBe(false);
+    // Respects the switch.
+    expect(shouldAutoEncrypt("secret", { ...on, enabled: false })).toBe(false);
+    // Cannot do it without the vault key, so it does not pretend to.
+    expect(shouldAutoEncrypt("secret", { ...on, vaultLocked: true })).toBe(false);
+    // Encrypting twice would rewrite an already encrypted body.
+    expect(shouldAutoEncrypt("secret", { ...on, alreadyEncrypted: true })).toBe(
+      false,
+    );
+  });
+
+  it("only auto-classifies when the fast provider is ready and acknowledged", () => {    const status = (fastReady: boolean, fastNoticeAccepted: boolean) =>
       ({ fastReady, fastNoticeAccepted }) as AiStatus;
     expect(shouldAutoClassify(status(true, true), true)).toBe(true);
     expect(shouldAutoClassify(status(true, false), true)).toBe(false);

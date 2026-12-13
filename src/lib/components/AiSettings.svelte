@@ -47,6 +47,7 @@
   let baseUrl = $state("");
   let model = $state("");
   let allowEncrypted = $state(false);
+  let autoEncryptSecret = $state(false);
 
   /** Key entry is write-only: a stored key is never shown in the input. */
   let key = $state("");
@@ -165,6 +166,7 @@
       embedding = roleUi(settings.ai.embedding);
       fast = roleUi(settings.ai.fast);
       autoUpdate = settings.ai.semanticAutoUpdate;
+      autoEncryptSecret = settings.ai.autoEncryptSecret;
       lastEmbeddingFingerprint = noticeFingerprint(
         settings.ai.embedding.useChat
           ? settings.ai.provider
@@ -358,6 +360,11 @@
   function toggleAllowEncrypted(checked: boolean): void {
     allowEncrypted = checked;
     void persist({ allowEncrypted: checked });
+  }
+
+  function toggleAutoEncryptSecret(checked: boolean): void {
+    autoEncryptSecret = checked;
+    void persist({ autoEncryptSecret: checked });
   }
 
   async function saveKey(): Promise<void> {
@@ -701,6 +708,20 @@
       <span>{t("aiSettings.allowEncrypted")}</span>
     </label>
     <span class="hint">{t("aiSettings.allowEncryptedHint")}</span>
+
+    <label class="toggle">
+      <input
+        type="checkbox"
+        checked={autoEncryptSecret}
+        onchange={(event) =>
+          toggleAutoEncryptSecret(event.currentTarget.checked)}
+      />
+      <span>{t("aiSettings.autoEncryptSecret")}</span>
+    </label>
+    <span class="hint">{t("aiSettings.autoEncryptSecretHint")}</span>
+    {#if autoEncryptSecret}
+      <span class="hint error">{t("aiSettings.autoEncryptSecretWarning")}</span>
+    {/if}
 
     <span class="hint privacy">{t("aiSettings.privacy")}</span>
   </details>

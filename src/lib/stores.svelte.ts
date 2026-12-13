@@ -7,7 +7,7 @@ import { SvelteSet } from "svelte/reactivity";
 import { filterNotes, pinnedFirst, survivingDuplicateFlags } from "./filter";
 import type { CategoryFilter } from "./filter";
 import { applyAppearance } from "./theme";
-import { appendSummary, appendTodos, canApplyResult, mergeSearchResults, noticeAccepted, noticeFingerprint, resultMarkdown, shouldAutoClassify } from "./ai";
+import { appendSummary, appendTodos, canApplyResult, mergeSearchResults, noticeAccepted, noticeFingerprint, resultMarkdown, shouldAutoClassify, shouldAutoEncrypt } from "./ai";
 import type {
   AiStatus,
   AppSettings,
@@ -1042,6 +1042,7 @@ async function runClassify(relPath: string): Promise<void> {
     if (seq !== classSeq) return;
     store.ai.classSuggestion = { relPath, reply };
     store.ai.classPrompt = null;
+    await autoEncryptIfSecret(relPath, reply);
   } catch (error) {
     if (seq !== classSeq) return;
     // A best-effort suggestion does not raise the global error banner, but the
@@ -1056,6 +1057,29 @@ async function runClassify(relPath: string): Promise<void> {
   } finally {
     if (seq === classSeq) store.ai.classBusy = false;
   }
+}
+
+/**
+ * Encrypts a note the classifier called a secret, when the user opted in.
+ *
+ * Requires an unlocked vault: encryption needs the vault key, and doing only
+ * part of the job silently would leave the setting behaving differently
+ * depending on when the user happened to be unlocked. When it cannot run, the
+ * suggestion bar is still there, so the option is never taken away.
+ */
+async function autoEncryptIfSecret(
+  relPath: string,
+  reply: ClassifyReply | null,
+): Promise<void> {
+  const record = store.notes.find((item) => item.relPath === relPath);
+  const go = shouldAutoEncrypt(reply?.kind ?? null, {
+    enabled: store.settings?.ai.autoEncryptSecret === true,
+    // Only run when the status positively says the vault is open.
+    vaultLocked: store.ai.status?.vaultLocked !== false,
+    alreadyEncrypted: record?.note.encrypted === true,
+  });
+  if (!go) return;
+  await encryptNoteRecord(relPath);
 }
 
 /**

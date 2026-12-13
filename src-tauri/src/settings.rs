@@ -77,6 +77,10 @@ pub struct AiSettings {
     pub notice_acks: Vec<String>,
     /// Re-embed a note whenever its body changes.
     pub semantic_auto_update: bool,
+    /// Encrypt a note as soon as the classifier calls it a secret. Off by
+    /// default: encryption uses the vault key, so a wrong guess is not
+    /// reversible without the master password.
+    pub auto_encrypt_secret: bool,
 }
 
 impl AiSettings {
@@ -180,6 +184,7 @@ impl Default for AiSettings {
             fast: AiRoleSettings::default(),
             notice_acks: Vec::new(),
             semantic_auto_update: false,
+            auto_encrypt_secret: false,
         }
     }
 }
