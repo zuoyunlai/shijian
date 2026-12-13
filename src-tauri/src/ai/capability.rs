@@ -20,7 +20,7 @@
 //! charge" to one reader and "needs no credential" to another.
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Why a provider cannot search. Values are i18n keys, not sentences: the
 /// backend has no business holding user-facing copy.
@@ -196,7 +196,11 @@ mod tests {
         assert!(search_support("custom", DASHSCOPE_URL, "qwen-plus").native);
         for (provider, base, model) in [
             ("openai", "https://api.openai.com/v1", "gpt-4o"),
-            ("siliconflow", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3"),
+            (
+                "siliconflow",
+                "https://api.siliconflow.cn/v1",
+                "deepseek-ai/DeepSeek-V3",
+            ),
             ("ollama", "http://localhost:11434/v1", "llama3"),
             ("custom", "https://example.com/v1", "anything"),
         ] {
@@ -209,7 +213,12 @@ mod tests {
 
     #[test]
     fn every_unsupported_provider_carries_a_reason() {
-        for (provider, base) in [("openai", ""), ("siliconflow", ""), ("custom", ""), ("", "")] {
+        for (provider, base) in [
+            ("openai", ""),
+            ("siliconflow", ""),
+            ("custom", ""),
+            ("", ""),
+        ] {
             let support = search_support(provider, base, "");
             assert!(!support.native);
             assert!(!support.reason.is_empty(), "{provider} must explain itself");
@@ -227,7 +236,11 @@ mod tests {
     #[test]
     fn a_custom_endpoint_is_matched_by_address_not_by_provider_name() {
         assert_eq!(
-            search_kind("custom", "https://open.bigmodel.cn/api/paas/v4", "glm-4-air"),
+            search_kind(
+                "custom",
+                "https://open.bigmodel.cn/api/paas/v4",
+                "glm-4-air"
+            ),
             SearchKind::Zhipu
         );
         assert_eq!(
@@ -235,7 +248,11 @@ mod tests {
             SearchKind::None
         );
         assert_eq!(
-            search_kind("custom", "https://Open.BigModel.CN/api/paas/v4", "glm-4-air"),
+            search_kind(
+                "custom",
+                "https://Open.BigModel.CN/api/paas/v4",
+                "glm-4-air"
+            ),
             SearchKind::Zhipu
         );
     }

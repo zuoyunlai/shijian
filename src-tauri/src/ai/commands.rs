@@ -593,7 +593,6 @@ async fn send_chat_with_tools(
     .map_err(|err| err.to_string())
 }
 
-
 /// 基于选中的便签进行多轮对话。客户端传入的 `system` 消息会被丢弃，统一用
 /// 服务端构造的系统提示，防止绕过“只依据便签回答”的约束。
 #[tauri::command]
