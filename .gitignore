@@ -15,3 +15,7 @@ vite.config.ts.timestamp-*
 # Superpowers working material: screenshots and diffs from the design
 # sessions. Not part of the source tree.
 .superpowers/
+# Updater signing keys must never enter the repository: a leaked private
+# key lets anyone publish an "update" every installed copy will accept.
+*.key
+*.key.pub
