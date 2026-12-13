@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -197,15 +197,7 @@ fn write_roles(
     std::fs::create_dir_all(root)?;
     let target = root.join(AI_FILE);
     // 与 NoteStore 相同的临时文件 + rename 原子写，避免同步盘读到半个文件。
-    let mut tmp = target.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, data)?;
-    if let Err(err) = std::fs::rename(&tmp, &target) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err.into());
-    }
-    Ok(())
+    crate::fsutil::atomic_write(&target, &data).map_err(AiKeyError::Io)
 }
 
 fn map_vault_error(err: VaultError) -> AiKeyError {

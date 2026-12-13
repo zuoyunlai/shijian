@@ -20,6 +20,7 @@ const MODEL_HINT: &str = "请先配置 AI 模型";
 const USE_CHAT_HINT: &str = "该角色使用通用模型的服务商，请设置通用模型的密钥";
 const EMBEDDING_HINT: &str = "未配置语义检索模型";
 const SEMANTIC_NOTICE_HINT: &str = "请先确认语义索引的外发提示";
+const NOTICE_HINT: &str = "请先确认内容外发提示";
 /// 单次 `/embeddings` 请求最多带这么多条正文。
 const EMBED_BATCH: usize = 16;
 
@@ -533,6 +534,19 @@ fn require_enabled(ai: &AiSettings) -> Result<(), String> {
     }
 }
 
+/// 外发许可的后端闸门。
+///
+/// 前端已经弹过确认，但同意状态只存在前端的 `notice_acks` 里：任何前端
+/// 缺陷或注入脚本都能在一次请求里同时改掉它和设置本身。后端必须自己再查
+/// 一次，否则「首次外发需确认」只是一句提示，不是约束。
+fn require_notice(ai: &AiSettings, cfg: &AiRoleConfig) -> Result<(), String> {
+    if ai.notice_accepted(&cfg.provider, &cfg.base_url) {
+        Ok(())
+    } else {
+        Err(NOTICE_HINT.into())
+    }
+}
+
 /// 便签外发前的统一检查：锁定的加密便签、未允许发送的加密便签、未加密密钥
 /// 便签与空正文都拒绝。捕获判断与后续命令共用这一道闸。
 pub fn note_send_gate(record: &NoteRecord, allow_encrypted: bool) -> Result<(), String> {
@@ -619,6 +633,7 @@ pub async fn ai_chat(
         let cfg = ai
             .role(AiRoleKind::Chat)
             .ok_or_else(|| MODEL_HINT.to_string())?;
+        require_notice(&ai, &cfg)?;
         let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         let bundle = {
             let core = state.core.lock().unwrap();
@@ -727,6 +742,7 @@ pub async fn ai_organize(
         let cfg = ai
             .role(AiRoleKind::Chat)
             .ok_or_else(|| MODEL_HINT.to_string())?;
+        require_notice(&ai, &cfg)?;
         let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         let bundle = {
             let core = state.core.lock().unwrap();
@@ -760,6 +776,7 @@ pub async fn ai_extract_todos(
         let cfg = ai
             .role(AiRoleKind::Chat)
             .ok_or_else(|| MODEL_HINT.to_string())?;
+        require_notice(&ai, &cfg)?;
         let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         let bundle = {
             let core = state.core.lock().unwrap();
@@ -796,6 +813,7 @@ pub async fn ai_classify(
         let cfg = ai
             .role(AiRoleKind::Fast)
             .ok_or_else(|| MODEL_HINT.to_string())?;
+        require_notice(&ai, &cfg)?;
         let key = resolve_role_key(&state, &ai, AiRoleKind::Fast)?;
         let record = {
             let core = state.core.lock().unwrap();
@@ -843,6 +861,7 @@ pub async fn ai_translate(
         let cfg = ai
             .role(AiRoleKind::Chat)
             .ok_or_else(|| MODEL_HINT.to_string())?;
+        require_notice(&ai, &cfg)?;
         let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         let record = {
             let core = state.core.lock().unwrap();
@@ -1232,5 +1251,32 @@ mod tests {
         assert!(note_send_gate(&rec(true, "note"), true).is_err());
         assert!(note_send_gate(&rec(false, "secret"), true).is_err());
         assert!(note_send_gate(&rec(false, "note"), false).is_ok());
+    }
+
+    #[test]
+    fn the_backend_refuses_to_send_before_the_notice_is_accepted() {
+        let mut ai = AiSettings::default();
+        ai.enabled = true;
+        ai.provider = "deepseek".into();
+        ai.base_url = "https://api.deepseek.com/v1".into();
+        ai.model = "deepseek-chat".into();
+        let cfg = ai.role(AiRoleKind::Chat).unwrap();
+        // Nothing accepted yet: the backend refuses even if the frontend
+        // forgets to ask.
+        assert!(require_notice(&ai, &cfg).is_err());
+        ai.notice_acks.push(crate::settings::notice_fingerprint(
+            &cfg.provider,
+            &cfg.base_url,
+        ));
+        assert!(require_notice(&ai, &cfg).is_ok());
+        // A different endpoint is a different destination: the old consent
+        // does not carry over.
+        let other = AiRoleConfig {
+            provider: "deepseek".into(),
+            base_url: "https://api.deepseek.com/v2".into(),
+            model: "deepseek-chat".into(),
+            key_role: "chat",
+        };
+        assert!(require_notice(&ai, &other).is_err());
     }
 }

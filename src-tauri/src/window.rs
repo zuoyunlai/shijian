@@ -27,17 +27,23 @@ pub struct Rect {
 
 /// The collapsed handle: a narrow strip pinned to `edge`, vertically centered
 /// inside the work area.
-pub fn handle_rect(work: Rect, edge: Edge) -> Rect {
+///
+/// `work` is the monitor's **physical** work area and the result is physical
+/// too; `scale` converts the logical handle size into physical pixels once, so
+/// a fractional DPI never rounds twice.
+pub fn handle_rect(work: Rect, edge: Edge, scale: f64) -> Rect {
+    let width = (HANDLE_WIDTH as f64 * scale).round().max(1.0) as u32;
+    let height = (HANDLE_HEIGHT as f64 * scale).round().max(1.0) as u32;
     let x = match edge {
-        Edge::Right => work.x + work.w.saturating_sub(HANDLE_WIDTH) as i32,
+        Edge::Right => work.x + work.w.saturating_sub(width) as i32,
         Edge::Left => work.x,
     };
-    let y = work.y + (work.h.saturating_sub(HANDLE_HEIGHT) / 2) as i32;
+    let y = work.y + (work.h.saturating_sub(height) / 2) as i32;
     Rect {
         x,
         y,
-        w: HANDLE_WIDTH,
-        h: HANDLE_HEIGHT,
+        w: width,
+        h: height,
     }
 }
 
@@ -64,32 +70,38 @@ pub fn apply(window: &WebviewWindow, expanded: bool) -> tauri::Result<()> {
         return Ok(());
     };
 
-    // Monitor geometry is physical; the pure helpers are written in logical
-    // pixels so the handle stays 12px wide on high-DPI screens.
+    // Monitor geometry is physical. The handle and the panel are sized in
+    // logical pixels so they keep their intended size on high-DPI screens;
+    // the conversion is a single multiplication per edge — never a
+    // divide-then-multiply round trip, which rounded twice and left a 1px
+    // gap (or a 1px overlap into the taskbar) at 125%/150%/175% scaling.
     let scale = monitor.scale_factor();
     let work = monitor.work_area();
-    let logical_work = Rect {
-        x: (work.position.x as f64 / scale).round() as i32,
-        y: (work.position.y as f64 / scale).round() as i32,
-        w: (work.size.width as f64 / scale).round() as u32,
-        h: (work.size.height as f64 / scale).round() as u32,
+    let work_rect = Rect {
+        x: work.position.x,
+        y: work.position.y,
+        w: work.size.width,
+        h: work.size.height,
     };
+    let panel_w = (PANEL_WIDTH as f64 * scale).round().max(1.0) as u32;
     let rect = if expanded {
-        panel_rect(logical_work, edge, PANEL_WIDTH)
+        panel_rect(work_rect, edge, panel_w)
     } else {
-        handle_rect(logical_work, edge)
+        handle_rect(work_rect, edge, scale)
     };
 
-    let position = PhysicalPosition::new(
-        (rect.x as f64 * scale).round() as i32,
-        (rect.y as f64 * scale).round() as i32,
-    );
-    let size = PhysicalSize::new(
-        (rect.w as f64 * scale).round().max(1.0) as u32,
-        (rect.h as f64 * scale).round().max(1.0) as u32,
-    );
-    window.set_position(position)?;
-    window.set_size(size)?;
+    let position = PhysicalPosition::new(rect.x, rect.y);
+    let size = PhysicalSize::new(rect.w, rect.h);
+    // Collapse first (narrow), then move: shrinking while the window still
+    // spans the old width made it briefly overlap the neighbouring monitor,
+    // which raised a DPI change that re-applied the expanded geometry.
+    if expanded {
+        window.set_position(position)?;
+        window.set_size(size)?;
+    } else {
+        window.set_size(size)?;
+        window.set_position(position)?;
+    }
     Ok(())
 }
 
@@ -191,11 +203,27 @@ mod tests {
             w: 1920,
             h: 1040,
         };
-        let r = handle_rect(work, Edge::Right);
+        let r = handle_rect(work, Edge::Right, 1.0);
         assert_eq!((r.x, r.w), (1906, 14));
         assert_eq!(r.y, 440); // (1040-160)/2
-        let l = handle_rect(work, Edge::Left);
+        let l = handle_rect(work, Edge::Left, 1.0);
         assert_eq!(l.x, 0);
+    }
+
+    #[test]
+    fn fractional_dpi_never_leaves_a_gap_at_the_edge() {
+        // 150% scaling: the handle is 21 physical pixels wide and must sit
+        // flush against the right edge (no 1px gap, no overflow).
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 2880,
+            h: 1620,
+        };
+        let r = handle_rect(work, Edge::Right, 1.5);
+        assert_eq!(r.w, 21);
+        assert_eq!(r.x + r.w as i32, 2880);
+        assert!(r.x + r.w as i32 <= work.x + work.w as i32);
     }
 
     #[test]

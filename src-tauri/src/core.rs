@@ -216,8 +216,18 @@ impl Core {
                 .with_context(|| format!("create index directory {}", parent.display()))?;
         }
         let store = NoteStore::new(root.to_path_buf());
-        let index = Index::open(index_path)
-            .with_context(|| format!("open index at {}", index_path.display()))?;
+        let index = match Index::open(index_path) {
+            Ok(index) => index,
+            Err(err) => {
+                // The index is a rebuildable cache: a corrupt database must
+                // not stop the app from starting. Move the broken file aside
+                // and rebuild from the note files.
+                eprintln!("索引损坏，将重建：{err}");
+                quarantine_index(index_path);
+                Index::open(index_path)
+                    .with_context(|| format!("open index at {}", index_path.display()))?
+            }
+        };
 
         let mut core = Core {
             store,
@@ -336,6 +346,7 @@ impl Core {
             excerpt: source.excerpt,
             encrypted: source.encrypted,
             crypto: None,
+            import_key: None,
             body: String::new(),
         };
 
@@ -639,7 +650,25 @@ impl Core {
         // meant a brand-new note could never be discarded: press 新建, type
         // nothing, go back, and an empty card stayed in the list. A colour is
         // different — setting only a colour is a deliberate mark.
-        if !note.body.trim().is_empty() || note.color.is_some() {
+        // A colour is different — setting only a colour is a deliberate mark.
+        // So are the other markers: a pinned, excerpt, secret or manually
+        // filed note carries meaning the user chose, and an attachment
+        // directory means the note is not empty either.
+        let has_attachments = self
+            .store
+            .attachments_dir(&note.id)
+            .is_some_and(|dir| dir.is_dir());
+        let carries_metadata = note.color.is_some()
+            || note.pinned
+            || note.secret
+            || note.excerpt
+            || note.category_override.is_some()
+            || note.encrypted
+            || note
+                .source_url
+                .as_deref()
+                .is_some_and(|url| !url.trim().is_empty());
+        if !note.body.trim().is_empty() || carries_metadata || has_attachments {
             return Ok(false);
         }
 
@@ -666,8 +695,16 @@ impl Core {
     /// rest from being cleaned.
     pub fn purge_empty(&mut self) -> Result<usize> {
         let mut moved = 0;
-        for record in self.list() {
-            if matches!(self.discard_empty(&record.rel_path), Ok(true)) {
+        // The sweep must cover the whole library: a capped list would leave
+        // blank notes behind while reporting a clean sweep.
+        let candidates: Vec<String> = self
+            .index
+            .list_all()
+            .into_iter()
+            .map(|indexed| indexed.rel_path)
+            .collect();
+        for rel in candidates {
+            if matches!(self.discard_empty(&rel), Ok(true)) {
                 moved += 1;
             }
         }
@@ -873,7 +910,7 @@ impl Core {
         }
         let candidates: Vec<String> = self
             .index
-            .list(LIST_LIMIT)
+            .list_all()
             .into_iter()
             .filter(|indexed| {
                 !indexed.note.encrypted && (indexed.category == "secret" || indexed.note.secret)
@@ -903,7 +940,7 @@ impl Core {
         }
         let candidates: Vec<String> = self
             .index
-            .list(LIST_LIMIT)
+            .list_all()
             .into_iter()
             .filter(|indexed| indexed.note.encrypted)
             .map(|indexed| indexed.rel_path)
@@ -1023,11 +1060,34 @@ impl Core {
 
     /// Re-derives category, normalized body and content hash for every file.
     pub fn rebuild_index(&mut self) {
-        self.index.clear();
         let (loaded, _skipped) = self.store.load_all();
-        for loaded_note in loaded {
-            self.upsert(&loaded_note.rel_path, &loaded_note.note);
-        }
+        let rows: Vec<(String, Note, String, String, String)> = loaded
+            .into_iter()
+            .map(|loaded_note| {
+                let mut note = loaded_note.note;
+                // Encrypted bodies never reach SQLite, not even in a rebuild:
+                // the row keeps its metadata and a per-note sentinel hash so
+                // masked notes are not all seen as the same content.
+                if note.encrypted {
+                    let sentinel = format!("encrypted:{}", loaded_note.rel_path);
+                    note.body.clear();
+                    return (
+                        loaded_note.rel_path,
+                        note,
+                        "secret".to_owned(),
+                        String::new(),
+                        sentinel,
+                    );
+                }
+                let category = effective_category(&note).to_owned();
+                let norm_body = normalize_body(&note.body);
+                let hash = content_hash(&note.body);
+                (loaded_note.rel_path, note, category, norm_body, hash)
+            })
+            .collect();
+        // One transaction for the whole rebuild: thousands of per-note
+        // commits froze the panel for seconds under the global lock.
+        self.index.rebuild_all(&rows);
         // Notes that vanished or became encrypted must not leave vectors behind.
         self.index.prune_vectors();
         // The unlocked search cache must match what is on disk.
@@ -1289,6 +1349,23 @@ fn effective_category_for<'a>(note: &'a Note, plain_body: &'a str) -> &'a str {
 
 fn now_rfc3339() -> String {
     Local::now().to_rfc3339()
+}
+
+/// Moves a broken index database aside so a fresh one can be created.
+fn quarantine_index(index_path: &Path) {
+    let stamp = now_rfc3339().replace([':', '.'], "-");
+    for suffix in ["", "-wal", "-shm"] {
+        let path = {
+            let mut name = index_path.as_os_str().to_owned();
+            name.push(suffix);
+            PathBuf::from(name)
+        };
+        if path.exists() {
+            let mut backup = index_path.as_os_str().to_owned();
+            backup.push(format!(".corrupt-{stamp}{suffix}"));
+            let _ = std::fs::rename(&path, PathBuf::from(backup));
+        }
+    }
 }
 
 /// AAD for an attachment: its path relative to the data root.

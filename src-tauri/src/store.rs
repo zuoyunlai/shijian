@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ai::config::AI_FILE;
 use crate::note::{Note, NoteParseError, parse, serialize};
+use crate::vault;
 
 const NOTES_DIR: &str = "notes";
 const ATTACHMENTS_DIR: &str = "attachments";
@@ -281,23 +282,9 @@ impl NoteStore {
             std::fs::create_dir_all(parent)?;
         }
 
-        let file_name = target
-            .file_name()
-            .and_then(OsStr::to_str)
-            .unwrap_or("note.md");
-        let tmp = self.notes_dir().join(format!(
-            "{file_name}.{}.tmp",
-            if is_safe_id(&note.id) {
-                note.id.as_str()
-            } else {
-                "unsafe"
-            }
-        ));
-        std::fs::write(&tmp, serialize(note))?;
-        if let Err(err) = std::fs::rename(&tmp, &target) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err.into());
-        }
+        // A durable temp file plus a tolerant rename: a sync client or
+        // antivirus scanner holding the target open must not lose the edit.
+        crate::fsutil::atomic_write(&target, serialize(note).as_bytes())?;
         Ok(())
     }
 
@@ -548,6 +535,9 @@ impl NoteStore {
             &target.join(ATTACHMENTS_DIR),
             &mut copied,
         )?;
+        // The trash travels too: a migration that silently empties the recovery
+        // window loses notes the user could still have restored.
+        copy_tree(&self.trash_dir(), &target.join(TRASH_DIR), &mut copied)?;
         // The vault configuration travels with its notes: without it, copied
         // ciphertext could never be decrypted in the new directory.
         copy_vault_configs(&self.root, target, &mut copied)?;
@@ -555,6 +545,31 @@ impl NoteStore {
         // with the vault configuration above.
         copy_ai_key_file(&self.root, target, &mut copied)?;
         Ok(copied)
+    }
+
+    /// Whether `target` already holds a different vault configuration.
+    ///
+    /// Copying encrypted notes into a directory whose `vault.json` holds a
+    /// different master key produces ciphertext that can never be decrypted
+    /// again, with no warning. The migration refuses that case instead.
+    pub fn has_foreign_vault(&self, target: &Path) -> bool {
+        let source = vault::file::find_configs(&self.root);
+        let destination = vault::file::find_configs(target);
+        if source.is_empty() || destination.is_empty() {
+            return false;
+        }
+        // Same bytes = same vault (a copy of the same configuration).
+        let mut source_keys: Vec<Vec<u8>> = source
+            .iter()
+            .filter_map(|path| std::fs::read(path).ok())
+            .collect();
+        let mut destination_keys: Vec<Vec<u8>> = destination
+            .iter()
+            .filter_map(|path| std::fs::read(path).ok())
+            .collect();
+        source_keys.sort();
+        destination_keys.sort();
+        source_keys != destination_keys
     }
 
     fn has_note_with_id(&self, id: &str, excluded: &Path) -> bool {
@@ -675,7 +690,9 @@ fn copy_tree(source: &Path, target: &Path, copied: &mut usize) -> io::Result<()>
             if let Some(parent) = to.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::copy(&from, &to)?;
+            // Atomic: a crash mid-copy must not leave a truncated file that
+            // the next attempt would then skip (`!to.exists()`).
+            crate::fsutil::atomic_copy(&from, &to)?;
             *copied += 1;
         }
     }
@@ -707,7 +724,7 @@ fn copy_vault_configs(source: &Path, target: &Path, copied: &mut usize) -> io::R
         if destination.exists() {
             continue;
         }
-        std::fs::copy(&path, &destination)?;
+        crate::fsutil::atomic_copy(&path, &destination)?;
         *copied += 1;
     }
 
@@ -722,7 +739,7 @@ fn copy_ai_key_file(source: &Path, target: &Path, copied: &mut usize) -> io::Res
     if !from.is_file() || to.exists() {
         return Ok(());
     }
-    std::fs::copy(&from, &to)?;
+    crate::fsutil::atomic_copy(&from, &to)?;
     *copied += 1;
     Ok(())
 }

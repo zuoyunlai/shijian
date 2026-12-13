@@ -1,9 +1,12 @@
 mod ai;
 mod capture;
 mod classify;
+#[cfg(windows)]
+mod clipboard;
 mod commands;
 mod core;
 mod dedup;
+mod fsutil;
 mod hotkey;
 mod import;
 mod index;
@@ -178,13 +181,28 @@ fn start_auto_lock_thread(app: AppHandle) {
             let Some(state) = app.try_state::<AppState>() else {
                 return;
             };
-            let expanded = state.expanded.load(Ordering::SeqCst);
-            let start = *state.collapsed_at.lock().unwrap();
-            let minutes = state.settings.lock().unwrap().auto_lock_minutes;
-            let unlocked = state.core.lock().unwrap().vault.is_unlocked();
-            if vault::timer::should_auto_lock(unlocked && !expanded, start, Instant::now(), minutes)
-            {
-                state.core.lock().unwrap().lock();
+            // One critical section: reading the timer and locking the vault
+            // must not race a fresh unlock, which resets the same timer. The
+            // lock order is always core → collapsed_at.
+            let locked = {
+                let mut core = state.core.lock().unwrap();
+                let expanded = state.expanded.load(Ordering::SeqCst);
+                let start = *state.collapsed_at.lock().unwrap();
+                let minutes = state.settings.lock().unwrap().auto_lock_minutes;
+                let unlocked = core.vault.is_unlocked();
+                if vault::timer::should_auto_lock(
+                    unlocked && !expanded,
+                    start,
+                    Instant::now(),
+                    minutes,
+                ) {
+                    core.lock();
+                    true
+                } else {
+                    false
+                }
+            };
+            if locked {
                 // Auto-lock must also drop every role's in-memory key.
                 state.ai_session.lock().unwrap().clear();
                 let _ = app.emit("vault-locked", ());

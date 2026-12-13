@@ -1,6 +1,6 @@
 //! 语义索引的纯函数与索引辅助：模型标识、可索引便签、余弦排序与批次校验。
 
-use crate::core::{Core, LIST_LIMIT, NoteRecord};
+use crate::core::{Core, NoteRecord};
 
 use super::context::MAX_NOTE_CHARS;
 use super::vector;
@@ -20,7 +20,7 @@ pub fn model_key(provider: &str, base_url: &str, model: &str) -> String {
 /// 均被跳过，正文截断到 [`MAX_NOTE_CHARS`]。
 pub fn indexable(core: &Core) -> Vec<(String, String)> {
     core.index
-        .list(LIST_LIMIT)
+        .list_all()
         .into_iter()
         .filter(|indexed| {
             !indexed.note.encrypted

@@ -40,6 +40,14 @@ pub struct Note {
     /// AEAD parameters for an encrypted body; absent on plain notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crypto: Option<NoteCrypto>,
+    /// A stable identity for notes that came from an import.
+    ///
+    /// The key is derived from the source's own timestamp and content, so a
+    /// repeated import recognises the note again — even after it was
+    /// encrypted (the body on disk is then ciphertext) and even on a machine
+    /// in a different time zone (the key never uses a local timestamp).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_key: Option<String>,
     /// Note body, stored after the front matter rather than in the YAML.
     #[serde(skip)]
     pub body: String,
@@ -88,17 +96,20 @@ impl std::error::Error for NoteParseError {}
 
 /// Parses a note file whose front matter is delimited by the first two `---` lines.
 pub fn parse(raw: &str) -> Result<Note, NoteParseError> {
-    let normalized = raw.replace("\r\n", "\n");
+    // Windows editors (Notepad, PowerShell) may prefix a UTF-8 BOM; without
+    // stripping it the first line is `\u{feff}---` and the whole note is
+    // treated as unparsable (i.e. it silently disappears from the list).
+    let normalized = raw.trim_start_matches('\u{feff}').replace("\r\n", "\n");
 
     let mut lines = normalized.split('\n');
-    if lines.next() != Some("---") {
+    if lines.next().map(str::trim_end) != Some("---") {
         return Err(NoteParseError);
     }
 
     let rest: Vec<&str> = lines.collect();
     let close = rest
         .iter()
-        .position(|line| *line == "---")
+        .position(|line| line.trim_end() == "---")
         .ok_or(NoteParseError)?;
 
     let yaml = rest[..close].join("\n");
@@ -119,7 +130,9 @@ pub fn parse(raw: &str) -> Result<Note, NoteParseError> {
 /// Renders a note as `---\n<yaml>---\n\n<body>`.
 pub fn serialize(note: &Note) -> String {
     let yaml = serde_yaml_ng::to_string(note).expect("note serialization is infallible");
-    format!("---\n{}---\n\n{}", yaml, note.body)
+    // The file always ends with a newline, and `parse` drops exactly one, so
+    // `parse(&serialize(&n)) == n` holds even for a body ending in "\n".
+    format!("---\n{}---\n\n{}\n", yaml, note.body)
 }
 
 #[cfg(test)]
@@ -169,6 +182,37 @@ mod tests {
         let back = parse(&serialize(&n)).unwrap();
         assert_eq!(back.body, "line  ");
         assert_eq!(back, n);
+    }
+
+    #[test]
+    fn a_body_ending_in_a_newline_survives_a_roundtrip() {
+        let n = Note {
+            body: "line\n".into(),
+            ..Default::default()
+        };
+        let back = parse(&serialize(&n)).unwrap();
+        assert_eq!(back.body, "line\n");
+        assert_eq!(back, n);
+    }
+
+    #[test]
+    fn a_utf8_bom_does_not_hide_the_note() {
+        let n = Note {
+            id: "BOM".into(),
+            body: "kept".into(),
+            ..Default::default()
+        };
+        let raw = format!("\u{feff}{}", serialize(&n));
+        let back = parse(&raw).unwrap();
+        assert_eq!(back.body, "kept");
+        assert_eq!(back.id, "BOM");
+    }
+
+    #[test]
+    fn a_delimiter_with_trailing_spaces_still_closes_the_front_matter() {
+        let raw = "---\nid: X\n---   \n\nbody\n";
+        let back = parse(raw).unwrap();
+        assert_eq!(back.body, "body");
     }
 
     #[test]

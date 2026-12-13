@@ -31,7 +31,11 @@ fn vault_message(err: VaultError) -> String {
 
 /// Starts auto-lock timing after an unlock, unless the panel is expanded
 /// (an expanded panel never auto-locks).
-fn start_auto_lock_if_collapsed(state: &State<'_, AppState>) {
+///
+/// The caller must hold the core lock: resetting the timer has to be atomic
+/// with the unlock itself, or the timer thread can lock a vault that was
+/// just opened.
+fn start_auto_lock_if_collapsed(state: &AppState) {
     if !state.expanded.load(std::sync::atomic::Ordering::SeqCst) {
         *state.collapsed_at.lock().unwrap() = Some(std::time::Instant::now());
     }
@@ -239,31 +243,31 @@ pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
 
 /// 首次设置主密码：创建 `vault.json` 并立即解锁。
 #[tauri::command]
-pub fn vault_set_password(state: State<'_, AppState>, password: String) -> Result<(), String> {
+pub async fn vault_set_password(app: tauri::AppHandle, password: String) -> Result<(), String> {
     if password.chars().count() < MIN_PASSWORD_LEN {
         return Err(format!("主密码至少需要 {MIN_PASSWORD_LEN} 个字符"));
     }
-    state
-        .core
-        .lock()
-        .unwrap()
-        .vault
-        .configure(&password)
-        .map_err(vault_message)?;
-    start_auto_lock_if_collapsed(&state);
-    Ok(())
+    // Argon2id runs 64 MiB × 3 rounds; on the main thread it freezes the
+    // panel, the tray and the hotkey for a noticeable moment.
+    run_blocking(app, move |state| {
+        let mut core = state.core.lock().unwrap();
+        core.vault.configure(&password).map_err(vault_message)?;
+        start_auto_lock_if_collapsed(state);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn vault_unlock(state: State<'_, AppState>, password: String) -> Result<(), String> {
-    state
-        .core
-        .lock()
-        .unwrap()
-        .unlock(&password)
-        .map_err(vault_message)?;
-    start_auto_lock_if_collapsed(&state);
-    Ok(())
+pub async fn vault_unlock(app: tauri::AppHandle, password: String) -> Result<(), String> {
+    // Unlocking derives the key (slow) and then decrypts every note.
+    run_blocking(app, move |state| {
+        let mut core = state.core.lock().unwrap();
+        core.unlock(&password).map_err(vault_message)?;
+        start_auto_lock_if_collapsed(state);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -275,21 +279,25 @@ pub fn vault_lock(state: State<'_, AppState>) {
 
 /// 修改主密码：只重新包裹 VMK，不重加密任何便签。
 #[tauri::command]
-pub fn vault_change_password(
-    state: State<'_, AppState>,
+pub async fn vault_change_password(
+    app: tauri::AppHandle,
     old_password: String,
     new_password: String,
 ) -> Result<(), String> {
     if new_password.chars().count() < MIN_PASSWORD_LEN {
         return Err(format!("主密码至少需要 {MIN_PASSWORD_LEN} 个字符"));
     }
-    state
-        .core
-        .lock()
-        .unwrap()
-        .vault
-        .change_password(&old_password, &new_password)
-        .map_err(vault_message)
+    // Two derivations in a row.
+    run_blocking(app, move |state| {
+        state
+            .core
+            .lock()
+            .unwrap()
+            .vault
+            .change_password(&old_password, &new_password)
+            .map_err(vault_message)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -314,24 +322,31 @@ pub fn decrypt_note(state: State<'_, AppState>, rel_path: String) -> Result<Note
 
 /// 批量加密密钥类便签（需解锁）。
 #[tauri::command]
-pub fn batch_encrypt(state: State<'_, AppState>) -> Result<BatchResult, String> {
-    state
-        .core
-        .lock()
-        .unwrap()
-        .batch_encrypt()
-        .map_err(to_message)
+pub async fn batch_encrypt(app: tauri::AppHandle) -> Result<BatchResult, String> {
+    // Every note is re-encrypted; this is minutes of work on a big library.
+    run_blocking(app, |state| {
+        state
+            .core
+            .lock()
+            .unwrap()
+            .batch_encrypt()
+            .map_err(to_message)
+    })
+    .await
 }
 
 /// 批量解密（需解锁）。
 #[tauri::command]
-pub fn batch_decrypt(state: State<'_, AppState>) -> Result<BatchResult, String> {
-    state
-        .core
-        .lock()
-        .unwrap()
-        .batch_decrypt()
-        .map_err(to_message)
+pub async fn batch_decrypt(app: tauri::AppHandle) -> Result<BatchResult, String> {
+    run_blocking(app, |state| {
+        state
+            .core
+            .lock()
+            .unwrap()
+            .batch_decrypt()
+            .map_err(to_message)
+    })
+    .await
 }
 
 /// Writes sensitive text to the clipboard and, when the setting is on, clears
@@ -342,12 +357,7 @@ pub fn copy_sensitive(
     state: State<'_, AppState>,
     text: String,
 ) -> Result<(), String> {
-    use tauri_plugin_clipboard_manager::ClipboardExt;
-
-    let clipboard = app.clipboard();
-    clipboard
-        .write_text(text.clone())
-        .map_err(|err| format!("写入剪贴板失败：{err}"))?;
+    write_clipboard(&app, &text)?;
 
     let clear_enabled = state.settings.lock().unwrap().clipboard_clear;
     if !clear_enabled || text.is_empty() {
@@ -355,6 +365,7 @@ pub fn copy_sensitive(
     }
 
     std::thread::spawn(move || {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
         std::thread::sleep(CLIPBOARD_CLEAR_AFTER);
         let clipboard = app.clipboard();
         let current = clipboard.read_text().unwrap_or_default();
@@ -363,6 +374,27 @@ pub fn copy_sensitive(
         }
     });
     Ok(())
+}
+
+/// Writes sensitive text to the clipboard.
+///
+/// On Windows the text and three privacy flags (`CanIncludeInClipboardHistory`,
+/// `CanUploadToCloudClipboard`, `ExcludeClipboardContentFromMonitorProcessing`)
+/// go into the same clipboard transaction, so `Win+V`, the cloud clipboard and
+/// clipboard monitors never see the secret. Elsewhere the ordinary write is
+/// used.
+fn write_clipboard(_app: &tauri::AppHandle, text: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        crate::clipboard::write_sensitive(text)
+    }
+    #[cfg(not(windows))]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        app.clipboard()
+            .write_text(text.to_owned())
+            .map_err(|err| format!("写入剪贴板失败：{err}"))
+    }
 }
 
 #[tauri::command]
@@ -499,22 +531,29 @@ pub fn scan_health(state: State<'_, AppState>) -> ScanHealthDto {
 /// The index is a cache: if it cannot be read, rebuilding it from `notes/*.md`
 /// restores search, duplicates and the timeline without touching any content.
 #[tauri::command]
-pub fn rebuild_index(state: State<'_, AppState>) -> ScanHealthDto {
-    let mut core = state.core.lock().unwrap();
-    core.rebuild_index();
-    core.health()
+pub async fn rebuild_index(app: tauri::AppHandle) -> ScanHealthDto {
+    // Reads every note file from disk.
+    run_blocking(app, |state| {
+        let mut core = state.core.lock().unwrap();
+        core.rebuild_index();
+        core.health()
+    })
+    .await
 }
 
 /// Reports what importing from the Windows Sticky Notes app would do.
 /// Writes nothing.
 #[tauri::command]
-pub fn snt_probe(
-    state: State<'_, AppState>,
+pub async fn snt_probe(
+    app: tauri::AppHandle,
     db_path: Option<String>,
 ) -> Result<crate::import::snt::SntProbe, String> {
-    let path = db_path.as_deref().map(std::path::Path::new);
-    let core = state.core.lock().unwrap();
-    crate::import::snt::probe(&core, path).map_err(to_message)
+    run_blocking(app, move |state| {
+        let core = state.core.lock().unwrap();
+        crate::import::snt::probe(&core, db_path.as_deref().map(std::path::Path::new))
+            .map_err(to_message)
+    })
+    .await
 }
 
 /// Imports the notes from the Windows Sticky Notes app.
@@ -522,16 +561,17 @@ pub fn snt_probe(
 /// Read-only on the source database, idempotent across repeats, and the only
 /// thing it writes is new Markdown notes under the current data directory.
 #[tauri::command]
-pub fn snt_import(
+pub async fn snt_import(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
     db_path: Option<String>,
 ) -> Result<crate::import::snt::SntImportReport, String> {
-    let path = db_path.as_deref().map(std::path::Path::new);
-    let report = {
+    // Copies the source database and writes a note per row.
+    let report = run_blocking(app.clone(), move |state| {
         let mut core = state.core.lock().unwrap();
-        crate::import::snt::import(&mut core, path).map_err(to_message)?
-    };
+        crate::import::snt::import(&mut core, db_path.as_deref().map(std::path::Path::new))
+            .map_err(to_message)
+    })
+    .await?;
     // New notes must show up without waiting for the debounced watcher.
     let _ = app.emit("notes-changed", ());
     Ok(report)
@@ -562,13 +602,32 @@ pub async fn init_data_dir(
     match mode.as_str() {
         "use" => {}
         "migrate" => {
-            state
-                .core
-                .lock()
-                .unwrap()
-                .store
-                .copy_store_to(&target)
-                .map_err(|err| format!("迁移便签失败：{err}"))?;
+            let current = state.root.lock().unwrap().clone();
+            // Copying a directory into itself (or into its own subdirectory)
+            // recurses until the disk fills up.
+            if same_or_inside(&current, &target) {
+                return Err("不能把数据目录迁移到它自己或它的子目录里".into());
+            }
+            let target_for_copy = target.clone();
+            let foreign = run_blocking(app.clone(), move |state| {
+                let core = state.core.lock().unwrap();
+                if core.store.has_foreign_vault(&target_for_copy) {
+                    // Copying ciphertext into a directory with another master
+                    // key would make those notes permanently unreadable.
+                    Ok(true)
+                } else {
+                    core.store
+                        .copy_store_to(&target_for_copy)
+                        .map(|_| false)
+                        .map_err(|err| format!("迁移便签失败：{err}"))
+                }
+            })
+            .await?;
+            if foreign {
+                return Err(
+                    "目标目录已有另一套保险箱密码，不能直接合并迁移；请先解密全部便签或换一个空目录".into(),
+                );
+            }
         }
         other => return Err(format!("未知的数据目录模式：{other}")),
     }
@@ -626,6 +685,34 @@ pub async fn init_data_dir(
 #[tauri::command]
 pub fn finish_quit(app: tauri::AppHandle) {
     app.exit(0);
+}
+
+/// Whether `target` is `base` itself or lives inside it.
+fn same_or_inside(base: &std::path::Path, target: &std::path::Path) -> bool {
+    let normalize =
+        |path: &std::path::Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let base = normalize(base);
+    let target = normalize(target);
+    target == base || target.starts_with(&base)
+}
+
+/// Runs a blocking command body on a worker thread.
+///
+/// Tauri runs a synchronous command on the main thread, so a command that
+/// derives a key, walks the whole library or copies a database would freeze
+/// the panel, the tray and the global hotkey while it works. The body still
+/// takes the same locks; it simply does not run on the UI thread.
+async fn run_blocking<F, R>(app: tauri::AppHandle, body: F) -> R
+where
+    F: FnOnce(&AppState) -> R + Send + 'static,
+    R: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        body(&state)
+    })
+    .await
+    .unwrap_or_else(|err| panic!("后台任务失败：{err}"))
 }
 #[cfg(test)]
 mod tests {

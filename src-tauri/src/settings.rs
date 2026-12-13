@@ -270,19 +270,7 @@ pub fn save(path: &Path, s: &AppSettings) -> std::io::Result<()> {
     }
 
     let data = serde_json::to_string_pretty(s).map_err(std::io::Error::other)?;
-
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-
-    std::fs::write(&tmp, data)?;
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(err) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(err)
-        }
-    }
+    crate::fsutil::atomic_write(path, data.as_bytes())
 }
 
 #[cfg(test)]

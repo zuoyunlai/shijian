@@ -190,11 +190,14 @@ fn theme_color(theme: Option<&str>) -> Option<String> {
     }
 }
 
-/// Identity used to keep repeated imports idempotent: the note's own creation
-/// time plus the hash of its normalised body. Sticky Notes rows have no stable
-/// business key across app versions, so content plus time is the reliable pair.
-fn note_key(created: &str, body: &str) -> String {
-    format!("{created}|{}", content_hash(body))
+/// Identity used to keep repeated imports idempotent.
+///
+/// The key is built from the source's raw .NET ticks (a timezone-independent
+/// instant) plus the hash of the imported body. Sticky Notes rows have no
+/// stable business key across app versions, so content plus time is the
+/// reliable pair — as long as the time is the source's, not the local clock's.
+fn note_key(ticks: i64, body: &str) -> String {
+    format!("{}|{}", ticks, content_hash(body))
 }
 
 /// The body as it will be stored: trailing whitespace trimmed, nothing else.
@@ -258,12 +261,21 @@ fn is_guid_bytes(bytes: &[u8]) -> bool {
 }
 
 /// Keys of everything already in the library.
+///
+/// Imported notes carry their key in the front matter, so they are still
+/// recognised after the body was encrypted. Notes that predate the key fall
+/// back to the legacy content hash.
 fn existing_keys(core: &Core) -> HashSet<String> {
     let (loaded, _) = core.store.load_all();
-    loaded
-        .iter()
-        .map(|item| note_key(&item.note.created, &item.note.body))
-        .collect()
+    let mut keys: HashSet<String> = HashSet::new();
+    for item in loaded {
+        if let Some(key) = &item.note.import_key {
+            keys.insert(key.clone());
+        } else {
+            keys.insert(note_key(0, &item.note.body));
+        }
+    }
+    keys
 }
 
 fn has_url(text: &str) -> bool {
@@ -286,10 +298,7 @@ pub fn probe(core: &Core, db: Option<&Path>) -> Result<SntProbe> {
             if body.trim().is_empty() {
                 return false;
             }
-            match created_of(note) {
-                Some(created) => seen.contains(&note_key(&created, &body)),
-                None => false,
-            }
+            seen.contains(&note_key(note.created_ticks, &body))
         })
         .count();
 
@@ -322,8 +331,8 @@ pub fn import(core: &mut Core, db: Option<&Path>) -> Result<SntImportReport> {
         // A missing timestamp still imports; it just cannot take part in the
         // idempotency check, so it is keyed by the moment of import instead.
         let created = created_of(source).unwrap_or_else(now_rfc3339);
-        let key = note_key(&created, &body);
-        if !seen.insert(key) {
+        let key = note_key(source.created_ticks, &body);
+        if !seen.insert(key.clone()) {
             report.skipped_duplicate += 1;
             continue;
         }
@@ -335,6 +344,9 @@ pub fn import(core: &mut Core, db: Option<&Path>) -> Result<SntImportReport> {
             updated,
             source_app: Some(SOURCE_APP.to_owned()),
             color: theme_color(source.theme.as_deref()),
+            // The key travels with the note, so a second import recognises it
+            // even after the body was encrypted.
+            import_key: Some(key),
             body,
             ..Default::default()
         };

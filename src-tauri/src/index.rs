@@ -68,6 +68,16 @@ impl Index {
     }
 
     fn init(conn: Connection) -> rusqlite::Result<Index> {
+        // WAL keeps readers (the UI) from blocking the writer (an autosave),
+        // `busy_timeout` absorbs the short locks an antivirus or a sync
+        // client takes, and `secure_delete` overwrites the plaintext a note
+        // leaves behind when it is encrypted or deleted.
+        let _ = conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA secure_delete = ON;",
+        );
         conn.execute_batch(SCHEMA)?;
         Self::migrate(&conn)?;
         Ok(Index { conn })
@@ -190,6 +200,58 @@ impl Index {
         }
     }
 
+    /// Replaces the whole note table in one transaction.
+    ///
+    /// A rebuild used to open one transaction per note, so a thousand notes
+    /// meant a thousand commits and thousands of fsyncs — the panel froze for
+    /// seconds under the global lock. One transaction is both faster and
+    /// atomic: readers see either the old index or the new one.
+    pub fn rebuild_all(&self, rows: &[(String, Note, String, String, String)]) {
+        if let Err(e) = self.try_rebuild_all(rows) {
+            eprintln!("索引重建失败: {e}");
+        }
+    }
+
+    fn try_rebuild_all(
+        &self,
+        rows: &[(String, Note, String, String, String)],
+    ) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM notes_fts", [])?;
+        tx.execute("DELETE FROM notes", [])?;
+        for (rel, note, category, norm_body, content_hash) in rows {
+            tx.execute(
+                "INSERT INTO notes_fts(path, body, source_title) VALUES (?1, ?2, ?3)",
+                params![rel, note.body, note.source_title],
+            )?;
+            tx.execute(
+                "INSERT INTO notes(path, id, created, updated, source_url, source_title, \
+                 source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted, excerpt, category_override) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                params![
+                    rel,
+                    note.id,
+                    note.created,
+                    note.updated,
+                    note.source_url,
+                    note.source_title,
+                    note.source_app,
+                    note.color,
+                    note.pinned,
+                    note.secret,
+                    note.body,
+                    norm_body,
+                    content_hash,
+                    category,
+                    note.encrypted,
+                    note.excerpt,
+                    note.category_override
+                ],
+            )?;
+        }
+        tx.commit()
+    }
+
     fn try_clear(&self) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM notes_fts", [])?;
@@ -305,6 +367,18 @@ impl Index {
                  ORDER BY n.updated DESC, n.path ASC LIMIT ?1"
             ),
             params![limit as i64],
+        )
+    }
+
+    /// Every indexed note, without a limit.
+    ///
+    /// Batch operations must never stop at an arbitrary cap: encrypting only
+    /// the first 10,000 notes would leave the rest in plaintext while the
+    /// report claims everything was handled.
+    pub fn list_all(&self) -> Vec<IndexedNote> {
+        self.query_notes(
+            &format!("SELECT {SELECT_COLUMNS} FROM notes n ORDER BY n.updated DESC, n.path ASC"),
+            [],
         )
     }
 
