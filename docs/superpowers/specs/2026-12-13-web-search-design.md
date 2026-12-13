@@ -53,6 +53,7 @@ DeepSeek 的 `thinking` 字段**省略时默认开启**。开着思考 + `deepse
 | **Kimi** | 独立接口 `POST /v1/tools/search`、`/v1/tools/search_pro`、`/v1/tools/fetch` | **App 自己搜** | 否 | 按接口计费 | [联网搜索最佳实践](https://platform.kimi.com/docs/guide/best-practices-for-web-search) |
 | **OpenRouter** | 模型名后加 `:online`，如 `openai/gpt-5.2:online` | 网关侧插件，**模型无关** | 否（用同一个 key） | 按搜索传递计费 | [Web Search](https://openrouter.ai/docs/guides/features/plugins/web-search) |
 | **MiniMax** | `tools:[{"type":"web_search"}]`（Responses）或 `{"type":"web_search_20250305","name":"web_search"}`（Messages） | 服务端工具，但**仅限两条非聊天协议** | 否 | **未核实**（文档未列计费） | [服务端工具（Beta）](https://platform.minimax.net.cn/docs/guides/server-tools) |
+| **OpenAI（Chat Completions 路线）** | 顶层 `web_search_options: {}`，**且模型必须是 `gpt-5-search-api`** | 顶层字段，不是 `tools`；返回 `annotations[].url_citation` | 否 | 按搜索计费 | [Web search](https://platform.openai.com/docs/guides/tools-web-search) |
 
 **四家四种形态**，这是本文最重要的一条结论：
 
@@ -71,7 +72,6 @@ OpenRouter ───→ 又一条：同一个 /chat/completions，靠模型名�
 | 对象 | 情况 |
 |---|---|
 | **Anthropic / Claude** | `docs.anthropic.com` 被跳转到 `claude.com/app-unavailable-in-region`，区域封锁，无法读取。服务端工具的具体类型名、版本号、返回结构**全部未核实** |
-| **OpenAI 原生** | 本次未查。已知其聊天补全路径（`/chat/completions`）之外另有 Responses API，但 `web_search` 工具的确切参数与返回结构未核实 |
 | **豆包 / 火山方舟** | 未查得官方文档 |
 
 > 这几家要支持时，**先取到官方文档再动手**。凭记忆写第三方 API 是本项目已经付过代价的错误模式。
@@ -255,7 +255,7 @@ baseUrl: https://openrouter.ai/api/v1
 
 | 服务商 | 需要的协议 | 备注 |
 |---|---|---|
-| **OpenAI 原生** | Responses API（`/v1/responses`） | `web_search` 工具，参数形态**未核实** |
+| **OpenAI（完整能力）** | Responses API（`/v1/responses`） | 只有这条能拿到域过滤、来源列表、是否强制搜等控制；`/chat/completions` 那条已实现，但仅限 `gpt-5-search-api` |
 | **Anthropic / Claude** | Messages API（`/v1/messages`） | 工具类型 `web_search_20250305`，由 MiniMax 文档间接印证（官方原文仍未读到） |
 | **MiniMax** | Responses 或 Messages | 服务端工具 Beta；计费未核实 |
 
@@ -323,8 +323,8 @@ OpenAI Responses API 与 Anthropic Messages API 都是**与现有 `/chat/complet
 ## 附：本文的证据边界
 
 - 本仓库行号：`0a9b592` 上重新 grep
-- 第三方能力：标注出处的那六条（DeepSeek / GLM / Qwen / Kimi / MiniMax / OpenRouter）经过官方文档核实
-- Anthropic / OpenAI 原生 / 豆包：**未核实**，本文不对其参数形态作任何断言；
+- 第三方能力：标注出处的那七条（DeepSeek / GLM / Qwen / Kimi / MiniMax / OpenAI / OpenRouter）经过官方文档核实
+- Anthropic / 豆包：**未核实**，本文不对其参数形态作任何断言；
   Anthropic 的工具类型名 `web_search_20250305` 来自 MiniMax 文档的间接印证，标注为「间接」而非「已核实」
 - 计费数字来自官方定价页，可能变动，实现前需复核
 - 第三节的参考实现：读的是**本机安装的源码** `%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-free-search`

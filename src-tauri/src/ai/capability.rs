@@ -40,6 +40,8 @@ pub enum SearchKind {
     Qwen,
     /// Kimi：没有服务端工具，拾笺自己先调它的搜索接口。
     Kimi,
+    /// OpenAI：只有专用搜索模型认 `web_search_options`。
+    OpenAI,
 }
 
 /// How to ask one provider for a search. Either channel may be empty.
@@ -85,6 +87,15 @@ fn is_kimi(base_url: &str) -> bool {
     url.contains("moonshot") || url.contains("api.kimi.com")
 }
 
+/// OpenAI 唯一支持在 Chat Completions 上搜索的模型族。
+///
+/// 官方文档写明 Chat Completions「只支持专用搜索模型」：`gpt-4o-search-preview`
+/// 一批已于 2026-07-23 关停，剩下的入口就是 `gpt-5-search-api`（可带日期后缀）。
+/// 给别的模型发 `web_search_options` 会被拒，所以这里必须按模型名判断。
+fn is_openai_search_model(model: &str) -> bool {
+    model.to_ascii_lowercase().starts_with("gpt-5-search-api")
+}
+
 /// Which server-side search this connection can use.
 ///
 /// The base URL and the model are both part of the answer:
@@ -102,6 +113,14 @@ pub fn search_kind(provider: &str, base_url: &str, model: &str) -> SearchKind {
             SearchKind::Qwen
         }
         "custom" if is_kimi(base_url) => SearchKind::Kimi,
+        // 官方端点与本机自建的兼容端点都算：判断依据是「发到哪 + 用哪个模型」。
+        "openai" | "custom"
+            if is_openai_search_model(model)
+                && (provider == "openai"
+                    || base_url.to_ascii_lowercase().contains("api.openai.com")) =>
+        {
+            SearchKind::OpenAI
+        }
         _ => SearchKind::None,
     }
 }
@@ -136,6 +155,13 @@ pub fn search_support(provider: &str, base_url: &str, model: &str) -> SearchSupp
             native: true,
             reason: "",
             reports_count: true,
+        },
+        // OpenAI 的 Chat Completions 搜索不回报次数（不像 DeepSeek 有
+        // `server_tool_use.tool_search`），所以界面不能替它下"没搜"的结论。
+        SearchKind::OpenAI => SearchSupport {
+            native: true,
+            reason: "",
+            reports_count: false,
         },
     }
 }
@@ -178,6 +204,11 @@ pub fn declaration_for(kind: SearchKind) -> Declaration {
         },
         // Kimi 不需要在聊天请求里声明任何东西：搜索发生在调用它之前。
         SearchKind::Kimi => Declaration::default(),
+        // OpenAI 的 Chat Completions 搜索是顶层字段，不是 tools。
+        SearchKind::OpenAI => Declaration {
+            tools: Vec::new(),
+            body: vec![("web_search_options", json!({}))],
+        },
     }
 }
 
@@ -330,5 +361,50 @@ mod tests {
         let support = search_support("custom", "https://api.moonshot.cn/v1", "kimi-k3");
         assert!(support.native);
         assert!(support.reports_count);
+    }
+
+    #[test]
+    fn openai_search_needs_the_dedicated_model_not_just_the_provider() {
+        // 只有专用搜索模型认 `web_search_options`。
+        assert_eq!(
+            search_kind("openai", "https://api.openai.com/v1", "gpt-5-search-api"),
+            SearchKind::OpenAI
+        );
+        // 带日期后缀的同一族也算。
+        assert_eq!(
+            search_kind(
+                "openai",
+                "https://api.openai.com/v1",
+                "gpt-5-search-api-2025-10-01"
+            ),
+            SearchKind::OpenAI
+        );
+        // 普通模型不行：给它发这个字段会被拒。
+        assert_eq!(
+            search_kind("openai", "https://api.openai.com/v1", "gpt-6.3-astra"),
+            SearchKind::None
+        );
+        // 名字对但打到别人家的端点，也不是 OpenAI。
+        assert_eq!(
+            search_kind("custom", "https://example.com/v1", "gpt-5-search-api"),
+            SearchKind::None
+        );
+    }
+
+    #[test]
+    fn openai_asks_with_web_search_options_and_no_tools() {
+        let declared = declaration_for(SearchKind::OpenAI);
+        assert!(declared.tools.is_empty());
+        assert_eq!(declared.body.len(), 1);
+        assert_eq!(declared.body[0].0, "web_search_options");
+        // 文档里的写法就是一个空对象。
+        assert_eq!(declared.body[0].1, json!({}));
+    }
+
+    #[test]
+    fn openai_does_not_report_a_search_count_so_the_ui_must_stay_quiet() {
+        let support = search_support("openai", "https://api.openai.com/v1", "gpt-5-search-api");
+        assert!(support.native);
+        assert!(!support.reports_count);
     }
 }

@@ -67,6 +67,7 @@ v0.1.x 旧版本编辑该目录**——旧版本保存时会丢掉加密字段�
 | **智谱 GLM** | 服务商选「自定义」，baseUrl 填 `https://open.bigmodel.cn/api/paas/v4` | 按次计费（约 0.01–0.05 元/次）；来源以 `[来源：ref_1]` 形式写在正文里，暂不能变成链接 |
 | **阿里 Qwen** | 服务商选「自定义」，baseUrl 填 `https://dashscope.aliyuncs.com/compatible-mode/v1`，模型名以 `qwen` 开头 | 按次计费；同上，来源为正文标记 |
 | **Kimi** | 服务商选「自定义」，baseUrl 填 `https://api.moonshot.cn/v1` | 由拾笺先调它的搜索接口再问答，按次计费；答案带可点击来源 |
+| **OpenAI** | 服务商选 OpenAI，**模型名必须是 `gpt-5-search-api`** | 搜索由服务商执行，按搜索计费；答案带可点击来源。普通模型（如 `gpt-6.3-astra`）不支持这条路 |
 | **GPT / Claude** | 服务商选「自定义」，baseUrl 填 `https://openrouter.ai/api/v1`，**模型名后加 `:online`**（如 `openai/gpt-5.2:online`） | 搜索由网关完成，按搜索传递计费；拾笺读不到搜索次数，界面不显示「搜索 N 次」 |
 
 其他服务商（SiliconFlow / OpenAI 原生 / Ollama 等）的联网开关会显示为**禁用**并说明原因——
