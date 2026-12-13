@@ -38,8 +38,27 @@
     cursor: pointer;
   }
 
+  /* A 14px strip is easy to lose against a dark desktop, and the handle is the
+     only way back to the panel once it collapses. The edge facing the screen
+     gets a full-strength line so the strip reads as a deliberate tab rather
+     than as part of whatever window is underneath. */
+  .handle::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    inset-inline-start: 0;
+    width: 2px;
+    background: var(--primary-foreground);
+    opacity: 0.9;
+  }
+
   .handle:hover {
     filter: brightness(1.05);
+  }
+
+  .handle:hover::after {
+    opacity: 1;
   }
 
   .handle:focus-visible {

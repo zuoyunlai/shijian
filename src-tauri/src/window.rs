@@ -9,7 +9,7 @@ use crate::AppState;
 use crate::settings::Edge;
 
 /// Width of the collapsed handle, in logical pixels.
-pub const HANDLE_WIDTH: u32 = 12;
+pub const HANDLE_WIDTH: u32 = 14;
 /// Height of the collapsed handle, in logical pixels.
 pub const HANDLE_HEIGHT: u32 = 160;
 /// Width of the expanded panel, in logical pixels.
@@ -168,7 +168,7 @@ mod tests {
             h: 1040,
         };
         let r = handle_rect(work, Edge::Right);
-        assert_eq!((r.x, r.w), (1908, 12));
+        assert_eq!((r.x, r.w), (1906, 14));
         assert_eq!(r.y, 440); // (1040-160)/2
         let l = handle_rect(work, Edge::Left);
         assert_eq!(l.x, 0);

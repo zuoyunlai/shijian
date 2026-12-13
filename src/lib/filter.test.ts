@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { filterNotes, matchesFilter, pinnedFirst } from "./filter";
+import {
+  filterNotes,
+  matchesFilter,
+  pinnedFirst,
+  survivingDuplicateFlags,
+} from "./filter";
 import type { NoteRecord } from "./ipc";
 
 /** Minimal record: the filter only reads `category` and `note.secret`. */
@@ -152,5 +157,33 @@ describe("pinnedFirst", () => {
   it("returns the input untouched when nothing is pinned", () => {
     const notes = [record({ relPath: "notes/a.md" })];
     expect(pinnedFirst(notes)).toBe(notes);
+  });
+});
+
+describe("survivingDuplicateFlags", () => {
+  it("keeps the badge only while the twin still exists", () => {
+    // The user deleted notes/b.md, so its twin a.md must stop claiming one.
+    expect(
+      survivingDuplicateFlags(["notes/a.md"], ["notes/c.md", "notes/d.md"]),
+    ).toEqual([]);
+  });
+
+  it("keeps a badge whose twin is still present", () => {
+    expect(
+      survivingDuplicateFlags(["notes/a.md"], ["notes/a.md", "notes/b.md"]),
+    ).toEqual(["notes/a.md"]);
+  });
+
+  it("drops nothing when the backend reports nothing to begin with", () => {
+    expect(survivingDuplicateFlags([], [])).toEqual([]);
+  });
+
+  it("keeps several surviving flags in their original order", () => {
+    expect(
+      survivingDuplicateFlags(
+        ["notes/a.md", "notes/b.md", "notes/c.md"],
+        ["notes/c.md", "notes/a.md"],
+      ),
+    ).toEqual(["notes/a.md", "notes/c.md"]);
   });
 });

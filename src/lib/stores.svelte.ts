@@ -4,7 +4,7 @@
 
 import * as ipc from "./ipc";
 import { SvelteSet } from "svelte/reactivity";
-import { filterNotes, pinnedFirst } from "./filter";
+import { filterNotes, pinnedFirst, survivingDuplicateFlags } from "./filter";
 import type { CategoryFilter } from "./filter";
 import { applyAppearance } from "./theme";
 import { appendSummary, appendTodos, canApplyResult, mergeSearchResults, noticeAccepted, noticeFingerprint, resultMarkdown, shouldAutoClassify } from "./ai";
@@ -397,6 +397,8 @@ export async function deleteNote(relPath: string): Promise<boolean> {
     ) {
       store.duplicateBanner = null;
     }
+    // The twin of this note may no longer have a twin at all.
+    await refreshDuplicateFlags();
     return true;
   } catch (error) {
     store.error = describeError(error);
@@ -420,6 +422,42 @@ export async function ackDuplicate(relPath: string): Promise<boolean> {
   } catch (error) {
     store.error = describeError(error);
     return false;
+  }
+}
+
+/**
+ * Drops the duplicate badge from notes whose twin is gone.
+ *
+ * The badge is set when a note is saved and turns out to have an identical
+ * twin. Deleting one side does not touch the other side's badge, so the card
+ * kept claiming a duplicate that no longer existed — and only purging the
+ * trashed copy made it go away.
+ *
+ * The backend is the source of truth: it knows which notes still have a twin,
+ * including the encrypted ones the index cannot compare.
+ */
+export async function refreshDuplicateFlags(): Promise<void> {
+  try {
+    const groups = await ipc.duplicateGroups();
+    const withTwin = groups.flatMap((group) =>
+      group.notes.map((note) => note.relPath),
+    );
+    // An encrypted note's body is not searchable while the vault is locked, so
+    // the backend cannot vouch for it either way: leave its badge alone.
+    const exempt = new Set(
+      store.notes
+        .filter((note) => note.note.encrypted === true)
+        .map((note) => note.relPath),
+    );
+    const keep = new Set([
+      ...survivingDuplicateFlags([...store.duplicatePaths], withTwin),
+      ...exempt,
+    ]);
+    for (const path of [...store.duplicatePaths]) {
+      if (!keep.has(path)) store.duplicatePaths.delete(path);
+    }
+  } catch {
+    // Advisory: a failed refresh must never undo the delete that succeeded.
   }
 }
 

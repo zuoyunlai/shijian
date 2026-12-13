@@ -197,7 +197,57 @@ fn note_key(created: &str, body: &str) -> String {
 
 /// The body as it will be stored: trailing whitespace trimmed, nothing else.
 fn imported_body(text: &str) -> String {
-    text.trim_end().to_string()
+    strip_sticky_markers(text.trim_end())
+}
+
+/// A GUID is 8-4-4-4-12 hex digits.
+const GUID_LEN: usize = 36;
+
+/// Removes the Sticky Notes rich-text block markers.
+///
+/// The Windows app stores each text block as `\id=<guid> ` followed by the
+/// text, so a copied note keeps those markers in its body. They are markup,
+/// not content: left in place they end up in every search, in the classifier
+/// (a marked body never looks like a bare URL or a token) and in the note the
+/// user reads.
+fn strip_sticky_markers(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    for (index, line) in body.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        out.push_str(strip_marker(line));
+    }
+    out
+}
+
+/// Removes one leading `\id=<guid>` marker and the single space after it.
+fn strip_marker(line: &str) -> &str {
+    let Some(rest) = line.strip_prefix("\\id=") else {
+        return line;
+    };
+    if rest.len() < GUID_LEN {
+        return line;
+    }
+    let (guid, tail) = rest.split_at(GUID_LEN);
+    if !is_guid(guid) {
+        return line;
+    }
+    tail.strip_prefix(' ').unwrap_or(tail)
+}
+
+fn is_guid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    for (index, byte) in bytes.iter().enumerate() {
+        let ok = match index {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
 }
 
 /// Keys of everything already in the library.
@@ -333,6 +383,43 @@ mod tests {
     }
 
     const TICKS_2019: i64 = 637_061_943_880_000_000;
+
+    #[test]
+    fn sticky_notes_markers_are_stripped() {
+        let body = "\\id=95153146-46d7-425e-938e-64672b064ea7 公众号\n\
+                    \\id=a1253145-8b9b-45cb-a070-98eeb39f308f 云之一米";
+        assert_eq!(
+            strip_sticky_markers(body),
+            "公众号\n云之一米",
+            "the block markers are markup, not content"
+        );
+    }
+
+    #[test]
+    fn marker_stripping_keeps_ordinary_text_alone() {
+        // A line that merely mentions \id= is left untouched.
+        assert_eq!(strip_sticky_markers("see \\id= for details"), "see \\id= for details");
+        // A GUID that is not one is not a marker.
+        assert_eq!(
+            strip_sticky_markers("\\id=not-a-guid text"),
+            "\\id=not-a-guid text"
+        );
+        // A truncated marker is left alone rather than half-eaten.
+        assert_eq!(strip_sticky_markers("\\id=95153146-46d7"), "\\id=95153146-46d7");
+        // Empty lines and CRLF survive.
+        assert_eq!(strip_sticky_markers("a\r\n\r\nb"), "a\r\n\r\nb");
+        assert_eq!(strip_sticky_markers(""), "");
+    }
+
+    #[test]
+    fn a_marked_body_is_classified_by_its_content() {
+        // With the marker in place the body never looks like a bare URL, so the
+        // classifier called it a plain note instead of a link.
+        let marked = "\\id=95153146-46d7-425e-938e-64672b064ea7 https://example.com";
+        let cleaned = strip_sticky_markers(marked);
+        assert_eq!(classify(&cleaned).as_str(), "link");
+        assert_eq!(classify(&marked).as_str(), "note");
+    }
 
     #[test]
     fn ticks_convert_to_a_2019_timestamp() {

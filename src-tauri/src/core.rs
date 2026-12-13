@@ -1237,6 +1237,27 @@ mod tests {
     }
 
     #[test]
+    fn deleting_one_of_a_duplicate_pair_clears_the_group() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let a = c.create(Some("完全相同的内容".into()), None).unwrap();
+        let b = c.create(Some("完全相同的内容".into()), None).unwrap();
+        assert_eq!(c.duplicates().len(), 1, "identical bodies form one group");
+
+        // Trashing one side must dissolve the group: the survivor has no twin.
+        c.delete(&a.rel_path).unwrap();
+        assert!(
+            c.duplicates().is_empty(),
+            "the trashed note must leave the duplicate groups"
+        );
+        // A rebuild (what the file watcher triggers) must not resurrect it.
+        c.rebuild_index();
+        assert!(c.duplicates().is_empty());
+        assert_eq!(c.list().len(), 1);
+        assert_eq!(c.list()[0].rel_path, b.rel_path);
+    }
+
+    #[test]
     fn a_category_override_beats_the_classifier_and_can_be_cleared() {
         let d = tempfile::tempdir().unwrap();
         let mut c = core(d.path());

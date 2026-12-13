@@ -69,3 +69,21 @@ export function pinnedFirst(notes: NoteRecord[]): NoteRecord[] {
   const rest = notes.filter((record) => record.note.pinned !== true);
   return [...pinned, ...rest];
 }
+
+/**
+ * The duplicate badges that are still true.
+ *
+ * A note is flagged when saving it turns out to collide with another one. When
+ * either side of the pair is deleted the other side's badge has to go with it,
+ * otherwise the card keeps claiming a duplicate that no longer exists.
+ *
+ * `duplicatePaths` is every note the backend currently reports as having a
+ * twin; anything flagged but absent from it has lost its twin.
+ */
+export function survivingDuplicateFlags(
+  flagged: readonly string[],
+  duplicatePaths: readonly string[],
+): string[] {
+  const hasTwin = new Set(duplicatePaths);
+  return flagged.filter((path) => hasTwin.has(path));
+}
