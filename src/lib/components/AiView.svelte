@@ -402,28 +402,28 @@
       {:else}
         <div class="msg assistant">
           {@html renderAssistantMarkdown(message.content)}
+          {#if message.content.trim()}
+            <div class="msg-actions">
+              <button
+                type="button"
+                class="link"
+                onclick={() => void copyReply(index, message.content)}
+              >
+                {t("ai.copyReply")}
+              </button>
+              <button
+                type="button"
+                class="link"
+                onclick={() => void saveReply(index, message.content)}
+              >
+                {t("ai.saveReplyAsNote")}
+              </button>
+              {#if replyToast?.index === index}
+                <span class="hint">{replyToast.text}</span>
+              {/if}
+            </div>
+          {/if}
         </div>
-        {#if message.content.trim()}
-          <div class="msg-actions">
-            <button
-              type="button"
-              class="link"
-              onclick={() => void copyReply(index, message.content)}
-            >
-              {t("ai.copyReply")}
-            </button>
-            <button
-              type="button"
-              class="link"
-              onclick={() => void saveReply(index, message.content)}
-            >
-              {t("ai.saveReplyAsNote")}
-            </button>
-            {#if replyToast?.index === index}
-              <span class="hint">{replyToast.text}</span>
-            {/if}
-          </div>
-        {/if}
       {/if}
     {/each}
     {#if store.ai.busy}
@@ -798,17 +798,30 @@
     font-style: italic;
   }
 
-  /* Sits under the bubble, not inside it: the reply's Markdown owns the bubble
-     padding and this row must not be part of the copied/rendered content. */
+  /* Inside the bubble, pinned to its bottom: floating underneath made the
+     actions read as part of the usage/meta line instead of the reply. */
   .msg-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
-    margin-top: -4px;
-    padding-inline-start: 4px;
-    align-self: flex-start;
+    gap: 12px;
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid color-mix(in oklab, currentColor 12%, transparent);
     font-size: 11px;
     color: var(--muted-foreground);
+  }
+
+  /* A footer action, not a call to action: muted until hovered so the reply
+     itself stays the loudest thing in the bubble. */
+  .msg-actions .link {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+  }
+
+  .msg-actions .link:hover {
+    color: var(--primary);
   }
 
   .extend {
