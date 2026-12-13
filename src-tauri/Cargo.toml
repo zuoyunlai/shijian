@@ -31,7 +31,7 @@ serde_json = "1"
 dirs = "7.0.0"
 serde_yaml_ng = "0.10.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
-sha2 = "0.10"
+sha2 = "0.11"
 regex = "1"
 ulid = "1"
 chrono = "0.4"
