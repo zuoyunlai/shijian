@@ -356,9 +356,12 @@ pub fn copy_sensitive(
 /// go into the same clipboard transaction, so `Win+V`, the cloud clipboard and
 /// clipboard monitors never see the secret. Elsewhere the ordinary write is
 /// used.
-fn write_clipboard(_app: &tauri::AppHandle, text: &str) -> Result<(), String> {
+fn write_clipboard(app: &tauri::AppHandle, text: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
+        // Windows writes through the clipboard API directly (to carry the
+        // privacy flags), so the handle is unused *on this platform only*.
+        let _ = app;
         crate::clipboard::write_sensitive(text)
     }
     #[cfg(not(windows))]
