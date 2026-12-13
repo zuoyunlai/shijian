@@ -22,6 +22,7 @@
     saveSettings,
     setAiContext,
     setAiExtend,
+    setAiWeb,
     store,
     type AiContextKind,
   } from "$lib/stores.svelte";
@@ -40,6 +41,12 @@
   let appended = $state(false);
 
   const messages = $derived(store.ai.messages);
+  /** Web tools are a DeepSeek capability; other providers answer 400. */
+  const webSupported = $derived.by(() => {
+    const ai = store.settings?.ai;
+    if (!ai) return false;
+    return ai.provider === "deepseek" || ai.baseUrl.includes("api.deepseek.com");
+  });
   const result = $derived(store.ai.result);
   const resultData = $derived(result?.result ?? null);
   const lastMeta = $derived(store.ai.lastMeta);
@@ -123,9 +130,17 @@
     return { destroy: () => node.removeEventListener("click", onclick) };
   }
 
+  /** Fallback label for a citation that came without a title. */
+  function hostOf(url: string): string {
+    try {
+      return new URL(url).hostname.replace(/^www\./, "");
+    } catch {
+      return url;
+    }
+  }
+
   /** Shows a short result under one reply, then clears itself. */
-  function flashReply(index: number, text: string): void {
-    replyToast = { index, text };
+  function flashReply(index: number, text: string): void {    replyToast = { index, text };
     if (replyToastTimer !== null) clearTimeout(replyToastTimer);
     replyToastTimer = setTimeout(() => {
       replyToast = null;
@@ -354,6 +369,18 @@
     </label>
   {/if}
 
+  {#if webSupported}
+    <label class="extend">
+      <input
+        type="checkbox"
+        checked={store.ai.web}
+        onchange={(event) => setAiWeb(event.currentTarget.checked)}
+      />
+      <span>{t("ai.web")}</span>
+      <span class="hint">{t("ai.webHint")}</span>
+    </label>
+  {/if}
+
   {#if store.ai.context.kind === "search"}
     <div class="context-meta">
       <span>
@@ -402,6 +429,16 @@
       {:else}
         <div class="msg assistant">
           {@html renderAssistantMarkdown(message.content)}
+          {#if store.ai.citations[index]?.length}
+            <div class="cites">
+              <span class="cites-label">{t("ai.sources")}</span>
+              {#each store.ai.citations[index] as citation, position (citation.url)}
+                <a href={citation.url} class="cite">
+                  {position + 1}. {citation.title ?? hostOf(citation.url)}
+                </a>
+              {/each}
+            </div>
+          {/if}
           {#if message.content.trim()}
             <div class="msg-actions">
               <button
@@ -438,6 +475,9 @@
         {/if}
         {#if lastMeta.skippedEncrypted > 0}
           <span>{t("ai.skippedEncrypted")}</span>
+        {/if}
+        {#if lastMeta.searches > 0}
+          <span>{t("ai.searched", lastMeta.searches)}</span>
         {/if}
         {#if lastMeta.skippedLocked > 0}
           <span>{t("ai.skippedLocked")}</span>
@@ -837,6 +877,32 @@
   .extend .hint {
     flex-basis: 100%;
     padding-inline-start: 18px;
+  }
+
+  /* Cited sources live inside the bubble, under the answer. */
+  .cites {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid color-mix(in oklab, currentColor 12%, transparent);
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+
+  .cites-label {
+    font-weight: 600;
+  }
+
+  .cite {
+    color: var(--primary);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+  }
+
+  .cite:hover {
+    text-decoration: underline;
   }
 
   .meta {

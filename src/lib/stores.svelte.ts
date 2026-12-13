@@ -13,6 +13,7 @@ import type {
   AppSettings,
   BatchResult,
   ChatMessage,
+  Citation,
   ClassifyReply,
   DataDirMode,
   DuplicateInfo,
@@ -28,7 +29,8 @@ import type {
   VaultStatus,
 } from "./ipc";
 
-export type PanelView = "list" | "timeline" | "todo";export type PanelScreen = "notes" | "settings" | "ai";
+export type PanelView = "list" | "timeline" | "todo";
+export type PanelScreen = "notes" | "settings" | "ai";
 /** What the AI chat sends along: nothing, the open note, or the search hits. */
 export type AiContextKind = "none" | "note" | "search";
 /** Category filter for the note list; defined in `filter.ts`, re-exported here. */
@@ -41,6 +43,8 @@ export interface AiChatMeta {
   skippedEncrypted: number;
   skippedLocked: number;
   truncated: boolean;
+  /** Searches the service ran for this turn; 0 when it stayed offline. */
+  searches: number;
 }
 
 export const store = $state({
@@ -104,6 +108,14 @@ export const store = $state({
      * general knowledge would break that trust.
      */
     extend: false,
+    /**
+     * Declare DeepSeek's server-side web tools for the next turn. Off by
+     * default: with it on, the question itself goes out to a search service,
+     * not just to the model provider.
+     */
+    web: false,
+    /** Citations of each assistant reply, keyed by its index in `messages`. */
+    citations: {} as Record<number, Citation[]>,
     busy: false,
     result: null as OrganizeReply | null,
     /** `relPath` of the note `result` was generated from; guards apply. */
@@ -696,6 +708,16 @@ export function setAiExtend(value: boolean): void {
 }
 
 /**
+ * Toggle web search for the next turn.
+ *
+ * Not persisted: with it on, the question itself goes out to a search service
+ * in addition to the model provider, and that should be a per-question choice.
+ */
+export function setAiWeb(value: boolean): void {
+  store.ai.web = value;
+}
+
+/**
  * Point the assistant at no context, the open note, or a frozen snapshot of
  * the current search hits. Any transcript belongs to the old context.
  */
@@ -772,18 +794,26 @@ export async function askAi(text: string): Promise<boolean> {
       relPaths,
       // "不附带" already means ungrounded, so extension is implied there.
       store.ai.extend && relPaths.length > 0,
+      store.ai.web,
     );
     if (seq !== aiSeq) {
       dropChatMessage(userMessage);
       return false;
     }
     store.ai.messages.push({ role: "assistant", content: reply.content });
+    // Citations belong to the reply that cited them, so they are keyed by its
+    // index rather than kept as "the last reply's sources".
+    const replyIndex = store.ai.messages.length - 1;
+    if (reply.citations?.length) {
+      store.ai.citations[replyIndex] = reply.citations;
+    }
     store.ai.lastMeta = {
       promptTokens: reply.usage?.promptTokens ?? null,
       completionTokens: reply.usage?.completionTokens ?? null,
       skippedEncrypted: reply.skippedEncrypted,
       skippedLocked: reply.skippedLocked,
       truncated: reply.truncated,
+      searches: reply.searches ?? 0,
     };
     return true;
   } catch (error) {
@@ -1244,6 +1274,7 @@ export function clearAiChat(): void {
   store.ai.busy = false;
   aiBusyOwner = null;
   store.ai.lastMeta = null;
+  store.ai.citations = {};
 }
 
 /** Drop the transcript, reset the context and re-read status (data-dir switch / vault). */

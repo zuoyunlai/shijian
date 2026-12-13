@@ -27,6 +27,17 @@ pub struct Usage {
 pub struct ChatReply {
     pub content: String,
     pub usage: Option<Usage>,
+    /// 联网搜索时答案引用的来源（`message.annotations` 里的 `url_citation`）。
+    pub citations: Vec<Citation>,
+    /// 本次请求实际执行的搜索次数（`usage.server_tool_use.tool_search`）。
+    pub searches: u32,
+}
+
+/// 答案引用的一条外部来源。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Citation {
+    pub url: String,
+    pub title: Option<String>,
 }
 
 /// 聊天命令可能返回的错误。
@@ -40,6 +51,9 @@ pub enum AiError {
     ProviderMismatch,
     #[error("请求失败（{0}）：{1}")]
     Http(u16, String),
+    /// 服务端在 HTTP 200 里返回 `{"error":...}`：生成中断，但状态码是成功的。
+    #[error("服务端出错：{0}")]
+    ServerError(String),
     #[error("请求超时")]
     Timeout,
     #[error("返回格式无效：{0}")]
@@ -60,18 +74,26 @@ pub fn endpoint(base_url: &str) -> String {
 }
 
 /// OpenAI 兼容的请求体。
+///
+/// `tools` 只在声明服务端工具时给出（DeepSeek 的 `deepseek_web_search` /
+/// `deepseek_read_url`）；普通对话保持原来那四个字段。
 pub fn build_request(
     model: &str,
     messages: &[ChatMessage],
     temperature: f32,
     max_tokens: u32,
+    tools: Option<&[serde_json::Value]>,
 ) -> serde_json::Value {
-    serde_json::json!({
+    let mut body = serde_json::json!({
         "model": model,
         "messages": messages,
         "temperature": temperature_number(temperature),
         "max_tokens": max_tokens,
-    })
+    });
+    if let Some(tools) = tools {
+        body["tools"] = serde_json::Value::Array(tools.to_vec());
+    }
+    body
 }
 
 /// `f32 as f64` 会把 0.2 扩宽成 0.20000000298023224；按 f32 的最短十进制
@@ -86,20 +108,56 @@ fn temperature_number(temperature: f32) -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
-/// 从回复 JSON 中取 `choices[0].message.content` 与可选 `usage`。
+/// 从回复 JSON 中取 `choices[0].message.content`、可选 `usage`、引用与搜索次数。
 pub fn parse_reply(body: &str) -> Result<ChatReply, AiError> {
     let value: serde_json::Value =
         serde_json::from_str(body).map_err(|_| AiError::Parse(INVALID_REPLY.into()))?;
-    let content = value
+    // 生成中途失败时状态码仍是 200，错误在 body 里；不认这一层就会被当成
+    // “格式无效”，用户只看到一句无从下手的话。
+    if let Some(error) = value.get("error") {
+        let message = error
+            .get("message")
+            .and_then(|text| text.as_str())
+            .unwrap_or("未知错误");
+        return Err(AiError::ServerError(message.to_string()));
+    }
+    let message = value
         .get("choices")
         .and_then(|choices| choices.get(0))
-        .and_then(|choice| choice.get("message"))
+        .and_then(|choice| choice.get("message"));
+    let content = message
         .and_then(|message| message.get("content"))
         .and_then(|content| content.as_str())
         .map(str::to_string)
         .filter(|text| !text.trim().is_empty())
         .ok_or_else(|| AiError::Parse(INVALID_REPLY.into()))?;
-    let usage = value.get("usage").and_then(|usage| {
+    let citations = message
+        .and_then(|message| message.get("annotations"))
+        .and_then(|annotations| annotations.as_array())
+        .map(|annotations| {
+            annotations
+                .iter()
+                .filter_map(|annotation| annotation.get("url_citation"))
+                .filter_map(|citation| {
+                    Some(Citation {
+                        url: citation.get("url")?.as_str()?.to_string(),
+                        title: citation
+                            .get("title")
+                            .and_then(|title| title.as_str())
+                            .map(str::to_string)
+                            .filter(|title| !title.is_empty()),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let usage = value.get("usage");
+    let searches = usage
+        .and_then(|usage| usage.get("server_tool_use"))
+        .and_then(|use_| use_.get("tool_search"))
+        .and_then(|count| count.as_u64())
+        .unwrap_or(0) as u32;
+    let usage = usage.and_then(|usage| {
         let prompt_tokens = usage
             .get("prompt_tokens")
             .and_then(|tokens| tokens.as_u64())
@@ -113,20 +171,40 @@ pub fn parse_reply(body: &str) -> Result<ChatReply, AiError> {
             completion_tokens,
         })
     });
-    Ok(ChatReply { content, usage })
+    Ok(ChatReply {
+        content,
+        usage,
+        citations,
+        searches,
+    })
 }
 
 /// POST 到 `{base_url}/chat/completions`。`api_key` 为 `None`（如 Ollama）时
 /// 不带 `Authorization` 头。
-pub async fn chat(
-    _provider: &str,
-    base_url: &str,
-    model: &str,
-    api_key: Option<&str>,
-    messages: &[ChatMessage],
-    temperature: f32,
-    max_tokens: u32,
-) -> Result<ChatReply, AiError> {
+/// 一次聊天请求的参数。参数较多，集中成结构体而不是长参数列表。
+pub struct ChatParams<'a> {
+    pub base_url: &'a str,
+    pub model: &'a str,
+    pub api_key: Option<&'a str>,
+    pub messages: &'a [ChatMessage],
+    pub temperature: f32,
+    pub max_tokens: u32,
+    /// 只有声明服务端工具时才给出。
+    pub tools: Option<&'a [serde_json::Value]>,
+}
+
+/// POST 到 `{base_url}/chat/completions`。`api_key` 为 `None`（如 Ollama）时
+/// 不带 `Authorization` 头。
+pub async fn chat(params: ChatParams<'_>) -> Result<ChatReply, AiError> {
+    let ChatParams {
+        base_url,
+        model,
+        api_key,
+        messages,
+        temperature,
+        max_tokens,
+        tools,
+    } = params;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(TIMEOUT_SECS))
         .build()
@@ -137,6 +215,7 @@ pub async fn chat(
         messages,
         temperature,
         max_tokens,
+        tools,
     ));
     if let Some(key) = api_key {
         request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"));
@@ -188,11 +267,28 @@ mod tests {
             role: "user".into(),
             content: "hi".into(),
         }];
-        let req = build_request("m1", &msgs, 0.2, 64);
+        let req = build_request("m1", &msgs, 0.2, 64, None);
         assert_eq!(req["model"], "m1");
         assert_eq!(req["messages"][0]["role"], "user");
         assert_eq!(req["temperature"], 0.2);
         assert_eq!(req["max_tokens"], 64);
+        // No tools unless the caller declares them.
+        assert!(req.get("tools").is_none());
+    }
+
+    #[test]
+    fn web_tools_are_declared_only_when_asked() {
+        let msgs = vec![ChatMessage {
+            role: "user".into(),
+            content: "hi".into(),
+        }];
+        let tools = vec![serde_json::json!({
+            "type": "deepseek_web_search",
+            "name": "deepseek_web_search",
+        })];
+        let req = build_request("deepseek-flash", &msgs, 0.2, 64, Some(&tools));
+        assert_eq!(req["model"], "deepseek-flash");
+        assert_eq!(req["tools"][0]["type"], "deepseek_web_search");
     }
 
     #[test]
@@ -201,12 +297,47 @@ mod tests {
         let reply = parse_reply(body).unwrap();
         assert_eq!(reply.content, "hello");
         assert_eq!(reply.usage.unwrap().prompt_tokens, Some(3));
+        assert!(reply.citations.is_empty());
+        assert_eq!(reply.searches, 0);
+    }
+
+    #[test]
+    fn parse_reply_reads_citations_and_search_count() {
+        // Shape taken from the Web Tools docs (Chat Completions section).
+        let body = r#"{
+            "choices":[{"message":{
+                "role":"assistant",
+                "content":"上海今天多云。",
+                "annotations":[
+                    {"type":"url_citation","url_citation":{"url":"https://example.com/a","title":"Example A","start_index":0,"end_index":4}},
+                    {"type":"url_citation","url_citation":{"url":"https://example.com/b","title":""}}
+                ]
+            }}],
+            "usage":{"prompt_tokens":10,"completion_tokens":5,"server_tool_use":{"tool_search":2,"tool_fetch":0}}
+        }"#;
+        let reply = parse_reply(body).unwrap();
+        assert_eq!(reply.searches, 2);
+        assert_eq!(reply.citations.len(), 2);
+        assert_eq!(reply.citations[0].url, "https://example.com/a");
+        assert_eq!(reply.citations[0].title.as_deref(), Some("Example A"));
+        // An empty title is dropped rather than rendered as a blank link.
+        assert_eq!(reply.citations[1].title, None);
+    }
+
+    #[test]
+    fn a_200_body_with_an_error_is_a_server_error() {
+        // The API reports a mid-generation failure with status 200.
+        let body = r#"{"error":{"type":"api_error","message":"The model failed to generate a complete response. Please retry."},"usage":{}}"#;
+        match parse_reply(body) {
+            Err(AiError::ServerError(message)) => assert!(message.contains("retry")),
+            other => panic!("expected ServerError, got {other:?}"),
+        }
     }
 
     #[test]
     fn parse_reply_rejects_missing_choices() {
         assert!(matches!(
-            parse_reply(r#"{"error":"bad"}"#),
+            parse_reply(r#"{"choices":[]}"#),
             Err(AiError::Parse(_))
         ));
     }
@@ -234,9 +365,16 @@ mod tests {
             content: "ping".into(),
         }];
         let base = format!("http://{}/v1", addr);
-        let reply =
-            tauri::async_runtime::block_on(chat("custom", &base, "m", None, &msgs, 0.2, 16))
-                .unwrap();
+        let reply = tauri::async_runtime::block_on(chat(ChatParams {
+            base_url: &base,
+            model: "m",
+            api_key: None,
+            messages: &msgs,
+            temperature: 0.2,
+            max_tokens: 16,
+            tools: None,
+        }))
+        .unwrap();
         assert_eq!(reply.content, "pong");
         server.join().unwrap();
     }

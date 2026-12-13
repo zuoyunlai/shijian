@@ -210,12 +210,22 @@ export interface ChatMessage {
   content: string;
 }
 
+/** One source the web-search answer cited. */
+export interface Citation {
+  url: string;
+  title: string | null;
+}
+
 export interface AiReply {
   content: string;
   usage?: {
     promptTokens?: number;
     completionTokens?: number;
   } | null;
+  /** Sources cited by the answer; empty unless web search ran. */
+  citations?: Citation[];
+  /** How many searches the service actually ran for this turn. */
+  searches?: number;
   skippedLocked: number;
   skippedEncrypted: number;
   truncated: boolean;
@@ -602,8 +612,9 @@ export function aiChat(
   messages: ChatMessage[],
   relPaths: string[],
   extend = false,
+  web = false,
 ): Promise<AiReply> {
-  return invoke<AiReply>("ai_chat", { messages, relPaths, extend });
+  return invoke<AiReply>("ai_chat", { messages, relPaths, extend, web });
 }
 
 /** Summarize and extract keywords/todos from one note. */

@@ -49,6 +49,10 @@ pub struct AiStatus {
 pub struct AiReply {
     pub content: String,
     pub usage: Option<Usage>,
+    /// 联网时答案引用的来源；未联网时为空。
+    pub citations: Vec<client::Citation>,
+    /// 本次实际执行的搜索次数。
+    pub searches: u32,
     pub skipped_locked: usize,
     pub skipped_encrypted: usize,
     pub truncated: bool,
@@ -450,15 +454,15 @@ pub async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
         .as_ref()
         .map(|key| key.api_key.as_str())
         .filter(|secret| !secret.is_empty());
-    let reply = client::chat(
-        &cfg.provider,
-        &cfg.base_url,
-        &cfg.model,
+    let reply = client::chat(client::ChatParams {
+        base_url: &cfg.base_url,
+        model: &cfg.model,
         api_key,
-        &messages,
-        0.2,
-        16,
-    )
+        messages: &messages,
+        temperature: 0.2,
+        max_tokens: 16,
+        tools: None,
+    })
     .await
     .map_err(|err| err.to_string())?;
     Ok(reply.content)
@@ -510,21 +514,41 @@ async fn send_chat(
     temperature: f32,
     max_tokens: u32,
 ) -> Result<client::ChatReply, String> {
+    send_chat_with_tools(role, key, messages, temperature, max_tokens, None).await
+}
+
+/// 同上，但可以声明服务端工具（联网搜索 / 读链接）。
+async fn send_chat_with_tools(
+    role: &AiRoleConfig,
+    key: &Option<AiKey>,
+    messages: &[ChatMessage],
+    temperature: f32,
+    max_tokens: u32,
+    tools: Option<&[serde_json::Value]>,
+) -> Result<client::ChatReply, String> {
     let api_key = key
         .as_ref()
         .map(|key| key.api_key.as_str())
         .filter(|secret| !secret.is_empty());
-    client::chat(
-        &role.provider,
-        &role.base_url,
-        &role.model,
+    client::chat(client::ChatParams {
+        base_url: &role.base_url,
+        model: &role.model,
         api_key,
         messages,
         temperature,
         max_tokens,
-    )
+        tools,
+    })
     .await
     .map_err(|err| err.to_string())
+}
+
+/// 声明 DeepSeek 的联网搜索工具。搜索本身不额外计费，只按 token 计费。
+fn web_tools() -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({"type": "deepseek_web_search", "name": "deepseek_web_search"}),
+        serde_json::json!({"type": "deepseek_read_url", "name": "deepseek_read_url"}),
+    ]
 }
 
 /// 基于选中的便签进行多轮对话。客户端传入的 `system` 消息会被丢弃，统一用
@@ -536,6 +560,8 @@ pub async fn ai_chat(
     rel_paths: Vec<String>,
     // Let the model go beyond the attached notes (still labelled as such).
     extend: Option<bool>,
+    // Declare DeepSeek's server-side web tools for this turn.
+    web: Option<bool>,
 ) -> Result<AiReply, String> {
     // 同步块内复制 settings/key 并组装上下文，所有 guard 在此释放后再 await。
     let (cfg, key, bundle) = {
@@ -564,10 +590,24 @@ pub async fn ai_chat(
             .filter(|message| message.role != "system"),
     );
 
-    let reply = send_chat(&cfg, &key, &request, 0.5, 1024).await?;
+    // 只有 DeepSeek 认这两件服务端工具；别的服务商会直接 400，所以按服务商
+    // 判断而不是看设置。思考模式会变成“深度搜索”，这里不开启它。
+    let enable_web = web.unwrap_or(false) && cfg.provider == "deepseek";
+    let tools = web_tools();
+    let reply = send_chat_with_tools(
+        &cfg,
+        &key,
+        &request,
+        0.5,
+        1024,
+        enable_web.then_some(tools.as_slice()),
+    )
+    .await?;
     Ok(AiReply {
         content: reply.content,
         usage: reply.usage,
+        citations: reply.citations,
+        searches: reply.searches,
         skipped_locked: bundle.skipped_locked,
         skipped_encrypted: bundle.skipped_encrypted,
         truncated: bundle.truncated,
