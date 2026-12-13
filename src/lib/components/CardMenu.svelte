@@ -290,11 +290,11 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     padding: 0;
     border: none;
-    border-radius: 7px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: inherit;
     font: inherit;
@@ -305,6 +305,13 @@
 
   .trigger:hover {
     background: color-mix(in oklab, currentColor 12%, transparent);
+  }
+
+  /* The trigger sits on a tinted card, so the ring is the card's own ink: a
+     hue ring vanishes on the charcoal tint. */
+  .trigger:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
   }
 
   .popover {

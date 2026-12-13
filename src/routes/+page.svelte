@@ -163,7 +163,7 @@
 {#if !store.expanded}
   <Handle />
 {:else}
-  <main class="panel">
+  <main class="panel" class:edge-left={store.settings?.edge === "Left"}>
     <!-- One view failing to render must not freeze the whole panel: before
          this, a single exception inside a view (a duplicate key in a list was
          enough) aborted the update and left the previous DOM on screen, so the
@@ -217,9 +217,18 @@
     min-height: 0;
     overflow: hidden;
     margin: 0 auto;
-    padding: 12px 14px 20px;
+    padding: 10px 12px 16px;
+    /* The drawer's own edge: the side where the panel meets the desktop it
+       was pulled out of. Docked right (the default), the desktop is on the
+       left; docked left, it is on the right. */
+    border-left: 1px solid var(--border);
     background: var(--background);
     color: var(--foreground);
+  }
+
+  .panel.edge-left {
+    border-right: 1px solid var(--border);
+    border-left: none;
   }
 
   .error {

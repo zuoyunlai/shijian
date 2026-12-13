@@ -201,12 +201,29 @@
   .card {
     position: relative;
     z-index: 0;
-    margin-bottom: 8px;
-    border-radius: 12px;
+    margin-bottom: var(--space-4);
+    border-radius: var(--radius-md);
+    /* Two edges and no blur: a hairline inset ring for the cut edge of the
+       sheet, and a hard 1px under-edge that reads as paper thickness. */
     box-shadow:
-      inset 0 0 0 1px color-mix(in oklab, currentColor 6%, transparent),
-      var(--shadow-raised);
+      inset 0 0 0 1px color-mix(in oklab, currentColor 16%, transparent),
+      0 1px 0 color-mix(in oklab, currentColor 26%, transparent);
     transition: box-shadow 0.16s ease;
+  }
+
+  /* The spine: a 3px tab down the left edge, the card's index mark. It is
+     drawn with the card's own ink, so every tint gets its own tab, and it
+     replaces the old blurred shadow as the card's identity. */
+  .card::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 3px;
+    border-radius: var(--radius-md) 0 0 var(--radius-md);
+    background: color-mix(in oklab, currentColor 55%, transparent);
+    pointer-events: none;
   }
 
   /* The ⋯ menu extends past the card; lift the card above its siblings while
@@ -216,11 +233,11 @@
     z-index: 5;
   }
 
+  /* Hover deepens the two edges and nothing else: no blur, no lift. */
   .card:hover {
     box-shadow:
-      inset 0 0 0 1px color-mix(in oklab, currentColor 10%, transparent),
-      0 2px 6px oklch(0.2 0.02 260 / 10%),
-      0 10px 26px -10px oklch(0.2 0.02 260 / 22%);
+      inset 0 0 0 1px color-mix(in oklab, currentColor 26%, transparent),
+      0 1px 0 color-mix(in oklab, currentColor 42%, transparent);
   }
 
   .open {
@@ -229,9 +246,9 @@
     width: 100%;
     /* The hover actions live in their own footer row now, so the content no
        longer needs to reserve room for them. */
-    padding: 10px 12px;
+    padding: var(--space-4) var(--space-5);
     border: none;
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     background: transparent;
     color: inherit;
     font: inherit;
@@ -243,35 +260,39 @@
     background: color-mix(in oklab, currentColor 5%, transparent);
   }
 
+  /* The ring is the card's own ink: a hue ring vanishes on the charcoal
+     tint, and every tint has to show where the keyboard is. */
   .open:focus-visible {
-    outline: 2px solid var(--ring);
+    outline: 2px solid currentColor;
     outline-offset: -2px;
   }
 
   .meta {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-4);
   }
 
+  /* The source stamp: a small square initial, the corner of an index card. */
   .badge {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex: none;
-    width: 20px;
-    height: 20px;
-    border-radius: 6px;
+    width: 16px;
+    height: 16px;
+    border-radius: var(--radius-xs);
     background: color-mix(in oklab, currentColor 12%, transparent);
-    font-size: 12px;
+    font-size: var(--text-xs);
     font-weight: 600;
+    line-height: 1;
   }
 
   .source {
     flex: 1;
     min-width: 0;
     overflow: hidden;
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 600;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -280,8 +301,8 @@
   .time {
     flex: none;
     margin-left: auto;
-    color: color-mix(in oklab, currentColor 55%, transparent);
-    font-size: 12px;
+    color: color-mix(in oklab, currentColor 80%, transparent);
+    font-size: var(--text-xs);
     font-variant-numeric: tabular-nums;
   }
 
@@ -293,29 +314,29 @@
 
   .dup {
     flex: none;
-    padding: 1px 6px;
-    border-radius: 999px;
+    padding: 1px var(--space-3);
+    border-radius: var(--radius-pill);
     background: color-mix(in oklab, var(--destructive) 16%, transparent);
     color: var(--destructive);
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-weight: 600;
   }
 
   .excerpt {
     flex: none;
-    padding: 1px 6px;
-    border-radius: 999px;
+    padding: 1px var(--space-3);
+    border-radius: var(--radius-pill);
     background: color-mix(in oklab, currentColor 12%, transparent);
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-weight: 600;
   }
 
   .preview {
     display: block;
-    margin-top: 6px;
-    color: color-mix(in oklab, currentColor 78%, transparent);
-    font-size: 13px;
-    line-height: 1.5;
+    margin-top: var(--space-3);
+    color: color-mix(in oklab, currentColor 90%, transparent);
+    font-size: var(--text-md);
+    line-height: 1.55;
     white-space: normal;
     word-break: break-word;
     display: -webkit-box;
@@ -329,9 +350,9 @@
     display: block;
     max-width: 100%;
     max-height: 140px;
-    margin-top: 6px;
-    border-radius: 8px;
-    box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 8%, transparent);
+    margin-top: var(--space-3);
+    border-radius: var(--radius-md);
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 12%, transparent);
   }
 
   /* A real row inside the card: copy on the left, the ⋯ menu on the right. The
@@ -340,9 +361,9 @@
   .footer-row {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 0 10px 8px;
-    min-height: 26px;
+    gap: var(--space-3);
+    padding: 0 var(--space-5) var(--space-4);
+    min-height: 24px;
   }
 
   /* Always visible: the ⋯ is how the card menu is reached, and hiding it
@@ -355,30 +376,35 @@
   /* Pushes the menu to the right whether or not the copy button is present. */
   .action {
     margin-inline-end: auto;
-    padding: 2px 9px;
-    border: none;
-    border-radius: 7px;
-    background: color-mix(in oklab, currentColor 10%, transparent);
+    padding: 1px var(--space-3);
+    border: 1px solid color-mix(in oklab, currentColor 26%, transparent);
+    border-radius: var(--radius-xs);
+    background: transparent;
     color: inherit;
     font: inherit;
-    font-size: 11px;
+    font-size: var(--text-xs);
     cursor: pointer;
   }
 
   .action:hover {
-    background: color-mix(in oklab, currentColor 18%, transparent);
+    background: color-mix(in oklab, currentColor 10%, transparent);
+  }
+
+  .action:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 1px;
   }
 
   /* Bottom-left: the hover actions now own the bottom-right corner. */
   .toast {
     position: absolute;
-    left: 10px;
-    bottom: 8px;
-    padding: 2px 8px;
-    border-radius: 7px;
+    left: var(--space-5);
+    bottom: var(--space-4);
+    padding: 2px var(--space-4);
+    border-radius: var(--radius-sm);
     background: color-mix(in oklab, currentColor 75%, black);
     color: var(--card);
-    font-size: 11px;
+    font-size: var(--text-xs);
     pointer-events: none;
   }
 </style>

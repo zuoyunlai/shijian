@@ -35,7 +35,20 @@
       title={t("header.newNote")}
       onclick={() => void createNote()}
     >
-      <span class="plus" aria-hidden="true">+</span> {t("header.new")}
+      <svg
+        class="plus"
+        width="10"
+        height="10"
+        viewBox="0 0 10 10"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linecap="round"
+        aria-hidden="true"
+      >
+        <path d="M5 1.5v7M1.5 5h7" />
+      </svg>
+      {t("header.new")}
     </button>
     <span class="spacer"></span>
     <button
@@ -154,32 +167,34 @@
   .header {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding-bottom: 12px;
+    gap: var(--space-4);
+    padding-bottom: var(--space-5);
   }
 
   .row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-4);
   }
 
   .spacer {
     flex: 1;
   }
 
+  /* The one raised thing in the header: the primary action is a solid slab
+     that sits above the rails. */
   .new {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-2);
     flex: none;
-    padding: 7px 14px;
+    padding: 5px var(--space-5);
     border: none;
-    border-radius: 10px;
+    border-radius: var(--radius-sm);
     background: var(--primary);
     color: var(--primary-foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-sm);
     font-weight: 600;
     box-shadow: var(--shadow-raised);
     cursor: pointer;
@@ -189,20 +204,28 @@
     background: color-mix(in oklab, var(--primary) 88%, var(--foreground));
   }
 
+  /* A drawn cross, not the "+" glyph: a text plus sits on the font's math
+     axis, which lands above the optical centre of a CJK label, so it reads as
+     high in the button no matter how the line box is aligned. */
   .plus {
-    font-size: 15px;
-    line-height: 1;
+    display: block;
+    flex: none;
   }
 
+  /* Everything else in the row is a quiet square of chrome. */
   .collapse,
   .lock,
   .ai,
   .gear {
     display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex: none;
-    padding: 6px;
+    width: 24px;
+    height: 24px;
+    padding: 0;
     border: none;
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     cursor: pointer;

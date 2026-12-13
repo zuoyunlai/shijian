@@ -271,65 +271,42 @@
     color: var(--muted-foreground);
   }
 
+  /* Two rows, one hairline: the category tabs, the view switch, and a rule
+     that separates the rails from the card stream below. */
   .toolbar {
     display: flex;
     flex: none;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    padding-bottom: 12px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-3);
+    padding-bottom: var(--space-4);
+    margin-bottom: var(--space-4);
+    border-bottom: 1px solid var(--border);
   }
 
-  /* The view switch is a different kind of control from the filter chips above
-     it: chips pick which notes to show, this picks how to show them. Sharing
-     one look made the two rows read as one long filter bar, so the switch is a
-     full-width segmented track instead - three equal segments, the active one
-     raised on the card colour. */
-  .views {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 2px;
-    /* Its own line: `flex-basis` beats the toolbar's `space-between`. */
-    flex-basis: 100%;
-    box-sizing: border-box;
-    padding: 3px;
-    border-radius: 10px;
-    background: color-mix(in oklab, currentColor 7%, transparent);
-  }
-
+  /* The category filters are flat tabs, not pills: the pill container and every
+     chip's fill are gone, so the row reads as a set of labels on a rail. */
   .chips {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    gap: 2px;
-    row-gap: 2px;
-    padding: 2px;
-    border-radius: 10px;
-    background: var(--panel);
+    gap: var(--space-1);
+    min-width: 0;
   }
 
+  /* The brief's 3px 6px would need 276px for seven CJK labels and overflow
+     the 252px content box, so the padding is tightened to 3px 4px: 248px for
+     the whole row, one line, no horizontal scroll. */
   .chip {
-    padding: 4px 9px;
+    flex: none;
+    padding: 3px var(--space-2);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-xs);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .view {
-    padding: 5px 4px;
-    border: none;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--muted-foreground);
-    font: inherit;
-    font-size: 12px;
-    text-align: center;
     cursor: pointer;
   }
 
@@ -337,21 +314,50 @@
     color: var(--foreground);
   }
 
-  .view:hover {
+  /* The active tab is marked by a 2px underline in the palette hue - the only
+     place in the toolbar that borrows the theme colour. */
+  .chip.active {
     color: var(--foreground);
+    font-weight: 600;
+    box-shadow: inset 0 -2px 0 var(--p-hue);
   }
 
-  .chip.active {
-    background: var(--primary-surface);
-    color: var(--primary);
-    font-weight: 600;
+  /* The view switch is a different kind of control from the tabs above it:
+     tabs pick which notes to show, this picks how to show them. It stays a
+     full-width segmented track - three equal segments recessed on the rail,
+     the active one raised on the card. */
+  .views {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px;
+    box-sizing: border-box;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--panel);
+  }
+
+  .view {
+    padding: 4px 2px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: var(--text-sm);
+    text-align: center;
+    cursor: pointer;
+  }
+
+  .view:hover {
+    color: var(--foreground);
   }
 
   .view.active {
     background: var(--card);
     color: var(--foreground);
     font-weight: 600;
-    box-shadow: 0 1px 2px oklch(0.2 0.02 260 / 14%);
+    box-shadow: inset 0 0 0 1px var(--border);
   }
 
   .list {

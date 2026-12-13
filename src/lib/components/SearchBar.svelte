@@ -44,12 +44,12 @@
     box-sizing: border-box;
     width: 100%;
     min-width: 0;
-    padding: 7px 12px;
+    padding: var(--space-3) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 10px;
+    border-radius: var(--radius-sm);
     background: var(--card);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
     color: var(--foreground);
     outline: none;
     transition:
@@ -61,8 +61,10 @@
     color: var(--muted-foreground);
   }
 
+  /* The field's own focus state: a hue edge plus a soft halo, so the caret is
+     findable without a second outline ringing the whole panel. */
   .search:focus {
     border-color: var(--ring);
-    box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 30%, transparent);
   }
 </style>
