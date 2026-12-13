@@ -321,11 +321,11 @@
     z-index: 20;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--space-1);
     min-width: 128px;
-    padding: 6px;
+    padding: var(--space-2);
     border: 1px solid var(--popover-border);
-    border-radius: 12px;
+    border-radius: var(--radius-lg);
     background: var(--popover);
     color: var(--popover-foreground);
     box-shadow: var(--shadow-popover);
@@ -344,13 +344,13 @@
   }
 
   .item {
-    padding: 7px 9px;
+    padding: var(--space-3) var(--space-4);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: inherit;
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     text-align: left;
     cursor: pointer;
   }
@@ -373,11 +373,11 @@
   .item.category select {
     padding: 2px 4px;
     border: 1px solid var(--input);
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .item.danger {

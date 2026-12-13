@@ -29,21 +29,24 @@
 <style>
   .palette {
     display: flex;
-    gap: 6px;
-    padding: 4px 2px 6px;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-1) var(--space-3);
   }
 
+  /* Square stamps, not round chips: the same square vocabulary as the card's
+     source stamp and the timeline's index dot, so colour is never the only
+     thing that says "this is a palette". */
   .swatch {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
     padding: 0;
-    border: 1px solid color-mix(in oklab, currentColor 18%, transparent);
-    border-radius: 50%;
+    border: 1px solid color-mix(in oklab, currentColor 22%, transparent);
+    border-radius: var(--radius-xs);
     font: inherit;
-    font-size: 11px;
+    font-size: 10px;
     line-height: 1;
     cursor: pointer;
     transition: transform 0.12s ease;
@@ -56,6 +59,16 @@
 
   .swatch:hover {
     transform: scale(1.12);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .swatch {
+      transition: none;
+    }
+
+    .swatch:hover {
+      transform: none;
+    }
   }
 
   .check {
