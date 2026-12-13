@@ -108,5 +108,10 @@ npm run tauri build  # 构建 NSIS 安装包（输出到 src-tauri/target/releas
 
 ## 许可证
 
-MIT
+Apache License 2.0，全文见 [LICENSE](LICENSE)。
+
+商用、修改、闭源分发与再许可均被允许。分发时需要：保留版权声明、附上许可证副本、
+保留 [NOTICE](NOTICE) 文件，并标明你对文件所做的修改。
+
+v0.4.0 及更早的版本以 MIT 发布，该授权对已经获得那些版本的人继续有效。
 
