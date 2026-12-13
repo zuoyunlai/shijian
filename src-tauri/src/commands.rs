@@ -135,6 +135,20 @@ pub fn discard_empty_note(state: State<'_, AppState>, rel_path: String) -> Resul
         .map_err(to_message)
 }
 
+/// Moves every blank note to the trash; returns how many went.
+///
+/// Goes through the trash on purpose: a bulk sweep is exactly the place where a
+/// wrong rule would be unrecoverable.
+#[tauri::command]
+pub fn purge_empty_notes(state: State<'_, AppState>) -> Result<usize, String> {
+    state
+        .core
+        .lock()
+        .unwrap()
+        .purge_empty()
+        .map_err(to_message)
+}
+
 #[tauri::command]
 pub fn save_pasted_image(
     state: State<'_, AppState>,

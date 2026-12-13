@@ -486,6 +486,7 @@ pub fn run() {
             commands::get_note,
             commands::save_note,
             commands::discard_empty_note,
+            commands::purge_empty_notes,
             commands::save_pasted_image,
             commands::attachment_data_url,
             commands::ack_duplicate,

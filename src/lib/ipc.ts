@@ -351,6 +351,11 @@ export function discardEmptyNote(relPath: string): Promise<boolean> {
   return invoke<boolean>("discard_empty_note", { relPath });
 }
 
+/** Moves every blank note to the trash; resolves to how many went. */
+export function purgeEmptyNotes(): Promise<number> {
+  return invoke<number>("purge_empty_notes");
+}
+
 /**
  * Stores a pasted image under the note's `attachments/{id}/` directory and
  * returns the Markdown snippet `![图片](attachments/{id}/img-{n}.{ext})` to

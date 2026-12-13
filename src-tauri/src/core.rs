@@ -572,6 +572,23 @@ impl Core {
         Ok(true)
     }
 
+    /// Moves every blank note to the trash; returns how many went.
+    ///
+    /// Uses the same rule as [`Core::discard_empty`], so there is one definition
+    /// of "empty" in the app and the bulk action can never delete something the
+    /// single-note action would have kept. A note that fails to load is skipped
+    /// rather than aborting the sweep — one unreadable file must not stop the
+    /// rest from being cleaned.
+    pub fn purge_empty(&mut self) -> Result<usize> {
+        let mut moved = 0;
+        for record in self.list() {
+            if matches!(self.discard_empty(&record.rel_path), Ok(true)) {
+                moved += 1;
+            }
+        }
+        Ok(moved)
+    }
+
     pub fn list_trash(&self) -> Vec<TrashEntryDto> {
         self.store
             .list_trash()
@@ -1648,6 +1665,46 @@ mod tests {
         assert!(c.discard_empty(&rec.rel_path).unwrap());
         assert!(c.list().is_empty());
         assert_eq!(c.list_trash().len(), 1);
+    }
+
+    #[test]
+    fn purge_empty_sweeps_only_the_blank_notes() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        // Blank with a captured source, blank, colour-only, and one real note.
+        c.create(
+            None,
+            Some(CapturedSource {
+                title: "来源标题".into(),
+                app: "chrome.exe".into(),
+            }),
+        )
+        .unwrap();
+        c.create(None, None).unwrap();
+        let coloured = c.create(None, None).unwrap();
+        c.save(
+            &coloured.rel_path,
+            NotePatch {
+                color: Some("green".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let kept = c.create(None, None).unwrap();
+        c.save(
+            &kept.rel_path,
+            NotePatch {
+                body: "有内容".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(c.purge_empty().unwrap(), 2);
+        assert_eq!(c.list().len(), 2, "colour-only and written notes stay");
+        assert_eq!(c.list_trash().len(), 2);
+        // A second sweep finds nothing: the rule is idempotent.
+        assert_eq!(c.purge_empty().unwrap(), 0);
     }
 
     #[test]

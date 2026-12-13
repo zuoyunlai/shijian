@@ -424,6 +424,28 @@ export async function discardEmptyNote(relPath: string): Promise<void> {
   }
 }
 
+/**
+ * Move every blank note to the trash. Resolves to how many went, or `null` when
+ * the call failed.
+ *
+ * The backend owns the rule (blank body, no colour), so a bulk sweep can never
+ * delete something the single-note discard would have kept. It goes to the
+ * trash, so a mistake is recoverable.
+ */
+export async function purgeEmptyNotes(): Promise<number | null> {
+  store.error = null;
+  try {
+    const moved = await ipc.purgeEmptyNotes();
+    if (moved > 0) {
+      await refreshNotes();
+    }
+    return moved;
+  } catch (error) {
+    store.error = describeError(error);
+    return null;
+  }
+}
+
 export async function deleteNote(relPath: string): Promise<boolean> {
   store.error = null;
   try {

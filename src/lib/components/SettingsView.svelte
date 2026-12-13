@@ -10,6 +10,7 @@
   import type { Edge, PaletteId, ScanResult, ThemeMode } from "$lib/ipc";
   import {
     closeSettings,
+    purgeEmptyNotes,
     saveSettings,
     setAppearance,
     store,
@@ -40,6 +41,10 @@
   let showTrash = $state(false);
   /** The Windows Sticky Notes import screen replaces the settings form. */
   let showImport = $state(false);
+  /** Empty-note sweep: idle → confirming → done (with the count it moved). */
+  let emptyNotesConfirm = $state(false);
+  let emptyNotesBusy = $state(false);
+  let emptyNotesSwept = $state<number | null>(null);
   /** Transient feedback for the open-folder / copy-path buttons. */
   let pathCopied = $state(false);
   let pathError = $state<string | null>(null);
@@ -183,6 +188,18 @@
       }
     }
     return hasModifier && hasKey;
+  }
+
+  /** Sweep blank notes into the trash, then show how many moved. */
+  async function purgeEmpty(): Promise<void> {
+    if (emptyNotesBusy) return;
+    emptyNotesBusy = true;
+    emptyNotesConfirm = false;
+    try {
+      emptyNotesSwept = await purgeEmptyNotes();
+    } finally {
+      emptyNotesBusy = false;
+    }
   }
 
   async function save(): Promise<void> {
@@ -497,6 +514,45 @@
     </span>
   </section>
 
+  <!-- Empty notes are a different cleanup from duplicates: this one sweeps the
+       whole library, so it asks once before acting. -->
+  <section class="field">
+    <span class="label">{t("settings.emptyNotes")}</span>
+    {#if emptyNotesSwept !== null}
+      <span class="hint success">
+        {t("settings.emptyNotesDone", emptyNotesSwept)}
+      </span>
+    {:else if emptyNotesConfirm}
+      <span class="hint">{t("settings.emptyNotesConfirm")}</span>
+      <div class="row">
+        <button
+          type="button"
+          class="link"
+          onclick={() => void purgeEmpty()}
+          disabled={emptyNotesBusy}
+        >
+          {t("settings.emptyNotesYes")}
+        </button>
+        <button
+          type="button"
+          class="link"
+          onclick={() => (emptyNotesConfirm = false)}
+        >
+          {t("ai.cancel")}
+        </button>
+      </div>
+    {:else}
+      <button
+        type="button"
+        class="link"
+        onclick={() => (emptyNotesConfirm = true)}
+      >
+        {t("settings.emptyNotesAction")}
+      </button>
+      <span class="hint">{t("settings.emptyNotesHint")}</span>
+    {/if}
+  </section>
+
   <section class="field">
     <span class="label">{t("trash.title")}</span>
     <button
@@ -659,6 +715,14 @@
     color: var(--muted-foreground);
     font-size: var(--text-sm);
     line-height: 1.5;
+  }
+
+  /* An inline pair of text actions inside one settings row (confirm / cancel). */
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
   }
 
   .hint.error {
