@@ -291,6 +291,14 @@
     background: var(--panel);
   }
 
+  /* The panel is narrow (about 250 CSS px of usable width on a scaled
+     display), so the filter chips have to wrap instead of running off the
+     edge: a chip that is clipped away is a filter the user cannot find. */
+  .chips {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
   .chip,
   .view {
     padding: 4px 9px;

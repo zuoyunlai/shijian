@@ -313,6 +313,21 @@ fn create_tray(app: &AppHandle, autostart: bool, locale: &str) -> tauri::Result<
     Ok(())
 }
 
+/// The dev server port, read from `tauri.conf.json`.
+///
+/// The same file is the source of truth for Vite (see `vite.config.js`), so the
+/// navigation guard and the dev server can never disagree about the port — a
+/// mismatch aborts the initial navigation and leaves the panel blank.
+fn dev_server_port() -> Option<u16> {
+    static PORT: std::sync::OnceLock<Option<u16>> = std::sync::OnceLock::new();
+    *PORT.get_or_init(|| {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).ok()?;
+        let dev_url = config.get("build")?.get("devUrl")?.as_str()?;
+        tauri::Url::parse(dev_url).ok()?.port()
+    })
+}
+
 /// Only the app's own frontend and Tauri's asset protocol may load in the
 /// webview. External links are handed to the OS by the opener plugin, so a
 /// link in the Markdown preview can never replace the panel UI.
@@ -331,7 +346,12 @@ fn allowed_navigation(url: &tauri::Url) -> bool {
             if cfg!(debug_assertions) {
                 let dev_host = host.eq_ignore_ascii_case("localhost")
                     || host.eq_ignore_ascii_case("127.0.0.1");
-                return dev_host && matches!(url.port(), Some(5199) | Some(5200));
+                let Some(dev_port) = dev_server_port() else {
+                    return false;
+                };
+                // The HMR socket sits on the next port up.
+                return dev_host
+                    && matches!(url.port(), Some(port) if port == dev_port || port == dev_port + 1);
             }
             false
         }
@@ -339,8 +359,7 @@ fn allowed_navigation(url: &tauri::Url) -> bool {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    tauri::Builder::default()
+pub fn run() {    tauri::Builder::default()
         // MUST stay the first plugin: it needs to win the race for the single
         // instance lock before the rest of the app starts.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -497,4 +516,55 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dev_server_origin_is_allowed_in_debug_builds() {
+        // The guard used to hardcode the dev ports while Vite configured them
+        // separately, so moving the port silently aborted the initial
+        // navigation and left the panel blank. Both now read tauri.conf.json.
+        let port = dev_server_port().expect("dev port from tauri.conf.json");
+        assert_ne!(port, 0);
+
+        let dev_url = format!("http://localhost:{port}/");
+        assert!(
+            allowed_navigation(&tauri::Url::parse(&dev_url).unwrap()),
+            "the dev server itself must be allowed"
+        );
+
+        // The HMR socket sits on the next port up.
+        let hmr_url = format!("http://localhost:{}/", port + 1);
+        assert!(allowed_navigation(&tauri::Url::parse(&hmr_url).unwrap()));
+
+        // 127.0.0.1 is the other name for the same server.
+        let loopback = format!("http://127.0.0.1:{port}/");
+        assert!(allowed_navigation(&tauri::Url::parse(&loopback).unwrap()));
+    }
+
+    #[test]
+    fn remote_origins_are_never_allowed() {
+        for url in [
+            "https://example.com/",
+            "http://evil.test:14200/",
+            "file:///C:/Windows/System32/",
+        ] {
+            let parsed = tauri::Url::parse(url).unwrap();
+            assert!(
+                !allowed_navigation(&parsed),
+                "{url} must not be allowed to replace the panel"
+            );
+        }
+    }
+
+    #[test]
+    fn the_apps_own_schemes_are_allowed() {
+        for url in ["tauri://localhost/", "asset://localhost/x.png", "about:blank"] {
+            let parsed = tauri::Url::parse(url).unwrap();
+            assert!(allowed_navigation(&parsed), "{url} must be allowed");
+        }
+    }
 }
