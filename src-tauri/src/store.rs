@@ -1,9 +1,8 @@
-use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ai::config::AI_FILE;
 use crate::note::{Note, NoteParseError, parse, serialize};
@@ -288,7 +287,7 @@ impl NoteStore {
         Ok(())
     }
 
-    /// Moves `rel` into `.trash/{filename}` (adding `-{HHmmss}` on collision).
+    /// Moves `rel` into `.trash/{filename}` (adding `-{YYYYMMDD-HHMMSS}` on collision).
     /// The note's `attachments/{id}/` follows it only when no other `notes/*.md`
     /// carries the same front-matter id, so conflict copies keep their attachments.
     pub fn delete_to_trash(&self, rel: &str) -> Result<(), StoreError> {
@@ -323,7 +322,7 @@ impl NoteStore {
             && !self.has_note_with_id(&note.id, &source)
             && attachments.is_dir()
         {
-            let desired = format!("{}-{}", note.id, hhmmss());
+            let desired = format!("{}-{}", note.id, timestamp_suffix());
             let destination = unique_target(&trash_dir, OsStr::new(&desired));
             std::fs::rename(&attachments, destination)?;
         }
@@ -372,7 +371,7 @@ impl NoteStore {
         entries
     }
 
-    /// Moves a trashed note back to `notes/` (collision: `notes/{stem}-{HHmmss}.md`)
+    /// Moves a trashed note back to `notes/` (collision: `notes/{stem}-{YYYYMMDD-HHMMSS}.md`)
     /// and moves its attachments back when the target `attachments/{id}/` is absent.
     /// Returns the note's new store-relative path.
     pub fn restore(&self, trash_name: &str) -> Result<String, StoreError> {
@@ -446,69 +445,6 @@ impl NoteStore {
         }
 
         Ok(())
-    }
-
-    /// Removes trash entries whose file mtime is older than `days` days.
-    /// `delete_to_trash` resets the mtime to the deletion time, so this measures
-    /// time spent in the trash. A trashed attachment directory is kept while a
-    /// trash note of the same id is still inside the window, even though moving a
-    /// directory leaves its old mtime in place.
-    pub fn purge_older_than(&self, days: u64) {
-        let cutoff = SystemTime::now()
-            .checked_sub(Duration::from_secs(days.saturating_mul(86_400)))
-            .unwrap_or(UNIX_EPOCH);
-
-        let Ok(read) = std::fs::read_dir(self.trash_dir()) else {
-            return;
-        };
-        let entries: Vec<_> = read.flatten().collect();
-
-        // Ids of trashed notes that are still inside the recovery window.
-        let kept_ids: HashSet<String> = entries
-            .iter()
-            .filter_map(|entry| {
-                let metadata = entry.metadata().ok()?;
-                if !metadata.is_file() || metadata.modified().ok()? < cutoff {
-                    return None;
-                }
-                let note = std::fs::read_to_string(entry.path())
-                    .ok()
-                    .and_then(|raw| parse(&raw).ok())?;
-                (!note.id.is_empty()).then_some(note.id)
-            })
-            .collect();
-
-        for entry in entries {
-            let path = entry.path();
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
-            let Ok(modified) = metadata.modified() else {
-                continue;
-            };
-
-            let purge = if metadata.is_dir() {
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let belongs_to_kept_note = kept_ids
-                    .iter()
-                    .any(|id| name.starts_with(&format!("{id}-")));
-                !belongs_to_kept_note && modified < cutoff
-            } else {
-                modified < cutoff
-            };
-
-            if !purge {
-                continue;
-            }
-            let _ = if metadata.is_dir() {
-                std::fs::remove_dir_all(&path)
-            } else {
-                std::fs::remove_file(&path)
-            };
-        }
     }
 
     pub fn count_notes(&self) -> usize {
@@ -605,13 +541,13 @@ impl NoteStore {
     }
 
     fn find_trashed_attachments(&self, id: &str) -> Option<PathBuf> {
-        // Timestamped names sort by HHmmss within a day; take the newest candidate.
+        // Names carry a full UTC date, so "newest" is a correct lexicographic pick.
         self.trashed_attachment_dirs(id).into_iter().max()
     }
 }
 
 /// Sets a just-trashed path's mtime to now, the "deleted at" timestamp that
-/// `list_trash` reports and `purge_older_than` measures against.
+/// `list_trash` reports as the deletion time.
 fn stamp_now(path: &Path) -> io::Result<()> {
     std::fs::OpenOptions::new()
         .write(true)
@@ -619,7 +555,7 @@ fn stamp_now(path: &Path) -> io::Result<()> {
         .set_modified(SystemTime::now())
 }
 
-/// Returns `dir/desired`, or a `-{HHmmss}` suffixed variant if that name is taken.
+/// Returns `dir/desired`, or a date-suffixed variant if that name is taken.
 fn unique_target(dir: &Path, desired: &OsStr) -> PathBuf {
     let candidate = dir.join(desired);
     if !candidate.exists() {
@@ -638,9 +574,9 @@ fn unique_target(dir: &Path, desired: &OsStr) -> PathBuf {
 
     for attempt in 0u64.. {
         let suffix = if attempt == 0 {
-            hhmmss()
+            timestamp_suffix()
         } else {
-            format!("{}-{attempt}", hhmmss())
+            format!("{}-{attempt}", timestamp_suffix())
         };
         let name = match &extension {
             Some(extension) => format!("{stem}-{suffix}.{extension}"),
@@ -655,19 +591,66 @@ fn unique_target(dir: &Path, desired: &OsStr) -> PathBuf {
     unreachable!("unique_target exhausts at most one candidate per millisecond");
 }
 
-/// Local wall-clock-free `HHmmss` (UTC) used for collision-avoiding suffixes.
-fn hhmmss() -> String {
-    let seconds = SystemTime::now()
+/// A UTC `YYYYMMDD-HHMMSS` suffix for collision-avoiding names.
+///
+/// The old form carried only the time of day: the same second on different days
+/// produced the same suffix, and recovery's "newest copy" pick compares these
+/// names lexicographically, which orders across a day boundary wrongly.
+fn timestamp_suffix() -> String {
+    let total = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
-        .unwrap_or(0)
-        % 86_400;
+        .unwrap_or(0);
+    let (year, month, day) = civil_from_days((total / 86_400) as i64);
+    let seconds = total % 86_400;
     format!(
-        "{:02}{:02}{:02}",
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
         seconds / 3_600,
         (seconds % 3_600) / 60,
         seconds % 60
     )
+}
+
+/// Converts days since 1970-01-01 to a proleptic Gregorian `(year, month, day)`.
+///
+/// Walking month by month keeps the arithmetic readable and needs no date
+/// crate; it runs once per name collision, not per note.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let mut year = 1970i64;
+    let mut remaining = days;
+    loop {
+        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+        let length = if leap { 366 } else { 365 };
+        if remaining < length {
+            break;
+        }
+        remaining -= length;
+        year += 1;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let month_lengths = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut month = 1u32;
+    for length in month_lengths {
+        if remaining < length {
+            break;
+        }
+        remaining -= length;
+        month += 1;
+    }
+    (year, month, (remaining + 1) as u32)
 }
 
 fn copy_tree(source: &Path, target: &Path, copied: &mut usize) -> io::Result<()> {
@@ -748,25 +731,6 @@ fn copy_ai_key_file(source: &Path, target: &Path, copied: &mut usize) -> io::Res
 mod tests {
     use super::*;
     use crate::note::Note;
-
-    /// Sets a file's modification time (the std API replaced `filetime`).
-    ///
-    /// Windows keeps directory timestamps behind the same `SetFileTime` call,
-    /// but only for a handle that asks for write access *and* carries
-    /// `FILE_FLAG_BACKUP_SEMANTICS`; without the flag opening a directory
-    /// fails with "access denied".
-    fn set_mtime(path: &std::path::Path, time: std::time::SystemTime) -> std::io::Result<()> {
-        let mut options = std::fs::File::options();
-        options.write(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-            options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-        }
-        let file = options.open(path)?;
-        file.set_times(std::fs::FileTimes::new().set_modified(time))
-    }
 
     #[test]
     fn is_safe_id_accepts_ulids_and_rejects_traversal() {
@@ -963,74 +927,6 @@ mod tests {
         let rel = s.restore(&trash_name).unwrap();
         assert_eq!(rel, "notes/01J1.md");
         assert_eq!(s.load(&rel).unwrap(), n);
-    }
-
-    #[test]
-    fn purge_older_than_keeps_recent() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = NoteStore::new(dir.path().to_path_buf());
-        let old = Note {
-            id: "OLD".into(),
-            created: "t".into(),
-            updated: "t".into(),
-            ..Default::default()
-        };
-        s.save("notes/OLD.md", &old).unwrap();
-        s.delete_to_trash("notes/OLD.md").unwrap();
-        let old_path = dir.path().join(".trash/OLD.md");
-        let old_time =
-            std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 24 * 3600);
-        set_mtime(&old_path, old_time).unwrap();
-
-        let recent = Note {
-            id: "NEW".into(),
-            created: "t".into(),
-            updated: "t".into(),
-            ..Default::default()
-        };
-        s.save("notes/NEW.md", &recent).unwrap();
-        s.delete_to_trash("notes/NEW.md").unwrap();
-
-        s.purge_older_than(30);
-        assert!(!dir.path().join(".trash/OLD.md").exists());
-        assert!(dir.path().join(".trash/NEW.md").exists());
-    }
-
-    #[test]
-    fn trashing_old_note_starts_fresh_recovery_window() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = NoteStore::new(dir.path().to_path_buf());
-        let n = Note {
-            id: "OLD".into(),
-            created: "t".into(),
-            updated: "t".into(),
-            ..Default::default()
-        };
-        s.save("notes/OLD.md", &n).unwrap();
-        std::fs::create_dir_all(dir.path().join("attachments/OLD")).unwrap();
-        std::fs::write(dir.path().join("attachments/OLD/a.png"), b"x").unwrap();
-
-        // Last edited 40 days ago; deleting it today must still start a fresh window.
-        let old_time =
-            std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 24 * 3600);
-        for path in ["notes/OLD.md", "attachments/OLD"] {
-            set_mtime(&dir.path().join(path), old_time).unwrap();
-        }
-
-        s.delete_to_trash("notes/OLD.md").unwrap();
-        s.purge_older_than(30);
-
-        assert!(dir.path().join(".trash/OLD.md").exists()); // 今天删除，30 天清理必须保留
-        let trash = s.list_trash();
-        let entry = trash.first().unwrap();
-        assert!(
-            entry.deleted_at > std::time::SystemTime::now() - std::time::Duration::from_secs(60)
-        );
-
-        // 附件目录 mtime 仍是旧的，但必须与便签一起保留并能恢复。
-        let rel = s.restore("OLD.md").unwrap();
-        assert_eq!(rel, "notes/OLD.md");
-        assert!(dir.path().join("attachments/OLD/a.png").exists());
     }
 
     #[test]

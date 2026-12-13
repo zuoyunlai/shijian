@@ -52,13 +52,22 @@ pub fn should_ignore(exe: &str) -> bool {
     if exe.eq_ignore_ascii_case(package) || exe.eq_ignore_ascii_case(&format!("{package}.exe")) {
         return true;
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|path| {
+    own_exe_name().is_some_and(|name| exe.eq_ignore_ascii_case(name))
+}
+
+/// This process's executable name, resolved once.
+///
+/// `should_ignore` runs on every foreground switch; `current_exe()` per event
+/// was a syscall on the UI's critical path for a value that never changes.
+fn own_exe_name() -> Option<&'static str> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        std::env::current_exe().ok().and_then(|path| {
             path.file_name()
                 .map(|name| name.to_string_lossy().into_owned())
         })
-        .is_some_and(|name| exe.eq_ignore_ascii_case(&name))
+    })
+    .as_deref()
 }
 
 /// The last foreground context, if it is both fresh and no older than
@@ -84,6 +93,7 @@ mod platform {
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW, GetWindowTextW,
         GetWindowThreadProcessId, MSG, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+        WINEVENT_SKIPOWNPROCESS,
     };
     use windows::core::PWSTR;
 
@@ -100,7 +110,7 @@ mod platform {
                 Some(on_foreground),
                 0,
                 0,
-                WINEVENT_OUTOFCONTEXT,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
             );
             if hook.is_invalid() {
                 eprintln!("注册前台窗口钩子失败");

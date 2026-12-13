@@ -9,7 +9,27 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 use crate::AppState;
 
-const MODIFIERS: [&str; 4] = ["ctrl", "alt", "shift", "super"];
+/// Modifier names the global-shortcut plugin understands.
+///
+/// `Cmd`/`Command`/`Meta` are folded into `Super`: on macOS that is what the
+/// Command key is, and the plugin's own parser only accepts `Super`. Without
+/// this, a macOS user typing the natural `Cmd+Shift+N` had their shortcut
+/// rejected as "invalid" with no explanation.
+const MODIFIERS: [&str; 7] = ["ctrl", "alt", "shift", "super", "cmd", "command", "meta"];
+
+/// Normalizes a shortcut so the plugin's parser accepts it.
+///
+/// macOS-style modifier names are rewritten to the plugin's spelling; every
+/// other character passes through untouched.
+pub fn normalize_shortcut(s: &str) -> String {
+    s.split('+')
+        .map(|part| match part.trim().to_ascii_lowercase().as_str() {
+            "cmd" | "command" | "meta" => "Super".to_string(),
+            _ => part.trim().to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
 
 /// Whether `s` is a usable shortcut: one or more modifiers plus a key.
 pub fn validate_shortcut(s: &str) -> bool {
@@ -45,7 +65,7 @@ pub fn is_clip_combo(app: &AppHandle, shortcut: &Shortcut) -> bool {
         return false;
     };
     let configured = crate::lock(&state.settings).clip_hotkey.clone();
-    let Ok(clip) = configured.parse::<Shortcut>() else {
+    let Ok(clip) = normalize_shortcut(&configured).parse::<Shortcut>() else {
         return false;
     };
     clip.mods == shortcut.mods && clip.key == shortcut.key
@@ -54,15 +74,22 @@ pub fn is_clip_combo(app: &AppHandle, shortcut: &Shortcut) -> bool {
 /// Register `shortcut` as a global hotkey, surfacing a readable error so the
 /// settings screen can show it.
 pub fn register(app: &AppHandle, shortcut: &str) -> Result<(), String> {
+    let normalized = normalize_shortcut(shortcut);
+    let parsed: Shortcut = normalized
+        .parse()
+        .map_err(|err| format!("热键「{normalized}」无法识别：{err}"))?;
     app.global_shortcut()
-        .register(shortcut)
-        .map_err(|err| format!("注册全局热键「{shortcut}」失败：{err}"))
+        .register(parsed)
+        .map_err(|err| format!("注册全局热键「{normalized}」失败：{err}"))
 }
 
 /// Unregister a previously registered hotkey. Failures are non-fatal: the
 /// shortcut may already be gone (e.g. it never registered at startup).
 pub fn unregister(app: &AppHandle, shortcut: &str) {
-    let _ = app.global_shortcut().unregister(shortcut);
+    let Ok(parsed) = normalize_shortcut(shortcut).parse::<Shortcut>() else {
+        return;
+    };
+    let _ = app.global_shortcut().unregister(parsed);
 }
 
 #[cfg(test)]
@@ -76,5 +103,16 @@ mod tests {
         assert!(!validate_shortcut("N"));
         assert!(!validate_shortcut("Ctrl+"));
         assert!(!validate_shortcut(""));
+    }
+
+    /// A macOS user types `Cmd+Shift+N`; the plugin's parser only knows
+    /// `Super`, so the name has to be translated before registration.
+    #[test]
+    fn macos_modifier_names_are_translated() {
+        assert!(validate_shortcut("Cmd+Shift+N"));
+        assert_eq!(normalize_shortcut("Cmd+Shift+N"), "Super+Shift+N");
+        assert_eq!(normalize_shortcut("command+alt+space"), "Super+alt+space");
+        // Windows-style shortcuts are left alone.
+        assert_eq!(normalize_shortcut("Ctrl+Alt+N"), "Ctrl+Alt+N");
     }
 }
