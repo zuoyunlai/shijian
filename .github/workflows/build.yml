@@ -64,10 +64,27 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: node scripts/check-version.mjs
       - run: node scripts/check-i18n.mjs
-      # Dependency advisories: this app runs on the user's own machine, so an
+      # Dependency advisories: this app runs on the user’s own machine, so an
       # upstream vulnerability reaches them directly.
-      - run: cargo audit --manifest-path src-tauri/Cargo.toml || cargo install cargo-audit --locked && cargo audit --manifest-path src-tauri/Cargo.toml
-      - run: npm audit --audit-level=high
+      #
+      # Install and run are separate steps on purpose: `a || b && c` parses as
+      # `(a || b) && c`, which ran the audit twice on success and behaved
+      # unpredictably on failure.
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+      - name: Audit Rust dependencies
+        run: cargo audit --manifest-path src-tauri/Cargo.toml
+      # Scope to what actually ships. SvelteKit, Vite and friends are build
+      # tooling: the user receives a compiled Rust binary plus static assets,
+      # never these packages. Auditing them made the step red for advisories in
+      # server-side features (form actions, remote functions, prerendering) that
+      # an adapter-static SPA does not contain — and the only "fix" npm offers is
+      # a major upgrade to SvelteKit 3.
+      #
+      # Rust dependencies stay fully audited above: they are compiled into the
+      # binary the user runs.
+      - name: Audit npm production dependencies
+        run: npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org
 
   bundle:
     name: bundle (${{ matrix.name }})

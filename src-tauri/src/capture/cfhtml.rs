@@ -11,6 +11,12 @@
 /// The header block is small; searching the first 4 KiB keeps a malformed,
 /// oversized payload from being scanned in full.
 const HEADER_LIMIT: usize = 4096;
+/// Longest fragment worth converting. A CF_HTML payload can legally carry a
+/// whole document; the scan builds a `Vec<char>` (4× the bytes), so an
+/// unbounded fragment would stall the clipboard thread on a huge copy.
+const FRAGMENT_LIMIT: usize = 1024 * 1024;
+/// Longest plausible tag. Past this, a `<` is punctuation rather than markup.
+const TAG_LIMIT: usize = 2048;
 const KEY: &str = "sourceurl:";
 
 /// Extracts `SourceURL:` from a CF_HTML payload. The match is case-insensitive
@@ -41,7 +47,10 @@ pub fn source_url_from_cf_html(raw: &[u8]) -> Option<String> {
 /// text instead. It never returns a partially decoded fragment.
 pub fn fragment_from_cf_html(raw: &[u8]) -> Option<String> {
     let (start, end) = fragment_span(raw)?;
-    let html = String::from_utf8_lossy(&raw[start..end]);
+    // Truncation happens on the byte slice; a cut inside a multi-byte char
+    // just becomes a replacement character in the lossy decode.
+    let fragment = &raw[start..end.min(start + FRAGMENT_LIMIT)];
+    let html = String::from_utf8_lossy(fragment);
     let text = tidy(&html_to_text(&html));
     if text.is_empty() { None } else { Some(text) }
 }
@@ -96,13 +105,18 @@ fn html_to_text(html: &str) -> String {
 
     while i < chars.len() {
         if chars[i] == '<' {
-            let mut j = i + 1;
-            while j < chars.len() && chars[j] != '>' {
-                j += 1;
-            }
-            let tag: String = chars[i + 1..j.min(chars.len())].iter().collect();
-            let closing = tag.starts_with('/');
+            let Some(tag) = scan_tag(&chars, i) else {
+                // `a < b` in prose, not markup: keep the character.
+                if suppress == 0 {
+                    out.push('<');
+                }
+                i += 1;
+                continue;
+            };
+            let closing = tag.text.starts_with('/');
+            let self_closing = tag.text.trim_end().ends_with('/');
             let name: String = tag
+                .text
                 .trim_start_matches('/')
                 .split(|c: char| c.is_whitespace() || c == '/')
                 .next()
@@ -111,7 +125,11 @@ fn html_to_text(html: &str) -> String {
 
             match name.as_str() {
                 "script" | "style" | "head" => {
-                    if closing {
+                    // A self-closing `<script/>` never closes, so opening it
+                    // would suppress the rest of the fragment.
+                    if self_closing {
+                        // nothing to suppress
+                    } else if closing {
                         suppress = suppress.saturating_sub(1);
                     } else {
                         suppress += 1;
@@ -125,7 +143,7 @@ fn html_to_text(html: &str) -> String {
                 }
                 _ => {}
             }
-            i = j + 1;
+            i = tag.end + 1;
             continue;
         }
         if suppress == 0 {
@@ -135,6 +153,72 @@ fn html_to_text(html: &str) -> String {
     }
 
     decode_entities(&out)
+}
+
+/// A markup tag found at `start` (a `<`).
+struct ScannedTag {
+    /// Text between `<` and `>`.
+    text: String,
+    /// Index of the closing `>`.
+    end: usize,
+}
+
+/// Reads one tag from `chars[start] == '<'`, or `None` when this `<` is not
+/// markup.
+///
+/// Four shapes are rejected on purpose:
+///   * `a < b` in prose — the next character is not a tag opener;
+///   * an unterminated `<…` (no `>` within [`TAG_LIMIT`]) — swallowing the rest
+///     of the fragment was how one stray `<` could delete a whole note;
+///   * `<!-- … -->`, `<!DOCTYPE …>`, `<? … ?>` — dropped whole, because their
+///     contents are instructions, not text the user selected;
+///   * a `>` inside a quoted attribute value — the old scanner stopped there and
+///     let the rest of the attribute leak into the note.
+fn scan_tag(chars: &[char], start: usize) -> Option<ScannedTag> {
+    let next = *chars.get(start + 1)?;
+    let opens_tag = next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?');
+    if !opens_tag {
+        return None;
+    }
+
+    // `<!-- … -->`: the `>` of `-->` is the only real terminator.
+    if next == '!' && chars.get(start + 2) == Some(&'-') && chars.get(start + 3) == Some(&'-') {
+        let mut index = start + 4;
+        while index + 2 < chars.len() {
+            if chars[index] == '-' && chars[index + 1] == '-' && chars[index + 2] == '>' {
+                return Some(ScannedTag {
+                    text: "!--comment--".to_owned(),
+                    end: index + 2,
+                });
+            }
+            index += 1;
+        }
+        return None;
+    }
+
+    let limit = (start + TAG_LIMIT).min(chars.len());
+    let mut quote: Option<char> = None;
+    for index in start + 1..limit {
+        let ch = chars[index];
+        match quote {
+            Some(expected) => {
+                if ch == expected {
+                    quote = None;
+                }
+            }
+            None => match ch {
+                '"' | '\'' => quote = Some(ch),
+                '>' => {
+                    return Some(ScannedTag {
+                        text: chars[start + 1..index].iter().collect(),
+                        end: index,
+                    });
+                }
+                _ => {}
+            },
+        }
+    }
+    None
 }
 
 /// Decodes the named and numeric entities that turn up in copied fragments.
@@ -156,14 +240,30 @@ fn decode_entities(input: &str) -> String {
                 "quot" => Some('"'),
                 "apos" | "#39" => Some('\''),
                 "nbsp" => Some(' '),
+                // Typography that browsers emit into copied text; without
+                // these the note kept the raw `&mdash;` spelling.
+                "mdash" => Some('—'),
+                "ndash" => Some('–'),
+                "hellip" => Some('…'),
+                "ldquo" | "rdquo" => Some('"'),
+                "lsquo" | "rsquo" => Some('\''),
+                "laquo" => Some('«'),
+                "raquo" => Some('»'),
+                "times" => Some('×'),
+                "middot" => Some('·'),
+                "bull" => Some('•'),
+                "deg" => Some('°'),
+                "copy" => Some('©'),
+                "reg" => Some('®'),
+                "trade" => Some('™'),
                 _ => {
                     if let Some(hex) = entity
                         .strip_prefix("#x")
                         .or_else(|| entity.strip_prefix("#X"))
                     {
-                        u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+                        numeric_entity(u32::from_str_radix(hex, 16).ok())
                     } else if let Some(dec) = entity.strip_prefix('#') {
-                        dec.parse::<u32>().ok().and_then(char::from_u32)
+                        numeric_entity(dec.parse::<u32>().ok())
                     } else {
                         None
                     }
@@ -185,6 +285,19 @@ fn decode_entities(input: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// A numeric entity, refusing control characters.
+///
+/// `&#0;` used to decode to a NUL byte and `&#7;` to a bell: both then landed
+/// in the note body, where they break search and look like corruption. Tab,
+/// newline and carriage return are the only controls kept.
+fn numeric_entity(code: Option<u32>) -> Option<char> {
+    let ch = char::from_u32(code?)?;
+    if ch.is_control() && !matches!(ch, '\t' | '\n' | '\r') {
+        return None;
+    }
+    Some(ch)
 }
 
 /// Trims each line, drops leading/trailing blank lines, and collapses runs of
@@ -284,6 +397,68 @@ mod tests {
             fragment_from_cf_html(&raw).as_deref(),
             Some("a & b <c> 'd'  e &f;")
         );
+    }
+
+    /// A `>` inside an attribute is not the end of the tag: the old scanner
+    /// stopped there and let the rest of the attribute into the note.
+    #[test]
+    fn a_greater_than_inside_an_attribute_does_not_end_the_tag() {
+        let raw = payload(r#"<span title="a > b">选中</span>"#, None);
+        assert_eq!(fragment_from_cf_html(&raw).as_deref(), Some("选中"));
+    }
+
+    /// Comments and doctype declarations are instructions, not selected text.
+    #[test]
+    fn comments_and_declarations_are_dropped() {
+        let raw = payload("<!DOCTYPE html><!-- hidden note -->可见", None);
+        assert_eq!(fragment_from_cf_html(&raw).as_deref(), Some("可见"));
+    }
+
+    /// `<script/>` never closes, so suppressing on it would swallow the rest.
+    #[test]
+    fn a_self_closing_script_does_not_swallow_the_fragment() {
+        let raw = payload("<script/>正文仍然在", None);
+        assert_eq!(fragment_from_cf_html(&raw).as_deref(), Some("正文仍然在"));
+    }
+
+    /// `a < b` in prose is not markup; the old scanner deleted everything after it.
+    #[test]
+    fn an_isolated_less_than_stays_in_the_text() {
+        let raw = payload("1 < 2 且 a < b", None);
+        let text = fragment_from_cf_html(&raw).unwrap();
+        assert!(text.contains("1 < 2"), "isolated '<' must survive: {text}");
+        assert!(text.contains("a < b"), "isolated '<' must survive: {text}");
+    }
+
+    /// A stray `<` with no closing `>` must not erase the fragment.
+    #[test]
+    fn an_unterminated_tag_does_not_eat_the_fragment() {
+        let mut html = String::from("开头<未闭合的标签 ");
+        html.push_str(&"内容".repeat(2000));
+        let raw = payload(&html, None);
+        let text = fragment_from_cf_html(&raw).unwrap();
+        assert!(text.starts_with("开头"), "text must survive: {text}");
+        assert!(text.len() > 100, "the fragment must not be emptied");
+    }
+
+    /// Control entities used to become real control bytes in the note body.
+    #[test]
+    fn numeric_entities_reject_control_characters() {
+        let raw = payload("a&#0;b&#7;c&#9;d", None);
+        let text = fragment_from_cf_html(&raw).unwrap();
+        assert!(!text.contains('\u{0}'), "NUL must not reach the note");
+        assert!(!text.contains('\u{7}'), "bell must not reach the note");
+        assert!(text.contains('\t'), "tab is legitimate whitespace");
+    }
+
+    /// Typography browsers emit into copied text is decoded, not left spelled out.
+    #[test]
+    fn common_typographic_entities_are_decoded() {
+        let raw = payload("a&mdash;b&hellip;c&ldquo;d&rdquo;", None);
+        let text = fragment_from_cf_html(&raw).unwrap();
+        assert!(text.contains('—'), "mdash: {text}");
+        assert!(text.contains('…'), "hellip: {text}");
+        assert!(text.contains('"'), "quotes: {text}");
     }
 
     #[test]
