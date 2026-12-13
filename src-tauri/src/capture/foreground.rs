@@ -37,7 +37,7 @@ pub fn set_capture_enabled(enabled: bool) {
 /// Whether source capture is currently enabled.
 ///
 /// Only the Windows hook consults it; other platforms record nothing anyway.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub fn capture_enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
