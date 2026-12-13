@@ -608,14 +608,18 @@ export function registerEditorFlush(fn: (() => Promise<void>) | null): void {
 /** Expand the panel; the backend resizes the window and echoes the new state. */
 export async function expandPanel(): Promise<void> {
   store.error = null;
+  let resized = false;
   try {
     await ipc.setPanelExpanded(true);
+    resized = true;
   } catch (error) {
     store.error = describeError(error);
   }
-  // Converge on what the backend actually did rather than trusting the echo:
-  // a missed `panel-expanded-changed` left the window expanded while the UI
-  // kept painting the collapsed handle.
+  // Render what the user asked for as soon as the backend confirms it resized.
+  // The echo event and the state read both proved unreliable, and when either
+  // fails the window ends up panel-sized with the collapsed handle painted in
+  // it. The read below can still correct this, but nothing may wait on it.
+  if (resized) store.expanded = true;
   await syncPanelState();
 }
 
@@ -638,12 +642,15 @@ export async function syncPanelState(): Promise<void> {
 /** Flush any pending edit, then let the backend collapse the window. */
 export async function collapsePanel(): Promise<void> {
   store.error = null;
+  let resized = false;
   try {
     await editorFlush?.();
     await ipc.setPanelExpanded(false);
+    resized = true;
   } catch (error) {
     store.error = describeError(error);
   }
+  if (resized) store.expanded = false;
   await syncPanelState();
 }
 

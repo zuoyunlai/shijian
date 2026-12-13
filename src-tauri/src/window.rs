@@ -96,6 +96,16 @@ pub fn apply(window: &WebviewWindow, expanded: bool) -> tauri::Result<()> {
 /// Apply `expanded`, remember it for later re-layouts, and tell the frontend.
 pub fn set_expanded(window: &WebviewWindow, expanded: bool) -> tauri::Result<()> {
     let state = window.state::<AppState>();
+    // Resize FIRST, commit the state only if that worked.
+    //
+    // The two must never disagree about which view to paint. Committing first
+    // meant a failed resize left the backend believing the panel was expanded
+    // (or collapsed) while the window kept its old geometry - and with the
+    // event emitted anyway, the UI would then paint the collapsed handle inside
+    // a panel-sized window: a wide strip of gradient with nothing usable in it.
+    // If the resize fails the caller gets the error, nothing is stored, and the
+    // UI keeps whichever view the window actually shows.
+    apply(window, expanded)?;
     state.expanded.store(expanded, Ordering::SeqCst);
     // Auto-lock timing starts when the panel collapses; an expanded panel
     // suspends it.
@@ -104,14 +114,8 @@ pub fn set_expanded(window: &WebviewWindow, expanded: bool) -> tauri::Result<()>
     } else {
         Some(std::time::Instant::now())
     };
-    // The state above is already the new truth, so the frontend has to hear
-    // about it even if resizing fails. Emitting only after a successful apply
-    // used to leave the two permanently disagreeing: the backend believed the
-    // panel was expanded, the window kept the panel geometry, and the UI went
-    // on painting the collapsed handle because no event ever arrived.
-    let applied = apply(window, expanded);
     let _ = window.emit("panel-expanded-changed", expanded);
-    applied
+    Ok(())
 }
 
 /// Toggle the panel: tray, single-instance relaunch and window requests all
