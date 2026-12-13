@@ -854,7 +854,15 @@ export async function askAi(text: string): Promise<boolean> {
     // index rather than kept as "the last reply's sources".
     const replyIndex = store.ai.messages.length - 1;
     if (reply.citations?.length) {
-      store.ai.citations[replyIndex] = reply.citations;
+      // One entry per source. The API can cite the same URL from several text
+      // blocks, and a source list that repeats a link is both noisier to read
+      // and (as a keyed list) enough to break the render outright.
+      const seen = new Set<string>();
+      store.ai.citations[replyIndex] = reply.citations.filter((citation) => {
+        if (seen.has(citation.url)) return false;
+        seen.add(citation.url);
+        return true;
+      });
     }
     store.ai.lastMeta = {
       promptTokens: reply.usage?.promptTokens ?? null,

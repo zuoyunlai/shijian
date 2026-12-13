@@ -342,6 +342,7 @@ const dict = {
   },
   page: {
     loading: { zh: "加载中…", en: "Loading…" },
+    renderFailed: { zh: (reason: string) => `界面渲染失败：${reason}`, en: (reason: string) => `This view failed to render: ${reason}` },
   },
   ai: {
     open: { zh: "AI 助手", en: "AI assistant" },

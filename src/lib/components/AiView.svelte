@@ -446,7 +446,7 @@
           {#if store.ai.citations[index]?.length}
             <div class="cites">
               <span class="cites-label">{t("ai.sources")}</span>
-              {#each store.ai.citations[index] as citation, position (citation.url)}
+              {#each store.ai.citations[index] as citation, position}
                 <a href={citation.url} class="cite">
                   {position + 1}. {citation.title ?? hostOf(citation.url)}
                 </a>

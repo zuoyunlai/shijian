@@ -164,25 +164,37 @@
   <Handle />
 {:else}
   <main class="panel">
-    {#if store.settings === null}
-      <p class="loading">{t("page.loading")}</p>
-    {:else if onboarding}
-      <OnboardingView />
-    {:else if store.screen === "settings"}
-      <SettingsView />
-    {:else if store.screen === "ai"}
-      <AiView />
-    {:else}
-      <Header />
-      <DuplicateBanner />
-      {#if editing && !editing.locked}
-        {#key editing.relPath}
-          <NoteEditor record={editing} />
-        {/key}
+    <!-- One view failing to render must not freeze the whole panel: before
+         this, a single exception inside a view (a duplicate key in a list was
+         enough) aborted the update and left the previous DOM on screen, so the
+         window could show the collapsed handle while it was actually expanded. -->
+    <svelte:boundary onerror={(error) => console.error("界面渲染失败", error)}>
+      {#if store.settings === null}
+        <p class="loading">{t("page.loading")}</p>
+      {:else if onboarding}
+        <OnboardingView />
+      {:else if store.screen === "settings"}
+        <SettingsView />
+      {:else if store.screen === "ai"}
+        <AiView />
       {:else}
-        <NoteList />
+        <Header />
+        <DuplicateBanner />
+        {#if editing && !editing.locked}
+          {#key editing.relPath}
+            <NoteEditor record={editing} />
+          {/key}
+        {:else}
+          <NoteList />
+        {/if}
       {/if}
-    {/if}
+
+      {#snippet failed(error)}
+        <p class="error" role="alert">
+          {t("page.renderFailed", String(error))}
+        </p>
+      {/snippet}
+    </svelte:boundary>
 
     <UnlockDialog />
 
