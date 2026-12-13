@@ -416,7 +416,7 @@
         disabled={previewing}
         onclick={() => convertTasks()}
       >
-        ☑ {t("noteEditor.todo")}
+        {t("noteEditor.todo")}
       </button>
       <button
         type="button"
@@ -710,21 +710,24 @@
     cursor: default;
   }
 
-  /* Editing action, not a view toggle: it rewrites the body, so it must not
-     look like the button beside it that only changes what you are looking at. */
+  /* An action, not a state. It rewrites the body, so it carries a verb label
+     and a neutral outline rather than a filled background - a filled, tinted
+     button reads as "this toggle is on", which is what users reported. The
+     left accent bar is the only hint that it edits the note. */
   .todo-action {
     padding: 3px 9px;
-    border: 1px solid var(--primary);
+    border: 1px solid var(--input);
+    border-left: 3px solid var(--primary);
     border-radius: 8px;
-    background: var(--primary-surface, var(--card));
-    color: var(--primary);
+    background: var(--card);
+    color: var(--foreground);
     font: inherit;
     font-size: 12px;
     cursor: pointer;
   }
 
   .todo-action:hover:not(:disabled) {
-    background: var(--primary-surface-hover, var(--accent));
+    background: var(--accent);
     color: var(--accent-foreground);
   }
 

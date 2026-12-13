@@ -80,8 +80,10 @@ const dict = {
     autoSave: { zh: "自动保存", en: "Auto-saved" },
     edit: { zh: "编辑", en: "Edit" },
     preview: { zh: "预览", en: "Preview" },
-    todo: { zh: "待办", en: "Todo" },
-    todoHint: { zh: "将选中行或当前行转为待办（Ctrl+Shift+T）", en: "Convert the selected or current line to a todo (Ctrl+Shift+T)" },
+    // A verb, not a noun: the button rewrites the body, so it must not read as
+    // a state ("待办") the way the neighbouring view toggle does.
+    todo: { zh: "转为待办", en: "Make todo" },
+    todoHint: { zh: "把选中行（或当前行）转为待办；如果那几行已经是待办，则取消（Ctrl+Shift+T）。会修改正文。", en: "Turn the selected line(s) into task items; if they already are, remove the markers (Ctrl+Shift+T). This edits the body." },
     editSource: { zh: "编辑来源", en: "Edit source" },
     clearSource: { zh: "清除来源", en: "Clear source" },
     sourceTitle: { zh: "来源标题", en: "Source title" },
