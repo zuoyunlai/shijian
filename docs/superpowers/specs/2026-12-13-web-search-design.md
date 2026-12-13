@@ -52,6 +52,7 @@ DeepSeek 的 `thinking` 字段**省略时默认开启**。开着思考 + `deepse
 | **阿里 Qwen** | 顶层 `enable_search: true` + `search_options:{search_strategy, forced_search, …}` | **请求参数，不是工具** | 否 | 约 0.003–0.004 元/次 | [百炼 联网搜索](https://help.aliyun.com/zh/model-studio/web-search) |
 | **Kimi** | 独立接口 `POST /v1/tools/search`、`/v1/tools/search_pro`、`/v1/tools/fetch` | **App 自己搜** | 否 | 按接口计费 | [联网搜索最佳实践](https://platform.kimi.com/docs/guide/best-practices-for-web-search) |
 | **OpenRouter** | 模型名后加 `:online`，如 `openai/gpt-5.2:online` | 网关侧插件，**模型无关** | 否（用同一个 key） | 按搜索传递计费 | [Web Search](https://openrouter.ai/docs/guides/features/plugins/web-search) |
+| **MiniMax** | `tools:[{"type":"web_search"}]`（Responses）或 `{"type":"web_search_20250305","name":"web_search"}`（Messages） | 服务端工具，但**仅限两条非聊天协议** | 否 | **未核实**（文档未列计费） | [服务端工具（Beta）](https://platform.minimax.net.cn/docs/guides/server-tools) |
 
 **四家四种形态**，这是本文最重要的一条结论：
 
@@ -71,10 +72,33 @@ OpenRouter ───→ 又一条：同一个 /chat/completions，靠模型名�
 |---|---|
 | **Anthropic / Claude** | `docs.anthropic.com` 被跳转到 `claude.com/app-unavailable-in-region`，区域封锁，无法读取。服务端工具的具体类型名、版本号、返回结构**全部未核实** |
 | **OpenAI 原生** | 本次未查。已知其聊天补全路径（`/chat/completions`）之外另有 Responses API，但 `web_search` 工具的确切参数与返回结构未核实 |
-| **MiniMax** | 未查得官方文档 |
 | **豆包 / 火山方舟** | 未查得官方文档 |
 
 > 这几家要支持时，**先取到官方文档再动手**。凭记忆写第三方 API 是本项目已经付过代价的错误模式。
+
+
+### MiniMax：能对话，但联网只在另外两条协议上
+
+MiniMax 容易被误归进阶段 1，实际上不能。它的服务端工具文档写得很清楚：
+
+| 项 | 内容 |
+|---|---|
+| 可用工具 | 只有 `web_search` 一个 |
+| 支持接口 | **Anthropic Messages API**（`/anthropic/v1/messages`）与 **OpenAI Responses API**（`/v1/responses`） |
+| **不支持** | **`/v1/chat/completions`**——也就是拾笺目前唯一实现的那条 |
+| 状态 | **Beta**，官方明示行为与参数可能变化 |
+| 计费 | **文档未说明是否额外计费**，接入前须查定价页 |
+
+但是 MiniMax **有 OpenAI 兼容端点** `https://api.minimax.io/v1`，所以它可以用「自定义服务商」接进来对话，
+只是**联网开关点了也没用**。这正是阶段 0 要解决的那种错觉。
+
+**归类结论：MiniMax 属于阶段 2，不属于阶段 1。**
+阶段 1 的三家（GLM / Qwen / Kimi）都是在现有路径上改参数或换 tools；
+MiniMax 要新开应答协议，成本与原生支持 OpenAI / Anthropic 同一量级。
+
+**一个间接收获**：这份文档写明 Anthropic Messages API 的工具类型是带版本号的
+`web_search_20250305`。此前 Anthropic 官方文档因区域封锁读不到，这个类型名等于得到了一个
+**间接但有据**的确认。本文仍不把它列为「已核实官方原文」，但记录来源。
 
 ### 一个反直觉的发现
 
@@ -197,6 +221,9 @@ OpenRouter ───→ 又一条：同一个 /chat/completions，靠模型名�
 | 2 | 阿里 Qwen | 请求体加顶层 `enable_search` + `search_options` | 低。注意 `forced_search` 语义，以及不同模型支持度不同 |
 | 3 | Kimi | 新增一次 `/v1/tools/search` 调用 + 结果拼装 | 中。这是第一条"拾笺自己搜"的路径，会引入失败兜底问题 |
 
+**不在本阶段**：MiniMax 虽然有服务端 `web_search`，但只支持 Anthropic Messages 与 OpenAI Responses 两条协议，
+不在这条 `/chat/completions` 路径上。它属于阶段 2 的成本量级，见第二节的 MiniMax 小节。
+
 每家的共同要求：
 - 用**同一个 key**（已验证无需额外配置），不能破坏"零配置"定位
 - 搜索失败要明确告诉用户"这次没搜到"，不能假装搜过
@@ -223,6 +250,14 @@ baseUrl: https://openrouter.ai/api/v1
 - 拾笺读不到搜索次数，**界面不会显示"N 次"**
 - 引用能否渲染取决于网关是否返回 `annotations`——**截至本文未核实**
 - 多一跳外发方，隐私提示需要更新
+
+**阶段 2 的完整清单**（都需要新协议，成本同量级）：
+
+| 服务商 | 需要的协议 | 备注 |
+|---|---|---|
+| **OpenAI 原生** | Responses API（`/v1/responses`） | `web_search` 工具，参数形态**未核实** |
+| **Anthropic / Claude** | Messages API（`/v1/messages`） | 工具类型 `web_search_20250305`，由 MiniMax 文档间接印证（官方原文仍未读到） |
+| **MiniMax** | Responses 或 Messages | 服务端工具 Beta；计费未核实 |
 
 **原生支持（成本高，需先核实文档）**：
 OpenAI Responses API 与 Anthropic Messages API 都是**与现有 `/chat/completions` 不同的协议**
@@ -288,8 +323,9 @@ OpenAI Responses API 与 Anthropic Messages API 都是**与现有 `/chat/complet
 ## 附：本文的证据边界
 
 - 本仓库行号：`0a9b592` 上重新 grep
-- 第三方能力：仅标注出处的那五条（DeepSeek / GLM / Qwen / Kimi / OpenRouter）经过官方文档核实
-- Anthropic / OpenAI 原生 / MiniMax / 豆包：**未核实**，本文不对其参数形态作任何断言
+- 第三方能力：标注出处的那六条（DeepSeek / GLM / Qwen / Kimi / MiniMax / OpenRouter）经过官方文档核实
+- Anthropic / OpenAI 原生 / 豆包：**未核实**，本文不对其参数形态作任何断言；
+  Anthropic 的工具类型名 `web_search_20250305` 来自 MiniMax 文档的间接印证，标注为「间接」而非「已核实」
 - 计费数字来自官方定价页，可能变动，实现前需复核
 - 第三节的参考实现：读的是**本机安装的源码** `%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-free-search`
   （v1.0.10，MIT），不是 README——GitHub 页面在本次抓取时超时，源码比二手描述更可靠
