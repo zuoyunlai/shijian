@@ -281,26 +281,35 @@
     padding-bottom: 12px;
   }
 
-  .chips,
+  /* The view switch is a different kind of control from the filter chips above
+     it: chips pick which notes to show, this picks how to show them. Sharing
+     one look made the two rows read as one long filter bar, so the switch is a
+     full-width segmented track instead - three equal segments, the active one
+     raised on the card colour. */
   .views {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px;
+    /* Its own line: `flex-basis` beats the toolbar's `space-between`. */
+    flex-basis: 100%;
+    box-sizing: border-box;
+    padding: 3px;
+    border-radius: 10px;
+    background: color-mix(in oklab, currentColor 7%, transparent);
+  }
+
+  .chips {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 2px;
+    row-gap: 2px;
     padding: 2px;
     border-radius: 10px;
     background: var(--panel);
   }
 
-  /* The panel is narrow (about 250 CSS px of usable width on a scaled
-     display), so the filter chips have to wrap instead of running off the
-     edge: a chip that is clipped away is a filter the user cannot find. */
-  .chips {
-    flex-wrap: wrap;
-    row-gap: 2px;
-  }
-
-  .chip,
-  .view {
+  .chip {
     padding: 4px 9px;
     border: none;
     border-radius: 8px;
@@ -312,16 +321,37 @@
     cursor: pointer;
   }
 
-  .chip:hover,
+  .view {
+    padding: 5px 4px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: 12px;
+    text-align: center;
+    cursor: pointer;
+  }
+
+  .chip:hover {
+    color: var(--foreground);
+  }
+
   .view:hover {
     color: var(--foreground);
   }
 
-  .chip.active,
-  .view.active {
+  .chip.active {
     background: var(--primary-surface);
     color: var(--primary);
     font-weight: 600;
+  }
+
+  .view.active {
+    background: var(--card);
+    color: var(--foreground);
+    font-weight: 600;
+    box-shadow: 0 1px 2px oklch(0.2 0.02 260 / 14%);
   }
 
   .list {
