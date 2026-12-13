@@ -40,7 +40,7 @@ anyhow = "1"
 notify = "8"
 argon2 = "0.5"
 aes-gcm = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 rand = "0.8"
 zeroize = { version = "1", features = ["derive"] }
 thiserror = "2"
