@@ -605,6 +605,9 @@
     autocomplete="off"
     onchange={commitEndpoint}
   />
+  <!-- 英文用户最常问「想用 GPT / Claude 怎么联网」。答案是一行模型名后缀，
+       写在这里比写进文档更容易被看到。 -->
+  <span class="hint">{t("aiSettings.baseUrlHint")}</span>
 
   <label class="label" for="ai-model">{t("aiSettings.model")}</label>
   <input

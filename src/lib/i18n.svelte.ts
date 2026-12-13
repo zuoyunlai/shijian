@@ -423,6 +423,10 @@ const dict = {
     provider: { zh: "服务商", en: "Provider" },
     providerCustom: { zh: "自定义", en: "Custom" },
     baseUrl: { zh: "接口地址", en: "Base URL" },
+    baseUrlHint: {
+      zh: "想用 GPT / Claude 并联网？填 https://openrouter.ai/api/v1，然后在模型名后加 :online（例如 openai/gpt-5.2:online）。见 README 的联网搜索一节。",
+      en: "Want GPT / Claude with web search? Use https://openrouter.ai/api/v1 and append :online to the model name (e.g. openai/gpt-5.2:online). See the web-search section in the README.",
+    },
     model: { zh: "模型", en: "Model" },
     apiKey: { zh: "API Key", en: "API key" },
     keyPlaceholder: { zh: "粘贴 API Key（已保存的密钥不会显示）", en: "Paste your API key (saved keys are never shown)" },
