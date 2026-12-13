@@ -1,0 +1,193 @@
+# 联网搜索：现状、能力盘查与分阶段规划
+
+> 本文是「拾笺的 AI 能不能联网、能联哪些、下一步做什么」的整体规划。
+> 所有关于本仓库的结论都在 `0a9b592` 上重新核过行号；所有关于第三方 API 的结论都标注了出处，
+> **未核实的一律写「未核实」，不凭记忆断言**——本项目已经因为凭记忆判断「DeepSeek 没有搜索 API」
+> 而返工过一次，那次错误的代价是一整轮开发方向。
+
+## 一、现在是什么状态
+
+拾笺的联网搜索走的是**厂商服务端工具**路线：声明工具，服务商自己搜，客户端不发任何搜索请求。
+
+| 环节 | 实现 | 位置 |
+|---|---|---|
+| 声明工具 | `deepseek_web_search` + `deepseek_read_url` | `src-tauri/src/ai/commands.rs:550` |
+| 服务商门禁 | `enable_web = web && cfg.provider == "deepseek"` | `src-tauri/src/ai/commands.rs:598` |
+| 关闭思考模式 | 联网时发 `thinking: {"type":"disabled"}` | `src-tauri/src/ai/client.rs:99-101` |
+| 超时 | 普通 60s，联网 150s | `src-tauri/src/ai/client.rs:66,68` |
+| 引用解析 | `message.annotations[].url_citation` → `citations` | `src-tauri/src/ai/client.rs:118` |
+| 搜索计数 | `usage.server_tool_use.tool_search` → `searches` | `src-tauri/src/ai/client.rs:118` |
+| 前端开关 | 仅 DeepSeek 显示 | `src/lib/components/AiView.svelte:59,386` |
+| 前端状态 | 会话级，不持久化 | `src/lib/stores.svelte.ts:116,813` |
+| IPC 契约 | `aiChat(messages, relPaths, extend, web)` | `src/lib/ipc.ts:628` |
+
+### 一个曾经踩过的坑，写进文档防止再犯
+
+DeepSeek 的 `thinking` 字段**省略时默认开启**。开着思考 + `deepseek_web_search` 会变成
+**深度搜索**（反复搜索、开页、页内查找，文档写的上限约 20 次工具调用），一次问答拖到几十秒到两分钟，
+用户看到的就是「一直卡在生成中」。
+
+这也解释了为什么「关掉思考」不是优化、而是**这个功能能不能用**的前提。
+`client.rs:202-205` 的注释就是为此写的。
+
+### 当前的能力边界（诚实版）
+
+- 只有 DeepSeek 能用，其余四家（SiliconFlow / OpenAI / Ollama / 自定义）**开关直接消失**
+- 模型不总会搜。`deepseek_web_search` 是"模型自行判断是否搜索"，问一句「解释一下向量检索」它不会搜
+- 读链接（`deepseek_read_url`）已声明，但没在 UI 上说明，用户不知道可以贴 URL
+- 搜索次数虽然采集了，但在界面上只是一行小字，不显眼
+
+## 二、第三方能力盘查
+
+### 已核实（官方文档，2026-12-13）
+
+| 服务商 | 联网方式 | 形态 | 额外 key | 计费 | 出处 |
+|---|---|---|---|---|---|
+| **DeepSeek** | `tools:[{"type":"deepseek_web_search"},{"type":"deepseek_read_url"}]` | 服务端工具 | 否 | 搜索不计费，只算 token | [Web Tools](https://api-docs.deepseek.com/guides/web_tools/) |
+| **智谱 GLM** | `tools:[{"type":"web_search","web_search":{"enable":"True","search_engine":"search_pro",…}}]` | 服务端工具 + 子参数 | 否 | 0.01–0.05 元/次 | [联网搜索](https://docs.bigmodel.cn/cn/guide/tools/web-search) |
+| **阿里 Qwen** | 顶层 `enable_search: true` + `search_options:{search_strategy, forced_search, …}` | **请求参数，不是工具** | 否 | 约 0.003–0.004 元/次 | [百炼 联网搜索](https://help.aliyun.com/zh/model-studio/web-search) |
+| **Kimi** | 独立接口 `POST /v1/tools/search`、`/v1/tools/search_pro`、`/v1/tools/fetch` | **App 自己搜** | 否 | 按接口计费 | [联网搜索最佳实践](https://platform.kimi.com/docs/guide/best-practices-for-web-search) |
+| **OpenRouter** | 模型名后加 `:online`，如 `openai/gpt-5.2:online` | 网关侧插件，**模型无关** | 否（用同一个 key） | 按搜索传递计费 | [Web Search](https://openrouter.ai/docs/guides/features/plugins/web-search) |
+
+**四家四种形态**，这是本文最重要的一条结论：
+
+```
+DeepSeek  ─┐
+GLM       ─┼→ 都是 POST /chat/completions，但 tools/参数结构互不相同
+Qwen      ─┘   （Qwen 连 tools 都不是，是顶层参数）
+
+Kimi      ───→ 另一条路：先调它自己的搜索接口，再把结果拼进上下文
+
+OpenRouter ───→ 又一条：同一个 /chat/completions，靠模型名后缀触发
+```
+
+### 未核实（本次未能取得官方文档，**不得据记忆实现**）
+
+| 对象 | 情况 |
+|---|---|
+| **Anthropic / Claude** | `docs.anthropic.com` 被跳转到 `claude.com/app-unavailable-in-region`，区域封锁，无法读取。服务端工具的具体类型名、版本号、返回结构**全部未核实** |
+| **OpenAI 原生** | 本次未查。已知其聊天补全路径（`/chat/completions`）之外另有 Responses API，但 `web_search` 工具的确切参数与返回结构未核实 |
+| **MiniMax** | 未查得官方文档 |
+| **豆包 / 火山方舟** | 未查得官方文档 |
+
+> 这几家要支持时，**先取到官方文档再动手**。凭记忆写第三方 API 是本项目已经付过代价的错误模式。
+
+### 一个反直觉的发现
+
+阿里百炼的[支持矩阵](https://help.aliyun.com/zh/model-studio/web-search)把「模型」与「联网能力」拆成两个正交维度，
+并且列出：**同一个平台托管了 DeepSeek、GLM、Kimi**，但联网支持逐模型、逐协议不同
+（例如 kimi-k3 在百炼上支持 Responses/Anthropic 的 `web_search`，**不支持** Chat Completions 的 `enable_search`）。
+
+含义：**「用哪个模型」和「能不能联网」不是一回事**，不能用一个 `provider` 字段推断。
+
+## 三、四条技术路线
+
+| 路线 | 谁发搜索请求 | 拾笺要写什么 | 与模型厂商的关系 |
+|---|---|---|---|
+| **A. 厂商服务端工具**（现状） | 服务商 | 每家一个声明适配器 | 锁死该厂商 |
+| **B. 应用侧 function calling** | 拾笺自己 | 搜索客户端 + 工具循环 + 抓正文 + 兜底 + 缓存 | **完全无关** |
+| **C. 独立搜索 API**（Kimi 式） | 拾笺调厂商搜索接口 | 一次搜索调用 + 结果拼装 | 锁死该厂商的搜索接口 |
+| **D. 网关插件**（OpenRouter `:online`） | 网关 | **零** | 与模型无关，但与网关绑定 |
+
+需要说明的是：**路线 B 与 C 在工程上很接近**——都是"拾笺先拿到搜索结果，再组装进上下文"，
+区别只在搜索接口由谁提供。所以实现 B 时，C 几乎是附赠的。
+
+## 四、规划：三个阶段，每阶段独立可交付
+
+### 阶段 0：透明化与能力表（低成本，建议立即做）
+
+**目标**：让界面说的和实际能力一致，不再出现「开关突然消失」和「以为搜了其实没搜」。
+
+1. `provider == "deepseek"` 抽成能力表函数（如 `search_capability(provider)`），
+   而不是散落的字符串比较（现状 `commands.rs:598` 与 `AiView.svelte:59` 是两处独立判断，改一家漏一家）。
+2. 非 DeepSeek 时**显示开关但禁用**，附一句说明，而不是隐身。
+3. 「联网搜索 N 次」提到显眼位置；**0 次时明确写「本轮未联网」**——让用户知道模型没搜。
+4. 设置页说明 `deepseek_read_url`：可以直接贴 URL 让它读。
+
+**验收**：切到非 DeepSeek 服务商时，用户能看懂"为什么没有联网"，而不是以为功能坏了。
+
+### 阶段 1：接入国产厂商（中等成本，收益最大）
+
+按 **GLM → Qwen → Kimi** 顺序，理由是同一条 `/chat/completions` 路径的改动量递增：
+
+| 顺序 | 厂商 | 改动 | 风险 |
+|---|---|---|---|
+| 1 | 智谱 GLM | `tools` 里换一个结构 | 低。注意其官方 FAQ：函数调用/知识库/联网搜索**三者互斥**，优先级 函数调用 > 知识库 > 联网搜索 |
+| 2 | 阿里 Qwen | 请求体加顶层 `enable_search` + `search_options` | 低。注意 `forced_search` 语义，以及不同模型支持度不同 |
+| 3 | Kimi | 新增一次 `/v1/tools/search` 调用 + 结果拼装 | 中。这是第一条"拾笺自己搜"的路径，会引入失败兜底问题 |
+
+每家的共同要求：
+- 用**同一个 key**（已验证无需额外配置），不能破坏"零配置"定位
+- 搜索失败要明确告诉用户"这次没搜到"，不能假装搜过
+- 引用要能渲染（各家返回结构不同，需要各自的解析）
+
+**验收**：用一个非 DeepSeek 的 key，在设置里选好服务商，勾上开关，能拿到带引用的答案。
+
+### 阶段 2：英文用户与 GPT/Claude（可零代码起步）
+
+**零代码路径（建议先做，成本≈文档）**：
+
+在 README 与设置页写明——想用 GPT / Claude 并联网：
+
+```
+服务商 : 自定义
+baseUrl: https://openrouter.ai/api/v1
+模型   : openai/gpt-5.2:online     ← 后缀即开关
+```
+
+这条**不需要改一行代码**，因为它是标准 `/chat/completions`，`model` 字段带后缀即可。
+
+必须同时写清的代价：
+- 搜索不再免费（网关按搜索传递计费）
+- 拾笺读不到搜索次数，**界面不会显示"N 次"**
+- 引用能否渲染取决于网关是否返回 `annotations`——**截至本文未核实**
+- 多一跳外发方，隐私提示需要更新
+
+**原生支持（成本高，需先核实文档）**：
+OpenAI Responses API 与 Anthropic Messages API 都是**与现有 `/chat/completions` 不同的协议**
+（请求体、`system` 位置、`content` 结构、SSE 格式都不同）。拾笺的 `client.rs` 目前只实现一种协议，
+加这两条等于再写两套客户端。**动手前提：先拿到官方文档并核实工具参数与返回结构。**
+
+### 阶段 3：应用侧搜索（仅在需要支持本地模型时）
+
+只有当用户群确实包含 **Ollama / 本地模型** 用户时才做——那种场景没有任何厂商能替他搜。
+届时路线 B 才真正必要，且需要：
+- 一个搜索服务（Tavily / Exa / Bing 等）与其 key
+- 工具循环、失败兜底、结果去重、抓正文
+- 与"零配置"定位的冲突说明：这是**可选的进阶配置**，不配也不影响其他功能
+
+**建议**：在为本地模型用户做之前，先确认这类用户是否真的存在。否则是在给多数人增加复杂度。
+
+## 五、明确不做的事
+
+| 不做 | 理由 |
+|---|---|
+| **不接 MCP 搜索** | 对 IT 小白最不友好（要装进程、写配置），与「小白也能用起来」的硬标准冲突 |
+| **不做"总是自动搜"** | 每轮都搜会明显抬高延迟与费用，而多数提问不需要联网 |
+| **不在搜索失败时静默降级** | 用户会误以为答案有外部依据。必须显式说"这次没搜到" |
+| **不凭记忆实现任何厂商的协议** | 已有前车之鉴 |
+
+## 六、风险清单
+
+| 风险 | 表现 | 缓解 |
+|---|---|---|
+| 各家返回结构不同 | 引用渲染不出、搜索计数读不到 | 每家一个解析器 + 单元测试用真实响应样本 |
+| 模型不搜 | 用户以为功能坏了 | 阶段 0 的「本轮未联网」提示 |
+| 搜索变慢 | 拖到超时 | 各家分别设超时；联网路径的超时与普通路径分开（现状已是 150s / 60s） |
+| 费用与"免费"定位冲突 | DeepSeek 免费、其他收费 | 在 UI 上如实标注，不在文案里含糊 |
+| 隐私外发方增加 | 搜索词发给第三方 | 沿用现有"首次外发需确认"机制，按服务商分别确认 |
+| 能力判断分散在多处 | 改一家漏一家 | 阶段 0 收敛成单一能力表 |
+
+## 七、决策点（需要产品负责人拍板）
+
+1. **是否投入阶段 1**（GLM/Qwen/Kimi）——取决于非 DeepSeek 用户占比
+2. **是否接受 OpenRouter 路线**作为英文用户的第一答案——不写代码，但搜索不再免费
+3. **是否投入阶段 2 的原生 OpenAI/Anthropic**——需要先解决"拿不到 Anthropic 官方文档"这一事实障碍
+4. **是否为本地模型用户做阶段 3**
+
+## 附：本文的证据边界
+
+- 本仓库行号：`0a9b592` 上重新 grep
+- 第三方能力：仅标注出处的那五条（DeepSeek / GLM / Qwen / Kimi / OpenRouter）经过官方文档核实
+- Anthropic / OpenAI 原生 / MiniMax / 豆包：**未核实**，本文不对其参数形态作任何断言
+- 计费数字来自官方定价页，可能变动，实现前需复核
