@@ -55,12 +55,15 @@
   let appended = $state(false);
 
   const messages = $derived(store.ai.messages);
-  /** Web tools are a DeepSeek capability; other providers answer 400. */
-  const webSupported = $derived.by(() => {
-    const ai = store.settings?.ai;
-    if (!ai) return false;
-    return ai.provider === "deepseek" || ai.baseUrl.includes("api.deepseek.com");
-  });
+  /**
+   * Web tools are a per-provider capability. The answer comes from the backend
+   * table rather than a second `provider === "deepseek"` check here, so the
+   * backend and this screen cannot disagree.
+   */
+  const webSupported = $derived(store.ai.status?.searchSupported === true);
+  const webUnsupportedReason = $derived(
+    store.ai.status?.searchUnsupportedReason ?? "",
+  );
   const result = $derived(store.ai.result);
   const resultData = $derived(result?.result ?? null);
   const lastMeta = $derived(store.ai.lastMeta);
@@ -383,17 +386,27 @@
     </label>
   {/if}
 
-  {#if webSupported}
-    <label class="extend">
-      <input
-        type="checkbox"
-        checked={store.ai.web}
-        onchange={(event) => setAiWeb(event.currentTarget.checked)}
-      />
-      <span>{t("ai.web")}</span>
-      <span class="hint">{t("ai.webHint")}</span>
-    </label>
-  {/if}
+  <!-- Shown even when the provider cannot search: a switch that silently
+       disappears reads as a bug, a disabled switch with a reason reads as a
+       limit. The reason comes from the backend's capability table so the two
+       sides cannot disagree. -->
+  <label class="extend" class:disabled={!webSupported}>
+    <input
+      type="checkbox"
+      checked={store.ai.web}
+      disabled={!webSupported}
+      onchange={(event) => setAiWeb(event.currentTarget.checked)}
+    />
+    <span>{t("ai.web")}</span>
+    <span class="hint">
+      {webSupported
+        ? t("ai.webHint")
+        : t(webUnsupportedReason || "ai.webUnsupportedProvider")}
+    </span>
+    {#if webSupported}
+      <span class="hint">{t("ai.readUrlHint")}</span>
+    {/if}
+  </label>
 
   {#if store.ai.context.kind === "search"}
     <div class="context-meta">
@@ -496,6 +509,10 @@
         {/if}
         {#if lastMeta.searches > 0}
           <span>{t("ai.searched", lastMeta.searches)}</span>
+        {:else if store.ai.web && webSupported}
+          <!-- The switch was on and nothing was searched. Silence here reads as
+               "it searched and found nothing", which is a different claim. -->
+          <span>{t("ai.searchedNone")}</span>
         {/if}
         {#if lastMeta.skippedLocked > 0}
           <span>{t("ai.skippedLocked")}</span>

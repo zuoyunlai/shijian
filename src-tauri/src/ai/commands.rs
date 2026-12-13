@@ -41,6 +41,11 @@ pub struct AiStatus {
     pub semantic_model: String,
     pub embedding_notice_accepted: bool,
     pub fast_notice_accepted: bool,
+    /// Whether the web-search switch can do anything for this provider. The
+    /// frontend renders from this instead of re-deriving it from `provider`.
+    pub search_supported: bool,
+    /// i18n key explaining why it cannot; empty when it can.
+    pub search_unsupported_reason: String,
 }
 
 /// 对话回复，附带上下文组装时的跳过/截断统计。
@@ -267,6 +272,7 @@ fn status(state: &AppState) -> AiStatus {
     let fast_notice_accepted = fast
         .as_ref()
         .is_some_and(|cfg| ai.notice_accepted(&cfg.provider, &cfg.base_url));
+    let support = crate::ai::capability::search_support(&ai.provider);
     AiStatus {
         enabled: ai.enabled,
         provider: ai.provider,
@@ -281,6 +287,8 @@ fn status(state: &AppState) -> AiStatus {
         semantic_model,
         embedding_notice_accepted,
         fast_notice_accepted,
+        search_supported: support.native,
+        search_unsupported_reason: support.reason.to_string(),
     }
 }
 
@@ -595,7 +603,7 @@ pub async fn ai_chat(
 
     // 只有 DeepSeek 认这两件服务端工具；别的服务商会直接 400，所以按服务商
     // 判断而不是看设置。思考模式会变成“深度搜索”，这里不开启它。
-    let enable_web = web.unwrap_or(false) && cfg.provider == "deepseek";
+    let enable_web = web.unwrap_or(false) && crate::ai::capability::search_support(&cfg.provider).native;
     let tools = web_tools();
     let reply = send_chat_with_tools(
         &cfg,

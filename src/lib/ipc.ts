@@ -202,6 +202,10 @@ export interface AiStatus {
   semanticModel: string;
   embeddingNoticeAccepted: boolean;
   fastNoticeAccepted: boolean;
+  /** Whether the web-search switch can do anything for this provider. */
+  searchSupported: boolean;
+  /** i18n key explaining why it cannot; empty when it can. */
+  searchUnsupportedReason: string;
 }
 
 /** The frontend only ever sends user/assistant turns. */
