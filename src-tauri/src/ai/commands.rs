@@ -64,6 +64,9 @@ pub struct AiReply {
     pub skipped_locked: usize,
     pub skipped_encrypted: usize,
     pub truncated: bool,
+    /// 联网搜索尝试过但失败（超时、被拒、没结果）。UI 要说出来，
+    /// 否则用户会以为答案基于网上的资料。
+    pub search_failed: bool,
 }
 
 /// 整理回复：解析成功给出结构化结果，失败只返回原始文本。
@@ -482,6 +485,29 @@ pub async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
     Ok(reply.content)
 }
 
+/// 交给搜索接口的查询词长度上限。接口按原样搜索、不会改写，把整段长文丢过去
+/// 只会换回一堆无关结果，所以截断后交给它。
+const SEARCH_QUERY_CHARS: usize = 200;
+
+/// 取最后一条用户消息作为搜索查询词。
+fn last_user_query(messages: &[client::ChatMessage]) -> Option<String> {
+    let text = messages
+        .iter()
+        .rev()
+        .find(|message| message.role == "user")
+        .map(|message| message.content.as_str())?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let total = trimmed.chars().count();
+    let mut query: String = trimmed.chars().take(SEARCH_QUERY_CHARS).collect();
+    if total > SEARCH_QUERY_CHARS {
+        query.push('…');
+    }
+    Some(query)
+}
+
 /// 单条便签没有任何内容进入上下文时，按原因给出可读错误。
 fn single_note_error(bundle: &ContextBundle) -> String {
     if bundle.skipped_locked > 0 {
@@ -599,8 +625,46 @@ pub async fn ai_chat(
         return Err(single_note_error(&bundle));
     }
 
-    let mut request = Vec::with_capacity(messages.len() + 1);
+    // Kimi 的搜索要在调用聊天接口之前自己完成，所以先把查询词取出来再消费 messages。
+    let search_query = last_user_query(&messages);
+    let kind = crate::ai::capability::search_kind(&cfg.provider, &cfg.base_url, &cfg.model);
+    let want_search = web.unwrap_or(false) && kind != crate::ai::capability::SearchKind::None;
+
+    // 自建搜索（Kimi）：搜到就拼进上下文，搜不到就退回不联网，并把失败告诉用户。
+    let mut injected = Vec::new();
+    let mut web_citations: Vec<client::Citation> = Vec::new();
+    let mut web_searches = 0_u32;
+    let mut search_failed = false;
+    if want_search && kind == crate::ai::capability::SearchKind::Kimi {
+        let api_key = key
+            .as_ref()
+            .map(|key| key.api_key.as_str())
+            .filter(|secret| !secret.is_empty());
+        match search_query.as_deref() {
+            Some(query) => match crate::ai::kimi::search(&cfg.base_url, api_key, query).await {
+                Ok(hits) if !hits.is_empty() => {
+                    injected.push(client::ChatMessage {
+                        role: "system".into(),
+                        content: crate::ai::kimi::context_message(&hits),
+                    });
+                    web_citations = hits
+                        .iter()
+                        .map(|hit| client::Citation {
+                            url: hit.url.clone(),
+                            title: Some(hit.title.clone()),
+                        })
+                        .collect();
+                    web_searches = 1;
+                }
+                _ => search_failed = true,
+            },
+            None => search_failed = true,
+        }
+    }
+
+    let mut request = Vec::with_capacity(messages.len() + 2);
     request.push(context::system_message(&bundle, extend.unwrap_or(false)));
+    request.extend(injected);
     request.extend(
         messages
             .into_iter()
@@ -609,34 +673,39 @@ pub async fn ai_chat(
 
     // 只有实现了适配器的服务商才认服务端工具；别家会直接 400，所以按能力表
     // 判断而不是看设置。
-    let kind = crate::ai::capability::search_kind(&cfg.provider, &cfg.base_url, &cfg.model);
-    let enable_web = web.unwrap_or(false) && kind != crate::ai::capability::SearchKind::None;
-    let declaration = if enable_web {
+    let declaration = if want_search {
         crate::ai::capability::declaration_for(kind)
     } else {
         crate::ai::capability::Declaration::default()
     };
-    // 能力表说能搜、但这家其实什么都没声明时，就别假装在联网。
-    let searching = !declaration.is_empty();
     let tools = declaration.tools;
+    // Kimi 走预检索，聊天请求里不带 tools，所以按 tools 是否为空决定要不要发。
+    let send_tools = (!tools.is_empty()).then_some(tools.as_slice());
     let reply = send_chat_with_tools(
         &cfg,
         &key,
         &request,
         0.5,
         1024,
-        searching.then_some(tools.as_slice()),
+        send_tools,
         &declaration.body,
     )
     .await?;
+    // 自己搜来的来源优先；服务商自己报的（DeepSeek）在没有时才用。
+    let citations = if reply.citations.is_empty() {
+        web_citations
+    } else {
+        reply.citations
+    };
     Ok(AiReply {
         content: reply.content,
         usage: reply.usage,
-        citations: reply.citations,
-        searches: reply.searches,
+        citations,
+        searches: reply.searches.max(web_searches),
         skipped_locked: bundle.skipped_locked,
         skipped_encrypted: bundle.skipped_encrypted,
         truncated: bundle.truncated,
+        search_failed,
     })
 }
 

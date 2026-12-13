@@ -45,6 +45,8 @@ export interface AiChatMeta {
   truncated: boolean;
   /** Searches the service ran for this turn; 0 when it stayed offline. */
   searches: number;
+  /** A search was attempted and did not produce results; the answer is offline. */
+  searchFailed: boolean;
 }
 
 export const store = $state({
@@ -919,6 +921,7 @@ export async function askAi(text: string): Promise<boolean> {
       skippedLocked: reply.skippedLocked,
       truncated: reply.truncated,
       searches: reply.searches ?? 0,
+      searchFailed: reply.searchFailed ?? false,
     };
     return true;
   } catch (error) {

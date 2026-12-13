@@ -372,6 +372,7 @@ const dict = {
     sources: { zh: "来源", en: "Sources" },
     searched: { zh: (n: number) => `联网搜索 ${n} 次`, en: (n: number) => `${n} web ${n === 1 ? "search" : "searches"}` },
     searchedNone: { zh: "本轮未联网（模型判断这题不需要搜索）", en: "No search this round (the model judged it unnecessary)" },
+    searchFailed: { zh: "联网搜索失败，答案没有参考网上资料", en: "The web search failed; this answer is not based on online sources" },
     readUrlHint: { zh: "也可以直接贴一个网址，让 AI 读取那页内容", en: "You can also paste a URL and let the assistant read that page" },
     contextReset: { zh: "切换上下文会清空当前对话，开始新对话？", en: "Switching context clears this chat. Start a new one?" },
     empty: { zh: "向 AI 提问，或先整理当前便签。", en: "Ask the assistant, or organize the current note first." },

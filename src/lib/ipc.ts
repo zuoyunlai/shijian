@@ -232,6 +232,8 @@ export interface AiReply {
   citations?: Citation[];
   /** How many searches the service actually ran for this turn. */
   searches?: number;
+  /** A search was attempted and did not produce results. */
+  searchFailed?: boolean;
   skippedLocked: number;
   skippedEncrypted: number;
   truncated: boolean;

@@ -507,7 +507,11 @@
         {#if lastMeta.skippedEncrypted > 0}
           <span>{t("ai.skippedEncrypted")}</span>
         {/if}
-        {#if lastMeta.searches > 0}
+        {#if lastMeta.searchFailed}
+          <!-- A failed search and "the model chose not to search" are different
+               facts; saying nothing would let the answer look sourced. -->
+          <span>{t("ai.searchFailed")}</span>
+        {:else if lastMeta.searches > 0}
           <span>{t("ai.searched", lastMeta.searches)}</span>
         {:else if store.ai.web && webSupported && store.ai.status?.searchCountSupported}
           <!-- The switch was on and nothing was searched. Silence here reads as

@@ -38,6 +38,8 @@ pub enum SearchKind {
     Zhipu,
     /// 百炼：顶层 `enable_search`，不是 `tools`。
     Qwen,
+    /// Kimi：没有服务端工具，拾笺自己先调它的搜索接口。
+    Kimi,
 }
 
 /// How to ask one provider for a search. Either channel may be empty.
@@ -47,13 +49,6 @@ pub struct Declaration {
     pub tools: Vec<Value>,
     /// Top-level request-body fields. Empty means "send nothing extra".
     pub body: Vec<(&'static str, Value)>,
-}
-
-impl Declaration {
-    /// Whether this declaration asks for anything at all.
-    pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.body.is_empty()
-    }
 }
 
 /// The capability of one provider, in the shape the UI needs.
@@ -84,6 +79,12 @@ fn is_dashscope(base_url: &str) -> bool {
     url.contains("dashscope") || url.contains("aliyuncs.com/compatible-mode")
 }
 
+/// Kimi 的基址，例如 `https://api.moonshot.cn/v1`。
+fn is_kimi(base_url: &str) -> bool {
+    let url = base_url.to_ascii_lowercase();
+    url.contains("moonshot") || url.contains("api.kimi.com")
+}
+
 /// Which server-side search this connection can use.
 ///
 /// The base URL and the model are both part of the answer:
@@ -100,6 +101,7 @@ pub fn search_kind(provider: &str, base_url: &str, model: &str) -> SearchKind {
         "custom" if is_dashscope(base_url) && model.to_ascii_lowercase().starts_with("qwen") => {
             SearchKind::Qwen
         }
+        "custom" if is_kimi(base_url) => SearchKind::Kimi,
         _ => SearchKind::None,
     }
 }
@@ -128,6 +130,12 @@ pub fn search_support(provider: &str, base_url: &str, model: &str) -> SearchSupp
             native: true,
             reason: "",
             reports_count: false,
+        },
+        // Kimi 的搜索是我们自己发出去的，搜了几次我们自己知道。
+        SearchKind::Kimi => SearchSupport {
+            native: true,
+            reason: "",
+            reports_count: true,
         },
     }
 }
@@ -168,6 +176,8 @@ pub fn declaration_for(kind: SearchKind) -> Declaration {
             tools: Vec::new(),
             body: vec![("enable_search", json!(true))],
         },
+        // Kimi 不需要在聊天请求里声明任何东西：搜索发生在调用它之前。
+        SearchKind::Kimi => Declaration::default(),
     }
 }
 
@@ -270,7 +280,8 @@ mod tests {
         assert_eq!(deepseek.tools.len(), 2);
         assert_eq!(deepseek.tools[0]["type"], json!("deepseek_web_search"));
         assert_eq!(deepseek.tools[1]["type"], json!("deepseek_read_url"));
-        assert!(declaration_for(SearchKind::None).is_empty());
+        let none = declaration_for(SearchKind::None);
+        assert!(none.tools.is_empty() && none.body.is_empty());
     }
 
     #[test]
@@ -281,7 +292,6 @@ mod tests {
         assert_eq!(declared.body.len(), 1);
         assert_eq!(declared.body[0].0, "enable_search");
         assert_eq!(declared.body[0].1, json!(true));
-        assert!(!declared.is_empty());
     }
 
     #[test]
@@ -290,5 +300,18 @@ mod tests {
         assert!(!search_support("custom", ZHIPU_URL, "glm-4-air").reports_count);
         assert!(!search_support("custom", DASHSCOPE_URL, "qwen-plus").reports_count);
         assert!(!search_support("ollama", "http://localhost:11434/v1", "llama3").reports_count);
+    }
+
+    #[test]
+    fn kimi_searches_by_itself_so_its_declaration_is_empty() {
+        let kind = search_kind("custom", "https://api.moonshot.cn/v1", "kimi-k3");
+        assert_eq!(kind, SearchKind::Kimi);
+        // 搜索发生在调用聊天之前，聊天请求里不需要声明任何东西。
+        let declared = declaration_for(kind);
+        assert!(declared.tools.is_empty() && declared.body.is_empty());
+        // 但它是能搜的，而且次数由我们自己掌握。
+        let support = search_support("custom", "https://api.moonshot.cn/v1", "kimi-k3");
+        assert!(support.native);
+        assert!(support.reports_count);
     }
 }
