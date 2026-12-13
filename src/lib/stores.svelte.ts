@@ -150,6 +150,27 @@ export const store = $state({
   },
 });
 
+/**
+ * Never hot-update this module; reload the page instead.
+ *
+ * `store` holds the whole application's state at module scope. A hot update
+ * re-evaluates the module and builds a second object, but components that were
+ * not re-executed keep the first one, so the UI splits in two: the panel stayed
+ * collapsed-looking inside an expanded window, and a finished AI request kept
+ * showing "生成中…" because `busy` was stuck in the copy nobody rendered.
+ * A full reload is cheap here and is the only way to guarantee one store.
+ *
+ * `accept` keeps the module as its own boundary and `invalidate` pushes the
+ * change out to the page: the callback only runs on an update, so a normal
+ * first load is unaffected. In a production build `import.meta.hot` is
+ * undefined and none of this exists.
+ */
+if (import.meta.hot) {
+  import.meta.hot.accept(() => {
+    import.meta.hot?.invalidate();
+  });
+}
+
 function describeError(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
