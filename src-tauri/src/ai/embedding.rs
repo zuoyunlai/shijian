@@ -156,12 +156,16 @@ mod tests {
     fn parse_reply_rejects_missing_or_duplicate_index() {
         // Missing index 1.
         assert!(matches!(
-            parse_reply(r#"{"data":[{"index":0,"embedding":[1.0]},{"index":2,"embedding":[2.0]}]}"#),
+            parse_reply(
+                r#"{"data":[{"index":0,"embedding":[1.0]},{"index":2,"embedding":[2.0]}]}"#
+            ),
             Err(AiError::Parse(_))
         ));
         // Duplicate index 0.
         assert!(matches!(
-            parse_reply(r#"{"data":[{"index":0,"embedding":[1.0]},{"index":0,"embedding":[2.0]}]}"#),
+            parse_reply(
+                r#"{"data":[{"index":0,"embedding":[1.0]},{"index":0,"embedding":[2.0]}]}"#
+            ),
             Err(AiError::Parse(_))
         ));
         // Contiguous 0,1 stays valid and is returned in index order.

@@ -148,8 +148,8 @@ impl Vault {
         let ciphertext = STANDARD.decode(ct_b64).map_err(|_| VaultError::Corrupt)?;
         let mut plaintext = decrypt(key, aad, &nonce, &ciphertext)?;
         // 直接拿走 Vec 的分配再包进 Zeroizing<String>，避免多留一份明文。
-        let text = String::from_utf8(std::mem::take(&mut *plaintext))
-            .map_err(|_| VaultError::Corrupt)?;
+        let text =
+            String::from_utf8(std::mem::take(&mut *plaintext)).map_err(|_| VaultError::Corrupt)?;
         Ok(Zeroizing::new(text))
     }
 
@@ -195,9 +195,8 @@ impl Vault {
 }
 
 fn check_supported(file: &VaultFile) -> Result<(), VaultError> {
-    let supported = file.version == SUPPORTED_VERSION
-        && file.kdf == KDF_ALG
-        && file.wrap_alg == WRAP_ALG;
+    let supported =
+        file.version == SUPPORTED_VERSION && file.kdf == KDF_ALG && file.wrap_alg == WRAP_ALG;
     if supported {
         Ok(())
     } else {
@@ -218,7 +217,10 @@ mod tests {
     fn lock_gates_encryption() {
         let dir = tempfile::tempdir().unwrap();
         let mut v = Vault::new(dir.path().to_path_buf());
-        assert!(matches!(v.encrypt_text(b"id", "x"), Err(VaultError::Locked)));
+        assert!(matches!(
+            v.encrypt_text(b"id", "x"),
+            Err(VaultError::Locked)
+        ));
         v.configure("pw").unwrap();
         assert!(v.is_unlocked());
         let (n, c) = v.encrypt_text(b"id", "hello").unwrap();
@@ -238,7 +240,9 @@ mod tests {
     #[test]
     fn unlock_existing_and_reseed() {
         let dir = tempfile::tempdir().unwrap();
-        Vault::new(dir.path().to_path_buf()).configure("pw").unwrap();
+        Vault::new(dir.path().to_path_buf())
+            .configure("pw")
+            .unwrap();
         let mut v = Vault::new(dir.path().to_path_buf());
         assert!(!v.is_unlocked());
         assert!(matches!(v.unlock("bad"), Err(VaultError::WrongPassword)));
@@ -331,7 +335,10 @@ mod tests {
 
         // Wrong password is still reported as such, not as corruption.
         let mut wrong = Vault::new(root);
-        assert!(matches!(wrong.unlock("bad"), Err(VaultError::WrongPassword)));
+        assert!(matches!(
+            wrong.unlock("bad"),
+            Err(VaultError::WrongPassword)
+        ));
     }
 
     #[test]

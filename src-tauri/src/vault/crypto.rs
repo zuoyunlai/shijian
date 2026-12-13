@@ -176,7 +176,10 @@ mod tests {
         let other = derive_kek("pw2", &salt, &KdfParams::default()).unwrap();
         let key = random_key();
         let (nonce, wrapped) = wrap_key(&kek, &key).unwrap();
-        assert!(matches!(unwrap_key(&other, &nonce, &wrapped), Err(VaultError::WrongPassword)));
+        assert!(matches!(
+            unwrap_key(&other, &nonce, &wrapped),
+            Err(VaultError::WrongPassword)
+        ));
         let mut bad = wrapped.clone();
         bad[0] ^= 1;
         assert!(unwrap_key(&kek, &nonce, &bad).is_err());
@@ -187,6 +190,9 @@ mod tests {
         let key = random_key();
         let (n, ct) = encrypt(&key, b"note-a", b"secret").unwrap();
         assert_eq!(&*decrypt(&key, b"note-a", &n, &ct).unwrap(), b"secret");
-        assert!(matches!(decrypt(&key, b"note-b", &n, &ct), Err(VaultError::Corrupt)));
+        assert!(matches!(
+            decrypt(&key, b"note-b", &n, &ct),
+            Err(VaultError::Corrupt)
+        ));
     }
 }

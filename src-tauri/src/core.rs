@@ -389,8 +389,8 @@ impl Core {
             .store
             .attachment_file(&note.id, &enc_name)
             .ok_or_else(|| anyhow::anyhow!("附件路径不安全：{name}"))?;
-        let raw = std::fs::read(&path)
-            .with_context(|| format!("read attachment {}", path.display()))?;
+        let raw =
+            std::fs::read(&path).with_context(|| format!("read attachment {}", path.display()))?;
         let Some((nonce, ciphertext)) = split_encrypted(&raw) else {
             anyhow::bail!("附件密文格式无效：{name}");
         };
@@ -659,7 +659,10 @@ impl Core {
         // The body/title FTS does not cover the source URL, so a clipped note is
         // otherwise unfindable by the page it came from.
         for indexed in self.index.search_source_url(q, LIST_LIMIT) {
-            if records.iter().any(|record| record.rel_path == indexed.rel_path) {
+            if records
+                .iter()
+                .any(|record| record.rel_path == indexed.rel_path)
+            {
                 continue;
             }
             if let Some(record) = self.indexed_record(indexed) {
@@ -796,8 +799,7 @@ impl Core {
             .list(LIST_LIMIT)
             .into_iter()
             .filter(|indexed| {
-                !indexed.note.encrypted
-                    && (indexed.category == "secret" || indexed.note.secret)
+                !indexed.note.encrypted && (indexed.category == "secret" || indexed.note.secret)
             })
             .map(|indexed| indexed.rel_path)
             .collect();
@@ -1006,7 +1008,10 @@ impl Core {
         if unique.is_empty() {
             return false;
         }
-        if !unique.iter().all(|path| self.self_writes.contains_key(*path)) {
+        if !unique
+            .iter()
+            .all(|path| self.self_writes.contains_key(*path))
+        {
             return false;
         }
         for path in unique {
@@ -1091,7 +1096,10 @@ impl Core {
             self.decrypted.remove(rel);
             return;
         };
-        match self.vault.decrypt_text(note.id.as_bytes(), nonce, &note.body) {
+        match self
+            .vault
+            .decrypt_text(note.id.as_bytes(), nonce, &note.body)
+        {
             Ok(text) => {
                 self.decrypted.insert(rel.to_owned(), text);
             }
@@ -1276,7 +1284,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut c = core(d.path());
         // A bare URL is classified as `link` by the local rules.
-        let rec = c.create(Some("https://example.com/x".into()), None).unwrap();
+        let rec = c
+            .create(Some("https://example.com/x".into()), None)
+            .unwrap();
         assert_eq!(rec.category, "link");
 
         let overridden = c
@@ -2070,9 +2080,11 @@ mod tests {
         c.lock();
         let conn = rusqlite::Connection::open(&idx_path).unwrap();
         let body: String = conn
-            .query_row("SELECT body FROM notes WHERE path=?1", [&rec.rel_path], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT body FROM notes WHERE path=?1",
+                [&rec.rel_path],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(body, "");
     }

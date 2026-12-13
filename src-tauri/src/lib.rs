@@ -182,12 +182,8 @@ fn start_auto_lock_thread(app: AppHandle) {
             let start = *state.collapsed_at.lock().unwrap();
             let minutes = state.settings.lock().unwrap().auto_lock_minutes;
             let unlocked = state.core.lock().unwrap().vault.is_unlocked();
-            if vault::timer::should_auto_lock(
-                unlocked && !expanded,
-                start,
-                Instant::now(),
-                minutes,
-            ) {
+            if vault::timer::should_auto_lock(unlocked && !expanded, start, Instant::now(), minutes)
+            {
                 state.core.lock().unwrap().lock();
                 // Auto-lock must also drop every role's in-memory key.
                 state.ai_session.lock().unwrap().clear();
@@ -239,13 +235,8 @@ fn create_tray(app: &AppHandle, autostart: bool, locale: &str) -> tauri::Result<
     let s = tray_strings(locale);
     let toggle = MenuItem::with_id(app, MENU_TOGGLE, s.toggle, true, None::<&str>)?;
     let new_note = MenuItem::with_id(app, MENU_NEW, s.new_note, true, None::<&str>)?;
-    let new_clipboard = MenuItem::with_id(
-        app,
-        MENU_NEW_CLIPBOARD,
-        s.new_clipboard,
-        true,
-        None::<&str>,
-    )?;
+    let new_clipboard =
+        MenuItem::with_id(app, MENU_NEW_CLIPBOARD, s.new_clipboard, true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, MENU_SETTINGS, s.settings, true, None::<&str>)?;
     let autostart_item = CheckMenuItem::with_id(
         app,
@@ -583,7 +574,11 @@ mod tests {
 
     #[test]
     fn the_apps_own_schemes_are_allowed() {
-        for url in ["tauri://localhost/", "asset://localhost/x.png", "about:blank"] {
+        for url in [
+            "tauri://localhost/",
+            "asset://localhost/x.png",
+            "about:blank",
+        ] {
             let parsed = tauri::Url::parse(url).unwrap();
             assert!(allowed_navigation(&parsed), "{url} must be allowed");
         }

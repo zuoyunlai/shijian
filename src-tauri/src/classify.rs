@@ -34,9 +34,8 @@ fn token_pattern() -> &'static Regex {
 /// A whole line that looks like random key material: 32+ chars of base64ish text.
 fn random_line_pattern() -> &'static Regex {
     static RANDOM: OnceLock<Regex> = OnceLock::new();
-    RANDOM.get_or_init(|| {
-        Regex::new(r"^[A-Za-z0-9+/=_-]{32,}$").expect("random-line regex is valid")
-    })
+    RANDOM
+        .get_or_init(|| Regex::new(r"^[A-Za-z0-9+/=_-]{32,}$").expect("random-line regex is valid"))
 }
 
 /// The trimmed body is nothing but one URL.
@@ -56,7 +55,10 @@ pub fn classify(body: &str) -> Category {
     if token_pattern().is_match(body) {
         return Category::Secret;
     }
-    if body.lines().any(|line| random_line_pattern().is_match(line.trim())) {
+    if body
+        .lines()
+        .any(|line| random_line_pattern().is_match(line.trim()))
+    {
         return Category::Secret;
     }
     Category::Note
@@ -68,16 +70,37 @@ mod tests {
 
     #[test]
     fn detects_tokens() {
-        assert!(matches!(classify("ghp_abcdefghijklmnopqrstuvwx1234567890"), Category::Secret));
-        assert!(matches!(classify("sk-or-v1-abcdefghijklmnop1234"), Category::Secret));
-        assert!(matches!(classify("npm_abcdefghijklmnopqrstuvwx"), Category::Secret));
-        assert!(matches!(classify("abcDEF012+/xyzABCDEF0123456789abcDEF01"), Category::Secret)); // 32+ 随机串
+        assert!(matches!(
+            classify("ghp_abcdefghijklmnopqrstuvwx1234567890"),
+            Category::Secret
+        ));
+        assert!(matches!(
+            classify("sk-or-v1-abcdefghijklmnop1234"),
+            Category::Secret
+        ));
+        assert!(matches!(
+            classify("npm_abcdefghijklmnopqrstuvwx"),
+            Category::Secret
+        ));
+        assert!(matches!(
+            classify("abcDEF012+/xyzABCDEF0123456789abcDEF01"),
+            Category::Secret
+        )); // 32+ 随机串
     }
 
     #[test]
     fn links_and_notes() {
-        assert!(matches!(classify("https://cocodot.co/api/ai/v1"), Category::Link));
-        assert!(matches!(classify("今天想到一个点子：做一个便签侧板"), Category::Note));
-        assert!(matches!(classify("看这个 https://example.com 挺好"), Category::Note)); // 混文本
+        assert!(matches!(
+            classify("https://cocodot.co/api/ai/v1"),
+            Category::Link
+        ));
+        assert!(matches!(
+            classify("今天想到一个点子：做一个便签侧板"),
+            Category::Note
+        ));
+        assert!(matches!(
+            classify("看这个 https://example.com 挺好"),
+            Category::Note
+        )); // 混文本
     }
 }

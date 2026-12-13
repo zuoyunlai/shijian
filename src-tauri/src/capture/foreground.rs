@@ -54,7 +54,10 @@ pub fn should_ignore(exe: &str) -> bool {
     }
     std::env::current_exe()
         .ok()
-        .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+        .and_then(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
         .is_some_and(|name| exe.eq_ignore_ascii_case(&name))
 }
 
@@ -72,7 +75,6 @@ pub fn recent_context(max_age: Duration) -> Option<CaptureContext> {
 mod platform {
     use super::*;
 
-    use windows::core::PWSTR;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -83,6 +85,7 @@ mod platform {
         DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW, GetWindowTextW,
         GetWindowThreadProcessId, MSG, TranslateMessage, WINEVENT_OUTOFCONTEXT,
     };
+    use windows::core::PWSTR;
 
     const TITLE_LEN: usize = 512;
     const PATH_LEN: usize = 1024;
@@ -160,8 +163,7 @@ mod platform {
             return String::new();
         }
 
-        let Ok(process) =
-            (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+        let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
         else {
             return String::new();
         };
@@ -187,10 +189,7 @@ mod platform {
         }
 
         let path = String::from_utf16_lossy(&buffer[..size as usize]);
-        path.rsplit(['\\', '/'])
-            .next()
-            .unwrap_or(&path)
-            .to_owned()
+        path.rsplit(['\\', '/']).next().unwrap_or(&path).to_owned()
     }
 }
 

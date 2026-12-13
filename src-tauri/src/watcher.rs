@@ -138,13 +138,7 @@ pub fn start_watcher(
 
 /// Adds an event's non-temporary paths to `paths`.
 fn collect_paths(event: &Event, paths: &mut Vec<PathBuf>) {
-    paths.extend(
-        event
-            .paths
-            .iter()
-            .filter(|path| !is_tmp(path))
-            .cloned(),
-    );
+    paths.extend(event.paths.iter().filter(|path| !is_tmp(path)).cloned());
 }
 
 /// Whether an event should extend the debounce window and trigger a refresh.
@@ -203,7 +197,10 @@ mod tests {
         }
         assert!(fired, "real file should trigger");
         // Debounced: no second batch shortly after.
-        assert!(rx.recv_timeout(std::time::Duration::from_millis(600)).is_err());
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(600))
+                .is_err()
+        );
     }
 
     #[test]

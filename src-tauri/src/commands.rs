@@ -141,12 +141,7 @@ pub fn discard_empty_note(state: State<'_, AppState>, rel_path: String) -> Resul
 /// wrong rule would be unrecoverable.
 #[tauri::command]
 pub fn purge_empty_notes(state: State<'_, AppState>) -> Result<usize, String> {
-    state
-        .core
-        .lock()
-        .unwrap()
-        .purge_empty()
-        .map_err(to_message)
+    state.core.lock().unwrap().purge_empty().map_err(to_message)
 }
 
 #[tauri::command]
@@ -309,13 +304,23 @@ pub fn decrypt_note(state: State<'_, AppState>, rel_path: String) -> Result<Note
 /// 批量加密密钥类便签（需解锁）。
 #[tauri::command]
 pub fn batch_encrypt(state: State<'_, AppState>) -> Result<BatchResult, String> {
-    state.core.lock().unwrap().batch_encrypt().map_err(to_message)
+    state
+        .core
+        .lock()
+        .unwrap()
+        .batch_encrypt()
+        .map_err(to_message)
 }
 
 /// 批量解密（需解锁）。
 #[tauri::command]
 pub fn batch_decrypt(state: State<'_, AppState>) -> Result<BatchResult, String> {
-    state.core.lock().unwrap().batch_decrypt().map_err(to_message)
+    state
+        .core
+        .lock()
+        .unwrap()
+        .batch_decrypt()
+        .map_err(to_message)
 }
 
 /// Writes sensitive text to the clipboard and, when the setting is on, clears

@@ -308,10 +308,15 @@ mod tests {
 
     #[test]
     fn missing_or_impossible_offsets_yield_none() {
-        assert_eq!(fragment_from_cf_html(b"Version:0.9\r\n<html>x</html>"), None);
+        assert_eq!(
+            fragment_from_cf_html(b"Version:0.9\r\n<html>x</html>"),
+            None
+        );
         // Offsets past the end of the payload.
         let mut raw = Vec::new();
-        raw.extend_from_slice(b"Version:0.9\r\nStartFragment:0000000900\r\nEndFragment:0000000999\r\n");
+        raw.extend_from_slice(
+            b"Version:0.9\r\nStartFragment:0000000900\r\nEndFragment:0000000999\r\n",
+        );
         raw.extend_from_slice(b"<html></html>");
         assert_eq!(fragment_from_cf_html(&raw), None);
     }
@@ -322,7 +327,10 @@ mod tests {
         let mut header = String::from("Version:0.9\r\n");
         let start = {
             // Header length is stable: two fixed-width numbers.
-            let probe = format!("Version:0.9\r\nStartHTML:{:010}\r\nEndHTML:{:010}\r\n", 0, 0);
+            let probe = format!(
+                "Version:0.9\r\nStartHTML:{:010}\r\nEndHTML:{:010}\r\n",
+                0, 0
+            );
             probe.len()
         };
         header.push_str(&format!("StartHTML:{start:010}\r\n"));

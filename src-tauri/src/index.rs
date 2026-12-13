@@ -267,10 +267,7 @@ impl Index {
 
     /// Fallible variant of [`Self::load_vectors`]. A single unreadable row is
     /// skipped rather than discarding the whole vector set.
-    pub fn try_load_vectors(
-        &self,
-        model_key: &str,
-    ) -> rusqlite::Result<Vec<(String, Vec<f32>)>> {
+    pub fn try_load_vectors(&self, model_key: &str) -> rusqlite::Result<Vec<(String, Vec<f32>)>> {
         let mut stmt = self
             .conn
             .prepare("SELECT path, vector FROM note_vectors WHERE model_key = ?1 ORDER BY path")?;
@@ -344,7 +341,11 @@ impl Index {
     }
 
     /// Fallible variant of [`Self::search_source_url`].
-    pub fn try_search_source_url(&self, q: &str, limit: usize) -> rusqlite::Result<Vec<IndexedNote>> {
+    pub fn try_search_source_url(
+        &self,
+        q: &str,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<IndexedNote>> {
         let pattern = format!("%{}%", escape_like(q));
         self.try_query_notes(
             &format!(
@@ -358,10 +359,11 @@ impl Index {
 
     /// First note (other than `exclude_path`) whose content hash matches.
     pub fn find_by_hash(&self, hash: &str, exclude_path: &str) -> Option<IndexedNote> {
-        self.try_find_by_hash(hash, exclude_path).unwrap_or_else(|err| {
-            eprintln!("索引读取失败（按哈希查找）: {err}");
-            None
-        })
+        self.try_find_by_hash(hash, exclude_path)
+            .unwrap_or_else(|err| {
+                eprintln!("索引读取失败（按哈希查找）: {err}");
+                None
+            })
     }
 
     /// Fallible variant of [`Self::find_by_hash`].

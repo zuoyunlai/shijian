@@ -12,7 +12,9 @@ pub fn encode(vector: &[f32]) -> Vec<u8> {
 /// 把 BLOB 解码为向量；末尾不足 4 字节的残缺数据被忽略。
 pub fn decode(bytes: &[u8]) -> Vec<f32> {
     bytes
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
         .collect()
 }

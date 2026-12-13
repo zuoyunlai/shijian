@@ -23,7 +23,11 @@ pub fn normalize_body(body: &str) -> String {
 /// would collide with empty notes and with every other image-only note.
 pub fn content_hash(body: &str) -> String {
     let normalized = normalize_body(body);
-    let source = if normalized.is_empty() { body } else { &normalized };
+    let source = if normalized.is_empty() {
+        body
+    } else {
+        &normalized
+    };
     let digest = Sha256::digest(source.as_bytes());
     let mut hex = String::with_capacity(64);
     for byte in digest {
@@ -38,7 +42,10 @@ mod tests {
 
     #[test]
     fn normalization_ignores_images_and_whitespace() {
-        assert_eq!(normalize_body("  a ![图片](attachments/x/img-1.png)\n\n b  "), "a b");
+        assert_eq!(
+            normalize_body("  a ![图片](attachments/x/img-1.png)\n\n b  "),
+            "a b"
+        );
     }
 
     #[test]

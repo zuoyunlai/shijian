@@ -30,7 +30,8 @@ use crate::dedup::content_hash;
 use crate::note::Note;
 
 /// Where the modern Sticky Notes app keeps its database (MSIX package layout).
-const DB_SUBPATH: &str = r"Packages\Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe\LocalState\plum.sqlite";
+const DB_SUBPATH: &str =
+    r"Packages\Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe\LocalState\plum.sqlite";
 
 /// Written into `source_app` on every imported note, so the batch stays
 /// identifiable after the import and can be found (or filtered) later.
@@ -96,8 +97,9 @@ fn resolve(explicit: Option<&Path>) -> Result<PathBuf> {
         }
         return Ok(path.to_path_buf());
     }
-    default_db_path()
-        .ok_or_else(|| anyhow::anyhow!("没找到 Windows 便笺的数据库，可以手动选择一个 plum.sqlite 文件"))
+    default_db_path().ok_or_else(|| {
+        anyhow::anyhow!("没找到 Windows 便笺的数据库，可以手动选择一个 plum.sqlite 文件")
+    })
 }
 
 /// A private directory under the OS temp dir, removed when dropped.
@@ -375,7 +377,8 @@ mod tests {
             .unwrap();
         }
         // Flush into the main file so the copy sees the rows.
-        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
     }
 
     fn core_with(dir: &Path) -> Core {
@@ -398,14 +401,20 @@ mod tests {
     #[test]
     fn marker_stripping_keeps_ordinary_text_alone() {
         // A line that merely mentions \id= is left untouched.
-        assert_eq!(strip_sticky_markers("see \\id= for details"), "see \\id= for details");
+        assert_eq!(
+            strip_sticky_markers("see \\id= for details"),
+            "see \\id= for details"
+        );
         // A GUID that is not one is not a marker.
         assert_eq!(
             strip_sticky_markers("\\id=not-a-guid text"),
             "\\id=not-a-guid text"
         );
         // A truncated marker is left alone rather than half-eaten.
-        assert_eq!(strip_sticky_markers("\\id=95153146-46d7"), "\\id=95153146-46d7");
+        assert_eq!(
+            strip_sticky_markers("\\id=95153146-46d7"),
+            "\\id=95153146-46d7"
+        );
         // Empty lines and CRLF survive.
         assert_eq!(strip_sticky_markers("a\r\n\r\nb"), "a\r\n\r\nb");
         assert_eq!(strip_sticky_markers(""), "");
@@ -437,7 +446,12 @@ mod tests {
             &db,
             &[
                 ("note one", Some("Purple"), TICKS_2019, TICKS_2019),
-                ("https://example.com", Some("Yellow"), TICKS_2019, TICKS_2019),
+                (
+                    "https://example.com",
+                    Some("Yellow"),
+                    TICKS_2019,
+                    TICKS_2019,
+                ),
             ],
         );
 
@@ -457,7 +471,11 @@ mod tests {
             .expect("imported body");
         assert_eq!(first.note.source_app.as_deref(), Some(SOURCE_APP));
         assert_eq!(first.note.color.as_deref(), Some("purple"));
-        assert!(first.note.created.starts_with("2019-"), "{}", first.note.created);
+        assert!(
+            first.note.created.starts_with("2019-"),
+            "{}",
+            first.note.created
+        );
     }
 
     #[test]
@@ -507,7 +525,8 @@ mod tests {
             // Recreate with a different schema to stand in for a future version.
             std::fs::remove_file(&db).unwrap();
             let mut file = std::fs::File::create(&db).unwrap();
-            file.write_all(b"SQLite format 3\0not really a database").unwrap();
+            file.write_all(b"SQLite format 3\0not really a database")
+                .unwrap();
         }
         let dst = tempfile::tempdir().unwrap();
         let core = core_with(dst.path());
