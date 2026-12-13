@@ -11,6 +11,7 @@
     "prepare": "svelte-kit sync || echo ''",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+    "ci": "node scripts/ci.mjs",
     "tauri": "tauri"
   },
   "license": "Apache-2.0",

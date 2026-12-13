@@ -1,0 +1,100 @@
+#!/usr/bin/env node
+/**
+ * Local mirror of .github/workflows/build.yml.
+ *
+ * GitHub's `test` job runs on a windows/ubuntu/macos matrix and `bundle` builds
+ * native installers, so the workflow itself cannot be reproduced with `act`
+ * (Linux runners only). What *can* be reproduced is every check it runs, on the
+ * machine you are sitting at. That is what this script does, in the same order,
+ * with the same blocking rules as CI:
+ *
+ *   lint job  : npm run check, cargo clippy -D warnings, cargo fmt --check (report only)
+ *   test job  : npm test, cargo test
+ *   bundle job: npm run build (the frontend half; the installers need CI)
+ *
+ * Not covered, by nature: the other two operating systems, and the packaged
+ * installers. A green run here means "this OS is fine", not "the release is".
+ *
+ * Usage:
+ *   npm run ci            all blocking steps, output streamed live
+ *   npm run ci -- --quick skip the frontend build
+ *   npm run ci -- --fresh run `npm ci` first (clean dependency install)
+ */
+
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+
+const args = new Set(process.argv.slice(2));
+const quick = args.has("--quick");
+const fresh = args.has("--fresh");
+const root = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+
+/** `blocking: false` mirrors `continue-on-error: true` in the workflow. */
+const steps = [
+  ...(fresh ? [{ name: "npm ci", cmd: "npm ci", blocking: true }] : []),
+  { name: "npm run check", cmd: "npm run check", blocking: true },
+  { name: "npm test", cmd: "npm test", blocking: true },
+  {
+    name: "cargo test",
+    cmd: "cargo test --manifest-path src-tauri/Cargo.toml",
+    blocking: true,
+  },
+  {
+    name: "cargo clippy -D warnings",
+    cmd: "cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings",
+    blocking: true,
+  },
+  {
+    // CI runs this with continue-on-error because the tree is not rustfmt-clean
+    // yet. Report the drift without failing the run, exactly like CI.
+    name: "cargo fmt --check (report only)",
+    cmd: "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
+    blocking: false,
+  },
+  ...(quick
+    ? []
+    : [{ name: "npm run build", cmd: "npm run build", blocking: true }]),
+];
+
+if (!existsSync(root + "package.json")) {
+  console.error(`package.json not found next to the script (looked in ${root})`);
+  process.exit(1);
+}
+
+const results = [];
+let failedBlocking = 0;
+
+for (const step of steps) {
+  const started = Date.now();
+  process.stdout.write(`\n=== ${step.name} ===\n`);
+  const run = spawnSync(step.cmd, {
+    cwd: root,
+    shell: true,
+    // `inherit`: the output belongs to the person running this, and Windows
+    // confined sandboxes refuse to spawn a child with piped stdio.
+    stdio: "inherit",
+  });
+  const seconds = ((Date.now() - started) / 1000).toFixed(1);
+  const ok = run.status === 0;
+  if (!ok && step.blocking) failedBlocking += 1;
+  results.push({
+    name: step.name,
+    verdict: ok ? "PASS" : step.blocking ? "FAIL" : "DRIFT",
+    seconds,
+  });
+}
+
+const width = Math.max(...results.map((r) => r.name.length));
+process.stdout.write("\n=== local CI summary ===\n");
+for (const r of results) {
+  process.stdout.write(
+    `${r.verdict.padEnd(5)}  ${r.name.padEnd(width)}  ${r.seconds}s\n`,
+  );
+}
+process.stdout.write(
+  failedBlocking === 0
+    ? "\nAll blocking checks passed (this OS only).\n"
+    : `\n${failedBlocking} blocking check(s) failed - CI would be red.\n`,
+);
+
+if (failedBlocking > 0) process.exit(1);
