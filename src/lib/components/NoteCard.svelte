@@ -174,7 +174,7 @@
     {/if}
   </button>
 
-  <div class="actions">
+  <div class="footer-row">
     {#if !locked}
       <button
         type="button"
@@ -224,9 +224,9 @@
     display: block;
     box-sizing: border-box;
     width: 100%;
-    /* Bottom room reserved for the hover actions: they used to float over the
-       top-right, where they covered the title and the first line of text. */
-    padding: 10px 12px 24px;
+    /* The hover actions live in their own footer row now, so the content no
+       longer needs to reserve room for them. */
+    padding: 10px 12px;
     border: none;
     border-radius: 12px;
     background: transparent;
@@ -331,30 +331,31 @@
     box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 8%, transparent);
   }
 
-  /* Bottom-right corner, inside the padding reserved by `.open`, so the chip
-     never sits on a line of text. */
-  .actions {
-    position: absolute;
-    bottom: 4px;
-    right: 6px;
+  /* A real row in the card, not an overlay: the copy button sits on the left
+     and the ⋯ menu on the right. It is laid out at all times so hovering never
+     shifts the list, and its contents stay invisible (and unclickable) until
+     the card is hovered or focused. */
+  .footer-row {
     display: flex;
     align-items: center;
-    gap: 2px;
-    padding: 2px;
-    border-radius: 9px;
-    background: color-mix(in oklab, currentColor 10%, transparent);
-    backdrop-filter: blur(6px);
+    gap: 6px;
+    padding: 0 10px 8px;
+    min-height: 26px;
     opacity: 0;
+    pointer-events: none;
     transition: opacity 0.12s ease;
   }
 
-  .card:hover .actions,
-  .card:focus-within .actions {
+  .card:hover .footer-row,
+  .card:focus-within .footer-row {
     opacity: 1;
+    pointer-events: auto;
   }
 
+  /* Pushes the menu to the right whether or not the copy button is present. */
   .action {
-    padding: 1px 8px;
+    margin-inline-end: auto;
+    padding: 2px 9px;
     border: none;
     border-radius: 7px;
     background: color-mix(in oklab, currentColor 10%, transparent);
