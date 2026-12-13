@@ -45,17 +45,19 @@
 {/if}
 
 <style>
+  /* A flat strip on the primary surface: the duplicate notice belongs to the
+     page, so it gets an edge instead of a shadow. */
   .banner {
     display: flex;
     align-items: center;
-    gap: 8px;
-    margin-bottom: 10px;
-    padding: 8px 10px;
-    border: 1px solid color-mix(in oklab, var(--primary) 18%, transparent);
-    border-radius: 10px;
+    gap: var(--space-4);
+    margin-bottom: var(--space-5);
+    padding: var(--space-4) var(--space-5);
+    border: 1px solid color-mix(in oklab, var(--p-hue) 22%, transparent);
+    border-radius: var(--radius-md);
     background: var(--primary-surface);
     color: var(--foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .text {
@@ -69,23 +71,23 @@
   .actions {
     display: flex;
     flex: none;
-    gap: 6px;
+    gap: var(--space-2);
   }
 
   .jump,
   .keep {
-    padding: 4px 10px;
+    padding: var(--space-2) var(--space-4);
     border: none;
-    border-radius: 7px;
+    border-radius: var(--radius-sm);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
   .jump {
+    border: 1px solid color-mix(in oklab, var(--foreground) 18%, transparent);
     background: transparent;
     color: var(--foreground);
-    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 18%, transparent);
   }
 
   .jump:hover {

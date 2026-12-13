@@ -210,7 +210,7 @@
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--space-5);
     min-height: 0;
     overflow-y: auto;
   }
@@ -218,26 +218,26 @@
   .bar {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 2px 0 4px;
+    gap: var(--space-5);
+    padding: var(--space-1) 0 var(--space-2);
   }
 
   h2 {
     flex: 1;
     margin: 0;
     color: var(--foreground);
-    font-size: 15px;
+    font-size: var(--text-lg);
     font-weight: 600;
   }
 
   .back {
-    padding: 4px 8px;
+    padding: var(--space-2) var(--space-4);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
     cursor: pointer;
   }
 
@@ -247,13 +247,13 @@
   }
 
   .refresh {
-    padding: 4px 10px;
+    padding: var(--space-2) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: var(--card);
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -266,97 +266,104 @@
     cursor: default;
   }
 
-  .hint,
-  .empty {
+  .hint {
     margin: 0;
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
     line-height: 1.6;
   }
 
+  /* The empty bin is a quiet line of body text, not a sign. */
   .empty {
-    padding: 24px 0;
+    margin: 0;
+    padding: var(--space-6) 0;
+    color: var(--muted-foreground);
+    font-size: var(--text-md);
+    line-height: 1.6;
     text-align: center;
   }
 
   .error {
     margin: 0;
-    padding: 8px 10px;
-    border-radius: 8px;
-    background: var(--destructive-soft, rgba(180, 40, 40, 0.12));
-    color: var(--destructive, #b42828);
-    font-size: 12px;
+    padding: var(--space-4) var(--space-5);
+    border-radius: var(--radius-sm);
+    background: var(--destructive-soft);
+    color: var(--destructive);
+    font-size: var(--text-sm);
     line-height: 1.5;
   }
 
   .notice {
     margin: 0;
-    padding: 8px 10px;
-    border-radius: 8px;
+    padding: var(--space-4) var(--space-5);
+    border-radius: var(--radius-sm);
     background: var(--accent);
     color: var(--accent-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .entries {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--space-4);
     margin: 0;
     padding: 0;
     list-style: none;
   }
 
+  /* A trashed note is a slip cut from the sheet: one hairline edge, no blur. */
   .entry {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 10px;
+    gap: var(--space-3);
+    padding: var(--space-5);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     background: var(--card);
   }
 
   .meta {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
   }
 
   .time {
     color: var(--muted-foreground);
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-variant-numeric: tabular-nums;
   }
 
   .lock {
-    font-size: 11px;
+    font-size: var(--text-xs);
   }
 
   .body {
     margin: 0;
     color: var(--foreground);
-    font-size: 13px;
+    font-size: var(--text-md);
     line-height: 1.5;
     overflow-wrap: anywhere;
     white-space: pre-wrap;
   }
 
+  /* Three actions do not fit one 277px line, so the row is allowed to wrap
+     rather than clip the last button. */
   .actions {
     display: flex;
-    gap: 6px;
+    gap: var(--space-3);
     flex-wrap: wrap;
   }
 
   .actions button,
   .footer button {
-    padding: 4px 10px;
+    padding: var(--space-2) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -382,18 +389,20 @@
     color: var(--muted-foreground);
   }
 
+  /* Purging cannot be undone, so it is the one action that wears the
+     destructive colour. */
   .actions .danger {
-    border-color: var(--destructive, #b42828);
-    color: var(--destructive, #b42828);
+    border-color: var(--destructive);
+    color: var(--destructive);
   }
 
   .footer {
     display: flex;
     justify-content: flex-end;
-    padding: 4px 0 12px;
+    padding: var(--space-2) 0 var(--space-5);
   }
 
   .danger-text {
-    color: var(--destructive, #b42828);
+    color: var(--destructive);
   }
 </style>

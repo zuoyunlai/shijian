@@ -96,20 +96,21 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 20px;
-    background: color-mix(in oklab, black 38%, transparent);
+    padding: var(--space-6);
+    background: var(--overlay);
     backdrop-filter: blur(2px);
   }
 
+  /* The floating plane: the only surface in the app that casts a shadow. */
   .dialog {
     box-sizing: border-box;
     width: 100%;
     max-width: 320px;
     display: flex;
     flex-direction: column;
-    padding: 18px;
+    padding: var(--space-6);
     border: 1px solid var(--popover-border);
-    border-radius: 14px;
+    border-radius: var(--radius-xl);
     background: var(--popover);
     color: var(--popover-foreground);
     box-shadow: var(--shadow-popover);
@@ -118,59 +119,61 @@
   .form {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--space-5);
   }
 
   h3 {
     margin: 0;
-    font-size: 15px;
+    color: var(--foreground);
+    font-size: var(--text-lg);
     font-weight: 600;
   }
 
   .hint {
     margin: 0;
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .input {
     box-sizing: border-box;
     width: 100%;
-    padding: 8px 10px;
+    padding: var(--space-4) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 8px;
-    background: var(--background);
+    border-radius: var(--radius-sm);
+    background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
   }
 
   .input:focus {
     border-color: var(--ring);
-    outline: 2px solid color-mix(in oklab, var(--ring) 24%, transparent);
+    outline: 2px solid color-mix(in oklab, var(--ring) 30%, transparent);
+    outline-offset: 2px;
   }
 
   .error {
     margin: 0;
     color: var(--destructive);
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .actions {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding-top: 2px;
+    gap: var(--space-4);
+    padding-top: var(--space-1);
   }
 
   .primary {
-    padding: 7px 16px;
+    padding: var(--space-3) var(--space-6);
     border: none;
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
     background: var(--primary);
     color: var(--primary-foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 600;
     cursor: pointer;
   }
@@ -181,13 +184,13 @@
   }
 
   .ghost {
-    padding: 7px 10px;
+    padding: var(--space-3) var(--space-5);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
     cursor: pointer;
   }
 

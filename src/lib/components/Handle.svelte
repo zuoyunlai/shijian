@@ -66,16 +66,18 @@
     outline-offset: -2px;
   }
 
+  /* A grip, not three roundels: three short bars stacked down the strip say
+     "drag me" in a way a row of dots never did. */
   .dots {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: var(--space-1);
   }
 
   .dots span {
-    width: 4px;
-    height: 4px;
-    border-radius: 50%;
+    width: 3px;
+    height: 10px;
+    border-radius: 1px;
     background: var(--primary-foreground);
     opacity: 0.9;
   }

@@ -222,7 +222,7 @@
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--space-5);
     min-height: 0;
     overflow-y: auto;
   }
@@ -230,26 +230,26 @@
   .bar {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 2px 0 4px;
+    gap: var(--space-5);
+    padding: var(--space-1) 0 var(--space-2);
   }
 
   h2 {
     flex: 1;
     margin: 0;
     color: var(--foreground);
-    font-size: 15px;
+    font-size: var(--text-lg);
     font-weight: 600;
   }
 
   .back {
-    padding: 4px 8px;
+    padding: var(--space-2) var(--space-4);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
     cursor: pointer;
   }
 
@@ -259,13 +259,13 @@
   }
 
   .refresh {
-    padding: 4px 10px;
+    padding: var(--space-2) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: var(--card);
-    color: var(--foreground);
+    color: var(--muted-foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -281,49 +281,52 @@
 
   .hint,
   .empty {
-    margin: 32px 0;
+    margin: var(--space-6) 0;
     color: var(--muted-foreground);
-    font-size: 13px;
+    font-size: var(--text-md);
     text-align: center;
   }
 
   .error {
     margin: 0;
-    padding: 7px 10px;
-    border-radius: 8px;
-    background: color-mix(in oklab, var(--destructive) 12%, transparent);
+    padding: var(--space-4) var(--space-5);
+    border-radius: var(--radius-sm);
+    background: var(--destructive-soft);
     color: var(--destructive);
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .section {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--space-4);
   }
 
+  /* The group header is a quiet label under the screen title, not a second
+     heading competing with it. */
   h3 {
     display: flex;
     align-items: center;
-    gap: 6px;
-    margin: 4px 0 0;
-    color: var(--foreground);
-    font-size: 13px;
+    gap: var(--space-3);
+    margin: var(--space-2) 0 0;
+    color: var(--muted-foreground);
+    font-size: var(--text-sm);
     font-weight: 600;
   }
 
   .count {
-    padding: 0 7px;
-    border-radius: 999px;
+    padding: 0 var(--space-4);
+    border-radius: var(--radius-pill);
     background: var(--primary-surface);
     color: var(--primary);
-    font-size: 11px;
+    font-size: var(--text-xs);
   }
 
+  /* A group of duplicates is one slip: a hairline edge, no blur. */
   .group {
-    padding: 10px;
+    padding: var(--space-5);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     background: var(--card);
   }
 
@@ -340,8 +343,8 @@
   .note-label {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 2px;
+    gap: var(--space-4);
+    padding: var(--space-3) var(--space-1);
     cursor: pointer;
   }
 
@@ -356,7 +359,7 @@
     display: flex;
     flex: 1;
     align-items: baseline;
-    gap: 8px;
+    gap: var(--space-4);
     min-width: 0;
   }
 
@@ -365,7 +368,7 @@
     min-width: 0;
     overflow: hidden;
     color: var(--foreground);
-    font-size: 13px;
+    font-size: var(--text-md);
     white-space: nowrap;
     text-overflow: ellipsis;
   }
@@ -373,25 +376,27 @@
   .note-time {
     flex: none;
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-xs);
     font-variant-numeric: tabular-nums;
   }
 
+  /* Three actions on one group: they wrap onto a second line rather than
+     overflow the 277px column. */
   .group-actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
-    padding-top: 8px;
+    gap: var(--space-3);
+    padding-top: var(--space-4);
   }
 
   .group-actions button {
-    padding: 5px 10px;
+    padding: var(--space-2) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: var(--background);
     color: var(--foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -416,8 +421,8 @@
   }
 
   .warn {
-    margin: 6px 0 0;
+    margin: var(--space-3) 0 0;
     color: var(--destructive);
-    font-size: 11px;
+    font-size: var(--text-xs);
   }
 </style>

@@ -159,7 +159,7 @@
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--space-5);
     min-height: 0;
     overflow-y: auto;
   }
@@ -167,26 +167,26 @@
   .bar {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 2px 0 4px;
+    gap: var(--space-5);
+    padding: var(--space-1) 0 var(--space-2);
   }
 
   h2 {
     flex: 1;
     margin: 0;
     color: var(--foreground);
-    font-size: 15px;
+    font-size: var(--text-lg);
     font-weight: 600;
   }
 
   .back {
-    padding: 4px 8px;
+    padding: var(--space-2) var(--space-4);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
     cursor: pointer;
   }
 
@@ -196,13 +196,13 @@
   }
 
   .refresh {
-    padding: 4px 10px;
+    padding: var(--space-2) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: var(--card);
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -211,27 +211,28 @@
     cursor: default;
   }
 
+  /* A flat card: one hairline edge, no drop shadow. */
   .card {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 12px;
+    gap: var(--space-4);
+    padding: var(--space-5);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     background: var(--card);
   }
 
   .path {
     margin: 0;
     color: var(--muted-foreground);
-    font-size: 11px;
+    font-size: var(--text-xs);
     overflow-wrap: anywhere;
   }
 
   .stats {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 6px 10px;
+    gap: var(--space-3) var(--space-5);
     margin: 0;
     padding: 0;
     list-style: none;
@@ -240,14 +241,14 @@
   .stats li {
     display: flex;
     align-items: baseline;
-    gap: 6px;
+    gap: var(--space-3);
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .num {
     color: var(--foreground);
-    font-size: 15px;
+    font-size: var(--text-lg);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
@@ -255,24 +256,24 @@
   .row {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: var(--space-4);
   }
 
   .row button {
-    padding: 5px 12px;
+    padding: var(--space-2) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
   .row button.primary {
     border-color: var(--primary);
     background: var(--primary);
-    color: var(--primary-foreground, #fff);
+    color: var(--primary-foreground);
   }
 
   .row button.ghost {
@@ -288,20 +289,20 @@
 
   .secondary {
     align-self: flex-start;
-    padding: 5px 12px;
+    padding: var(--space-2) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
   .hint {
     margin: 0;
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
     line-height: 1.6;
   }
 
@@ -312,21 +313,22 @@
 
   .error {
     margin: 0;
-    padding: 8px 10px;
-    border-radius: 8px;
-    background: var(--accent);
-    font-size: 12px;
+    padding: var(--space-4) var(--space-5);
+    border-radius: var(--radius-sm);
+    background: var(--destructive-soft);
+    font-size: var(--text-sm);
     line-height: 1.5;
   }
 
   .result {
     margin: 0;
     color: var(--foreground);
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 600;
   }
 
+  /* The report is the outcome, so it sits on the primary surface. */
   .report {
-    border-color: var(--primary);
+    background: var(--primary-surface);
   }
 </style>

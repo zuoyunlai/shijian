@@ -682,7 +682,7 @@
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--space-4);
     width: 100%;
     max-width: 360px;
     min-width: 0;
@@ -693,15 +693,15 @@
   .bar {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 2px 0 4px;
+    gap: var(--space-4);
+    padding: var(--space-1) 0 var(--space-2);
   }
 
   h2 {
     flex: 1;
     margin: 0;
     color: var(--foreground);
-    font-size: 15px;
+    font-size: var(--text-lg);
     font-weight: 600;
     text-align: center;
   }
@@ -710,19 +710,19 @@
   .lock,
   .clear {
     flex: none;
-    padding: 4px 8px;
+    padding: var(--space-2) var(--space-4);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
     cursor: pointer;
   }
 
   .lock {
     display: inline-flex;
-    padding: 6px;
+    padding: var(--space-3);
   }
 
   .lock.open {
@@ -730,7 +730,7 @@
   }
 
   .clear {
-    font-size: 14px;
+    font-size: var(--text-lg);
     line-height: 1;
   }
 
@@ -741,26 +741,28 @@
     color: var(--accent-foreground);
   }
 
-  /* Context: a compact segmented switch, matching the settings pattern. */
+  /* Context: a compact segmented switch, matching the settings pattern. The
+     track is the recessed rail; the active segment sits up on the card
+     plane, so the choice reads as lifted without a shadow. */
   .context {
     display: flex;
-    gap: 2px;
+    gap: var(--space-1);
     min-width: 0;
-    padding: 2px;
-    border-radius: 10px;
+    padding: var(--space-1);
+    border-radius: var(--radius-md);
     background: var(--panel);
   }
 
   .segment {
     flex: 1;
     min-width: 0;
-    padding: 5px 6px;
+    padding: var(--space-3);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     white-space: nowrap;
     cursor: pointer;
   }
@@ -770,8 +772,8 @@
   }
 
   .segment.active {
-    background: var(--primary-surface);
-    color: var(--primary);
+    background: var(--card);
+    color: var(--foreground);
     font-weight: 600;
   }
 
@@ -779,23 +781,23 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 0 2px;
+    gap: var(--space-4);
+    padding: 0 var(--space-1);
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .confirm {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
-    padding: 8px 10px;
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-5);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     background: var(--panel);
     color: var(--foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .confirm > span {
@@ -805,7 +807,7 @@
   .confirm-actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: var(--space-3);
   }
 
   /* Transcript: the only scrollable region, so the composer stays put. */
@@ -813,31 +815,31 @@
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--space-4);
     min-height: 0;
     overflow-y: auto;
-    padding: 2px;
+    padding: var(--space-1);
   }
 
   .empty {
     margin: auto;
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
     text-align: center;
   }
 
   .msg {
     max-width: 92%;
-    padding: 7px 10px;
-    border-radius: 12px;
-    font-size: 13px;
+    padding: var(--space-3) var(--space-5);
+    border-radius: var(--radius-md);
+    font-size: var(--text-md);
     line-height: 1.5;
     overflow-wrap: anywhere;
   }
 
   .msg.user {
     align-self: flex-end;
-    border-bottom-right-radius: 4px;
+    border-bottom-right-radius: var(--radius-xs);
     background: var(--primary-surface);
     color: var(--foreground);
     white-space: pre-wrap;
@@ -846,7 +848,7 @@
   .msg.assistant {
     align-self: flex-start;
     border: 1px solid var(--border);
-    border-bottom-left-radius: 4px;
+    border-bottom-left-radius: var(--radius-xs);
     background: var(--card);
     color: var(--card-foreground);
   }
@@ -862,18 +864,18 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
-    margin-top: 8px;
-    padding-top: 6px;
-    border-top: 1px solid color-mix(in oklab, currentColor 12%, transparent);
-    font-size: 11px;
+    gap: var(--space-5);
+    margin-top: var(--space-4);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--border);
+    font-size: var(--text-xs);
     color: var(--muted-foreground);
   }
 
   /* A footer action, not a call to action: muted until hovered so the reply
      itself stays the loudest thing in the bubble. */
   .msg-actions .link {
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-weight: 500;
     color: var(--muted-foreground);
   }
@@ -886,26 +888,27 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 5px;
-    font-size: 11px;
-    color: var(--muted-foreground);
+    gap: var(--space-3);
+    color: var(--foreground);
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
   .extend .hint {
     flex-basis: 100%;
     padding-inline-start: 18px;
+    color: var(--muted-foreground);
   }
 
   /* Cited sources live inside the bubble, under the answer. */
   .cites {
     display: flex;
     flex-direction: column;
-    gap: 3px;
-    margin-top: 8px;
-    padding-top: 6px;
-    border-top: 1px solid color-mix(in oklab, currentColor 12%, transparent);
-    font-size: 11px;
+    gap: var(--space-1);
+    margin-top: var(--space-4);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--border);
+    font-size: var(--text-xs);
     color: var(--muted-foreground);
   }
 
@@ -926,13 +929,13 @@
   .meta {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: var(--space-3);
     color: var(--muted-foreground);
-    font-size: 11px;
+    font-size: var(--text-xs);
   }
 
   .msg.assistant :global(p) {
-    margin: 0 0 6px;
+    margin: 0 0 var(--space-3);
   }
 
   .msg.assistant :global(p:last-child) {
@@ -942,34 +945,34 @@
   .msg.assistant :global(h1),
   .msg.assistant :global(h2),
   .msg.assistant :global(h3) {
-    margin: 8px 0 4px;
-    font-size: 13px;
+    margin: var(--space-4) 0 var(--space-2);
+    font-size: var(--text-md);
   }
 
   .msg.assistant :global(ul),
   .msg.assistant :global(ol) {
-    margin: 4px 0 6px;
+    margin: var(--space-2) 0 var(--space-3);
     padding-left: 18px;
   }
 
   .msg.assistant :global(blockquote) {
-    margin: 6px 0;
-    padding-left: 8px;
+    margin: var(--space-3) 0;
+    padding-left: var(--space-4);
     border-left: 2px solid var(--border);
     color: var(--muted-foreground);
   }
 
   .msg.assistant :global(pre) {
-    margin: 6px 0;
-    padding: 8px;
+    margin: var(--space-3) 0;
+    padding: var(--space-4);
     overflow-x: auto;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: var(--panel);
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .msg.assistant :global(code) {
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .msg.assistant :global(a) {
@@ -980,12 +983,12 @@
   .result {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--space-3);
     max-height: min(44vh, 320px);
     overflow-y: auto;
-    padding: 10px;
+    padding: var(--space-5);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     background: var(--card);
     color: var(--card-foreground);
   }
@@ -993,17 +996,17 @@
   .result-section {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: var(--space-1);
   }
 
   .result-label {
     color: var(--muted-foreground);
-    font-size: 11px;
+    font-size: var(--text-xs);
   }
 
   .result-text {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--text-md);
     line-height: 1.5;
     white-space: pre-wrap;
   }
@@ -1011,32 +1014,32 @@
   .chips {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
+    gap: var(--space-2);
   }
 
   .chip {
-    padding: 1px 7px;
-    border-radius: 999px;
+    padding: var(--space-1) var(--space-4);
+    border-radius: var(--radius-pill);
     background: var(--primary-surface);
     color: var(--primary);
-    font-size: 11px;
+    font-size: var(--text-xs);
   }
 
   .todos {
     margin: 0;
-    padding-left: 16px;
-    font-size: 12px;
+    padding-left: var(--space-6);
+    font-size: var(--text-sm);
     line-height: 1.5;
   }
 
   .raw {
     margin: 0;
-    padding: 8px;
+    padding: var(--space-4);
     max-height: 140px;
     overflow: auto;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: var(--panel);
-    font-size: 11px;
+    font-size: var(--text-xs);
     white-space: pre-wrap;
   }
 
@@ -1045,7 +1048,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
   }
 
   .actions .button {
@@ -1053,13 +1056,13 @@
   }
 
   .button {
-    padding: 5px 12px;
+    padding: var(--space-2) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: var(--background);
     color: var(--foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -1079,7 +1082,7 @@
   }
 
   .button.small {
-    padding: 3px 10px;
+    padding: var(--space-1) var(--space-5);
   }
 
   .button:disabled {
@@ -1088,13 +1091,13 @@
   }
 
   .ghost {
-    padding: 5px 8px;
+    padding: var(--space-2) var(--space-4);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -1110,7 +1113,7 @@
     background: transparent;
     color: var(--primary);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 600;
     cursor: pointer;
   }
@@ -1126,28 +1129,28 @@
 
   .hint {
     color: var(--muted-foreground);
-    font-size: 11px;
+    font-size: var(--text-sm);
   }
 
   .hint.warn {
-    color: #9a6b1f;
+    color: var(--destructive);
   }
 
   .hint.ok {
-    color: #3c8a5d;
+    color: var(--primary);
   }
 
   .notice {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    padding: 8px 10px;
+    gap: var(--space-4);
+    padding: var(--space-4) var(--space-5);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     background: var(--panel);
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .notice > span {
@@ -1162,21 +1165,21 @@
   }
 
   .notice.warn-notice strong {
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .notice.warn-notice p {
     margin: 0;
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
     line-height: 1.45;
   }
 
   .composer {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding-top: 8px;
+    gap: var(--space-3);
+    padding-top: var(--space-4);
     border-top: 1px solid var(--border);
   }
 
@@ -1185,20 +1188,21 @@
     width: 100%;
     min-height: 58px;
     max-height: 120px;
-    padding: 8px 10px;
+    padding: var(--space-4) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 10px;
+    border-radius: var(--radius-sm);
     background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
     line-height: 1.45;
     resize: none;
   }
 
   .composer textarea:focus {
     border-color: var(--ring);
-    outline: 2px solid color-mix(in oklab, var(--ring) 24%, transparent);
+    outline: 2px solid color-mix(in oklab, var(--ring) 30%, transparent);
+    outline-offset: 2px;
   }
 
   .composer textarea:disabled {

@@ -230,7 +230,7 @@
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 14px;
+    gap: var(--space-5);
     min-height: 0;
     overflow-y: auto;
   }
@@ -238,65 +238,68 @@
   header {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 18px 4px 2px;
+    gap: var(--space-3);
+    padding: var(--space-6) var(--space-2) var(--space-1);
   }
 
   .logo {
     align-self: flex-start;
-    padding: 4px 10px;
-    border-radius: 999px;
+    padding: var(--space-2) var(--space-5);
+    border-radius: var(--radius-pill);
     background: var(--primary-surface);
     color: var(--primary);
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 600;
   }
 
   h1 {
     margin: 0;
     color: var(--foreground);
-    font-size: 18px;
+    font-size: var(--text-xl);
     font-weight: 700;
   }
 
   .lead {
     margin: 0;
     color: var(--muted-foreground);
-    font-size: 13px;
+    font-size: var(--text-md);
     line-height: 1.6;
   }
 
+  /* A flat card: one hairline edge, no drop shadow. */
   .card {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 14px;
+    gap: var(--space-5);
+    padding: var(--space-5);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     background: var(--card);
   }
 
   h2 {
     margin: 0;
     color: var(--foreground);
-    font-size: 14px;
+    font-size: var(--text-lg);
     font-weight: 600;
   }
 
+  /* The chosen folder is a quoted path, so it reads as a recessed field. */
   .path {
     overflow-wrap: anywhere;
     margin: 0;
-    padding: 8px 10px;
-    border-radius: 8px;
+    padding: var(--space-4) var(--space-5);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
     background: var(--background);
     color: var(--foreground);
-    font-size: 13px;
+    font-size: var(--text-md);
   }
 
   .result {
     margin: 0;
     color: var(--primary);
-    font-size: 14px;
+    font-size: var(--text-lg);
     font-weight: 600;
   }
 
@@ -307,7 +310,7 @@
   .hint {
     margin: 0;
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
     line-height: 1.5;
   }
 
@@ -318,41 +321,42 @@
   /* Something the user should know but does not have to act on right now. */
   .notice {
     margin: 0;
-    padding: 8px 10px;
-    border-radius: 8px;
+    padding: var(--space-4) var(--space-5);
+    border-radius: var(--radius-sm);
     background: var(--accent);
     color: var(--accent-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
     line-height: 1.6;
   }
 
   .migrate-ask {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 10px;
-    border: 1px solid var(--primary);
-    border-radius: 10px;
+    gap: var(--space-4);
+    padding: var(--space-4);
+    border: 1px solid color-mix(in oklab, var(--p-hue) 28%, transparent);
+    border-radius: var(--radius-md);
   }
 
   .row {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: var(--space-4);
   }
 
   .actions {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding-top: 2px;
+    flex-wrap: wrap;
+    gap: var(--space-5);
+    padding-top: var(--space-1);
   }
 
   button {
-    padding: 7px 16px;
-    border-radius: 9px;
+    padding: var(--space-3) var(--space-6);
+    border-radius: var(--radius-sm);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
     cursor: pointer;
   }
 
