@@ -615,6 +615,22 @@ export async function expandPanel(): Promise<void> {
   }
 }
 
+/**
+ * Adopt the backend's expanded state.
+ *
+ * The event mirror alone is not enough: a `panel-expanded-changed` emitted
+ * before the listener exists (page reload, slow start) is lost, and the window
+ * stays expanded while the UI paints the collapsed handle - a panel-sized
+ * window showing nothing but the grab strip.
+ */
+export async function syncPanelState(): Promise<void> {
+  try {
+    store.expanded = await ipc.panelExpanded();
+  } catch {
+    // Keep the current value: a failed read must not resize anything.
+  }
+}
+
 /** Flush any pending edit, then let the backend collapse the window. */
 export async function collapsePanel(): Promise<void> {
   store.error = null;

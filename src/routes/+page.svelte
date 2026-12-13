@@ -27,6 +27,7 @@
     refreshVaultStatus,
     saveNote,
     store,
+    syncPanelState,
   } from "$lib/stores.svelte";
   import { clipboardExcerpt } from "$lib/ipc";
   import { applyAppearance } from "$lib/theme";
@@ -134,6 +135,10 @@
         void onVaultAutoLocked();
       }),
     ]);
+    // Listeners first, then read the state once: an event that fired before
+    // they existed is otherwise lost, leaving the window expanded while this
+    // page still renders the collapsed handle.
+    void listeners.then(() => syncPanelState());
 
     return () => {
       void listeners.then((unlistenAll) =>

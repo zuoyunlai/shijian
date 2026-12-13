@@ -577,6 +577,18 @@ export function setPanelExpanded(expanded: boolean): Promise<void> {
   return invoke<void>("set_panel_expanded", { expanded });
 }
 
+/**
+ * The backend's authoritative expanded state.
+ *
+ * The frontend also mirrors `panel-expanded-changed`, but an event emitted
+ * before its listener is attached is lost, which leaves the window expanded
+ * while the UI keeps painting the collapsed handle. Reading the state on mount
+ * makes the two converge.
+ */
+export function panelExpanded(): Promise<boolean> {
+  return invoke<boolean>("panel_expanded");
+}
+
 // ---------------------------------------------------------------------------
 // AI assistant
 // ---------------------------------------------------------------------------

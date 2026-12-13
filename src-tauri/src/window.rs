@@ -155,6 +155,17 @@ pub fn set_panel_expanded(window: WebviewWindow, expanded: bool) -> Result<(), S
     set_expanded(&window, expanded).map_err(|err| err.to_string())
 }
 
+/// The authoritative expanded state.
+///
+/// The frontend mirrors `panel-expanded-changed` events, but an event that
+/// arrives before its listener is attached (a page reload, a slow start) is
+/// lost forever and leaves the window expanded while the UI still paints the
+/// collapsed handle. Reading the state on mount makes the two converge.
+#[tauri::command]
+pub fn panel_expanded(window: WebviewWindow) -> bool {
+    window.state::<AppState>().expanded.load(Ordering::SeqCst)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

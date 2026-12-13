@@ -532,6 +532,7 @@ pub fn run() {
             ai::commands::semantic_update,
             ai::commands::semantic_search,
             window::set_panel_expanded,
+            window::panel_expanded,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
