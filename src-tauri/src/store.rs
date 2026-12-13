@@ -24,18 +24,58 @@ pub fn is_safe_id(id: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
 }
 
-/// Whether `name` is safe as a single file name under an attachment directory.
-/// Rejects empty names, `.`/`..`, path separators and Windows drive/stream
-/// separators; other characters are allowed (files can be synced from other
-/// devices).
-fn is_safe_attachment_name(name: &str) -> bool {
+/// Windows reserved device basenames (case-insensitive, with or without extension).
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Whether `name` is safe as a single file name inside a store subdirectory.
+/// Rejects empty names, `.`/`..`, path/drive/stream separators, control chars,
+/// trailing dots/spaces (which Win32 normalizes away), and Windows device names.
+fn is_safe_single_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
         && name != "."
         && name != ".."
+        && !name.ends_with('.')
+        && !name.ends_with(' ')
         && !name
             .chars()
             .any(|ch| matches!(ch, '/' | '\\' | ':' | '\0') || ch.is_control())
+        && !is_windows_reserved_name(name)
+}
+
+fn is_safe_attachment_name(name: &str) -> bool {
+    is_safe_single_name(name)
+}
+
+fn is_safe_note_filename(name: &str) -> bool {
+    is_safe_single_name(name) && name.len() > 3 && name.ends_with(".md")
 }
 
 /// A note read from disk together with its store-relative path.
@@ -137,7 +177,39 @@ impl NoteStore {
 
     /// Absolute path of a store-relative note path.
     pub fn abs_path(&self, rel: &str) -> PathBuf {
-        self.root.join(rel)
+        self.resolve_note_path(rel)
+            .unwrap_or_else(|_| self.notes_dir().join("invalid.md"))
+    }
+
+    /// Resolves a store-relative note path strictly within `notes/<file>.md`.
+    fn resolve_note_path(&self, rel: &str) -> Result<PathBuf, StoreError> {
+        let Some(file_name) = rel.strip_prefix("notes/") else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid note path: {rel}"),
+            )
+            .into());
+        };
+        if !is_safe_note_filename(file_name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid note path: {rel}"),
+            )
+            .into());
+        }
+        Ok(self.notes_dir().join(file_name))
+    }
+
+    /// Resolves a trash entry strictly within `.trash/<single-file>`.
+    fn resolve_trash_path(&self, trash_name: &str) -> Result<PathBuf, StoreError> {
+        if !is_safe_single_name(trash_name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid trash name: {trash_name}"),
+            )
+            .into());
+        }
+        Ok(self.trash_dir().join(trash_name))
     }
 
     fn trash_dir(&self) -> PathBuf {
@@ -196,20 +268,25 @@ impl NoteStore {
     }
 
     pub fn load(&self, rel: &str) -> Result<Note, StoreError> {
-        let raw = std::fs::read_to_string(self.root.join(rel))?;
+        let path = self.resolve_note_path(rel)?;
+        let raw = std::fs::read_to_string(path)?;
         Ok(parse(&raw)?)
     }
 
     /// Atomically writes a note: the serialized text goes to `{rel}.{id}.tmp` in the
     /// target directory, then the temp file is renamed over the target.
     pub fn save(&self, rel: &str, note: &Note) -> Result<(), StoreError> {
-        let target = self.root.join(rel);
+        let target = self.resolve_note_path(rel)?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
 
-        let tmp = self.root.join(format!(
-            "{rel}.{}.tmp",
+        let file_name = target
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or("note.md");
+        let tmp = self.notes_dir().join(format!(
+            "{file_name}.{}.tmp",
             if is_safe_id(&note.id) {
                 note.id.as_str()
             } else {
@@ -228,7 +305,7 @@ impl NoteStore {
     /// The note's `attachments/{id}/` follows it only when no other `notes/*.md`
     /// carries the same front-matter id, so conflict copies keep their attachments.
     pub fn delete_to_trash(&self, rel: &str) -> Result<(), StoreError> {
-        let source = self.root.join(rel);
+        let source = self.resolve_note_path(rel)?;
         let metadata = std::fs::metadata(&source)?;
         if !metadata.is_file() {
             return Err(io::Error::new(
@@ -312,7 +389,7 @@ impl NoteStore {
     /// and moves its attachments back when the target `attachments/{id}/` is absent.
     /// Returns the note's new store-relative path.
     pub fn restore(&self, trash_name: &str) -> Result<String, StoreError> {
-        let trashed = self.trash_dir().join(trash_name);
+        let trashed = self.resolve_trash_path(trash_name)?;
         let metadata = std::fs::metadata(&trashed)?;
         if !metadata.is_file() {
             return Err(io::Error::new(
@@ -354,25 +431,24 @@ impl NoteStore {
         Ok(format!("{NOTES_DIR}/{restored_name}"))
     }
 
-    /// Permanently removes one trash entry (file or directory) and any attachment
-    /// directory trashed alongside it.
+    /// Permanently removes one trashed note file and any attachment directory
+    /// trashed alongside it. Refuses directories and unsafe names so callers
+    /// can never escape `.trash/`.
     pub fn purge_entry(&self, trash_name: &str) -> Result<(), StoreError> {
-        let path = self.trash_dir().join(trash_name);
+        let path = self.resolve_trash_path(trash_name)?;
         let metadata = std::fs::metadata(&path)?;
-
-        let note = if metadata.is_file() {
-            std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|raw| parse(&raw).ok())
-        } else {
-            None
-        };
-
-        if metadata.is_dir() {
-            std::fs::remove_dir_all(&path)?;
-        } else {
-            std::fs::remove_file(&path)?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("not a trashed note file: {trash_name}"),
+            )
+            .into());
         }
+
+        let note = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| parse(&raw).ok());
+        std::fs::remove_file(&path)?;
 
         if let Some(note) = note
             && is_safe_id(&note.id)
@@ -926,5 +1002,55 @@ mod tests {
         let rel = s.restore("OLD.md").unwrap();
         assert_eq!(rel, "notes/OLD.md");
         assert!(dir.path().join("attachments/OLD/a.png").exists());
+    }
+
+    #[test]
+    fn store_rejects_traversal_absolute_and_reserved_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(dir.path().to_path_buf());
+        std::fs::write(dir.path().join("vault.json"), b"keep-me").unwrap();
+        std::fs::create_dir_all(dir.path().join("notes")).unwrap();
+        std::fs::write(dir.path().join("notes/A.md"), "---\nid: A\n---\n\nhi").unwrap();
+        std::fs::create_dir_all(dir.path().join(".trash/subdir")).unwrap();
+        std::fs::write(dir.path().join(".trash/subdir/x.txt"), b"x").unwrap();
+
+        let bad_rels = [
+            "../vault.json",
+            "notes/../vault.json",
+            "notes/sub/A.md",
+            "notes\\A.md",
+            "vault.json",
+            "notes/CON.md",
+            "notes/A.md.",
+            "/etc/passwd",
+            "C:\\Windows\\win.ini",
+        ];
+        for bad in bad_rels {
+            assert!(s.load(bad).is_err(), "load must reject {bad}");
+            assert!(
+                s.save(bad, &Note::default()).is_err(),
+                "save must reject {bad}"
+            );
+            assert!(s.delete_to_trash(bad).is_err(), "delete must reject {bad}");
+        }
+
+        let bad_trash = [
+            "../vault.json",
+            "../notes",
+            "subdir",
+            "subdir/x.txt",
+            "CON",
+            "a.md.",
+            "/etc/passwd",
+            "C:\\Windows",
+        ];
+        for bad in bad_trash {
+            assert!(s.restore(bad).is_err(), "restore must reject {bad}");
+            assert!(s.purge_entry(bad).is_err(), "purge_entry must reject {bad}");
+        }
+
+        assert!(dir.path().join("vault.json").exists());
+        assert!(dir.path().join("notes/A.md").exists());
+        assert!(dir.path().join(".trash/subdir/x.txt").exists());
     }
 }

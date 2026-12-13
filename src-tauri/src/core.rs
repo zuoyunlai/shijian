@@ -16,7 +16,7 @@ use crate::classify::classify;
 use crate::dedup::{content_hash, normalize_body};
 use crate::index::{DuplicateGroup, Index, IndexedNote};
 use crate::note::{Note, NoteCrypto};
-use crate::store::{LoadedNote, NoteStore, TrashEntry};
+use crate::store::{LoadedNote, NoteStore, TrashEntry, is_safe_id};
 use crate::vault::Vault;
 use crate::vault::crypto::VaultError;
 
@@ -25,6 +25,14 @@ pub(crate) const LIST_LIMIT: usize = 10_000;
 /// How long a path we wrote ourselves is remembered, so the watcher can tell
 /// our own save/rename events from external edits.
 const SELF_WRITE_TTL: Duration = Duration::from_secs(5);
+
+/// Supported AEAD algorithm recorded in `NoteCrypto.alg`.
+const NOTE_CRYPTO_ALG: &str = "aes-256-gcm";
+/// Domain-separated note AAD version (`note:v2:{id}`).
+const NOTE_AAD_V2: u8 = 2;
+/// Reserved AAD identifiers owned by other vault domains; legacy v1 notes must
+/// never borrow them as a bare `note.id`.
+const RESERVED_CROSS_DOMAIN_IDS: &[&str] = &["ai-config"];
 
 /// Result of scanning a candidate data directory: how many notes it holds.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -487,11 +495,12 @@ impl Core {
         if let Some(text) = &plaintext {
             let (nonce, ciphertext) = self
                 .vault
-                .encrypt_text(note.id.as_bytes(), text)
+                .encrypt_text(&note_aad_v2(&note.id), text)
                 .map_err(|err| anyhow::anyhow!("加密便签失败：{err}"))?;
             note.crypto = Some(NoteCrypto {
-                alg: "aes-256-gcm".into(),
+                alg: NOTE_CRYPTO_ALG.into(),
                 nonce,
+                aad_version: Some(NOTE_AAD_V2),
             });
             note.body = ciphertext;
         }
@@ -725,13 +734,14 @@ impl Core {
         self.encrypt_attachments(&note.id)?;
         let (nonce, ciphertext) = self
             .vault
-            .encrypt_text(note.id.as_bytes(), &note.body)
+            .encrypt_text(&note_aad_v2(&note.id), &note.body)
             .map_err(|err| anyhow::anyhow!("加密便签失败：{err}"))?;
         note.encrypted = true;
         note.secret = true;
         note.crypto = Some(NoteCrypto {
-            alg: "aes-256-gcm".into(),
+            alg: NOTE_CRYPTO_ALG.into(),
             nonce,
+            aad_version: Some(NOTE_AAD_V2),
         });
         note.body = ciphertext;
         note.updated = now_rfc3339();
@@ -761,16 +771,7 @@ impl Core {
             self.decrypt_attachments(&note.id)?;
             return self.record(rel.to_owned(), note);
         }
-        let nonce = note
-            .crypto
-            .as_ref()
-            .map(|crypto| crypto.nonce.clone())
-            .ok_or_else(|| anyhow::anyhow!("加密便签缺少 crypto 参数"))?;
-        note.body = self
-            .vault
-            .decrypt_text(note.id.as_bytes(), &nonce, &note.body)
-            .map_err(|err| anyhow::anyhow!("解密便签失败：{err}"))?
-            .to_string();
+        note.body = self.decrypt_note_body(&note)?.to_string();
         note.encrypted = false;
         note.crypto = None;
         note.updated = now_rfc3339();
@@ -1058,15 +1059,7 @@ impl Core {
                 if let Some(cached) = self.decrypted.get(&rel_path) {
                     cached.to_string()
                 } else {
-                    let nonce = note
-                        .crypto
-                        .as_ref()
-                        .map(|crypto| crypto.nonce.as_str())
-                        .ok_or_else(|| anyhow::anyhow!("加密便签缺少 crypto 参数"))?;
-                    self.vault
-                        .decrypt_text(note.id.as_bytes(), nonce, &note.body)
-                        .map_err(|err| anyhow::anyhow!("解密便签失败：{err}"))?
-                        .to_string()
+                    self.decrypt_note_body(&note)?.to_string()
                 }
             } else {
                 locked = true;
@@ -1092,14 +1085,7 @@ impl Core {
             self.decrypted.remove(rel);
             return;
         }
-        let Some(nonce) = note.crypto.as_ref().map(|crypto| crypto.nonce.as_str()) else {
-            self.decrypted.remove(rel);
-            return;
-        };
-        match self
-            .vault
-            .decrypt_text(note.id.as_bytes(), nonce, &note.body)
-        {
+        match self.decrypt_note_body(note) {
             Ok(text) => {
                 self.decrypted.insert(rel.to_owned(), text);
             }
@@ -1107,6 +1093,32 @@ impl Core {
                 self.decrypted.remove(rel);
             }
         }
+    }
+
+    /// Decrypts an encrypted note's body with strict algorithm validation and
+    /// domain-separated AAD (`note:v2:{id}`), keeping backward compatibility
+    /// with legacy v1 notes while blocking reserved cross-domain IDs.
+    fn decrypt_note_body(&self, note: &Note) -> Result<Zeroizing<String>> {
+        let crypto = note
+            .crypto
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("加密便签缺少 crypto 参数"))?;
+        if crypto.alg != NOTE_CRYPTO_ALG {
+            anyhow::bail!("不支持的加密算法：{}", crypto.alg);
+        }
+        let aad = match crypto.aad_version {
+            Some(NOTE_AAD_V2) => note_aad_v2(&note.id),
+            None => {
+                if !is_safe_id(&note.id) || RESERVED_CROSS_DOMAIN_IDS.contains(&note.id.as_str()) {
+                    anyhow::bail!("加密便签标识无效");
+                }
+                note.id.as_bytes().to_vec()
+            }
+            Some(other) => anyhow::bail!("不支持的加密版本：{other}"),
+        };
+        self.vault
+            .decrypt_text(&aad, &crypto.nonce, &note.body)
+            .map_err(|err| anyhow::anyhow!("解密便签失败：{err}"))
     }
 
     /// Rebuilds the unlocked plaintext cache from disk; empty while locked.
@@ -1206,6 +1218,10 @@ fn now_rfc3339() -> String {
 /// AAD for an attachment: its path relative to the data root.
 fn attachment_aad(id: &str, name: &str) -> String {
     format!("attachments/{id}/{name}")
+}
+
+fn note_aad_v2(id: &str) -> Vec<u8> {
+    format!("note:v2:{id}").into_bytes()
 }
 
 /// On-disk form of an encrypted attachment: base64 nonce, newline, ciphertext.
@@ -2294,5 +2310,94 @@ mod tests {
         c.index.put_vector(&rec.rel_path, "m", &[1.0], "t");
         c.rebuild_index();
         assert_eq!(c.index.vector_count("m"), 0);
+    }
+
+    #[test]
+    fn forged_ai_config_note_cannot_decrypt_ai_keys() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        c.vault.configure("pw").unwrap();
+        crate::ai::config::save_stored(
+            d.path(),
+            &c.vault,
+            "chat",
+            &crate::ai::config::AiKey {
+                provider: "deepseek".into(),
+                base_url: "https://api.deepseek.com/v1".into(),
+                api_key: "sk-super-secret-key".into(),
+            },
+        )
+        .unwrap();
+
+        let raw: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(d.path().join(crate::ai::config::AI_FILE)).unwrap(),
+        )
+        .unwrap();
+        let nonce = raw["nonce"].as_str().unwrap().to_owned();
+        let ciphertext = raw["ciphertext"].as_str().unwrap().to_owned();
+
+        for (name, aad_version) in [("notes/FORGED1.md", None), ("notes/FORGED2.md", Some(2))] {
+            let forged = Note {
+                id: "ai-config".into(),
+                created: "2026-12-13T00:00:00+08:00".into(),
+                updated: "2026-12-13T00:00:00+08:00".into(),
+                encrypted: true,
+                secret: true,
+                crypto: Some(NoteCrypto {
+                    alg: "aes-256-gcm".into(),
+                    nonce: nonce.clone(),
+                    aad_version,
+                }),
+                body: ciphertext.clone(),
+                ..Default::default()
+            };
+            c.store.save(name, &forged).unwrap();
+            assert!(
+                c.get(name).is_err(),
+                "forged note {name} must not decrypt ai.json.enc"
+            );
+            assert!(
+                c.decrypt_note(name).is_err(),
+                "forged note {name} must fail decrypt_note"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_crypto_alg_is_rejected_and_v1_note_still_decrypts() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        c.vault.configure("pw").unwrap();
+
+        // Legacy v1 note encrypted with bare note.id AAD.
+        let (nonce, ciphertext) = c.vault.encrypt_text(b"01JLEGACY", "legacy secret").unwrap();
+        let legacy = Note {
+            id: "01JLEGACY".into(),
+            created: "2026-12-13T00:00:00+08:00".into(),
+            updated: "2026-12-13T00:00:00+08:00".into(),
+            encrypted: true,
+            secret: true,
+            crypto: Some(NoteCrypto {
+                alg: "aes-256-gcm".into(),
+                nonce: nonce.clone(),
+                aad_version: None,
+            }),
+            body: ciphertext.clone(),
+            ..Default::default()
+        };
+        c.store.save("notes/01JLEGACY.md", &legacy).unwrap();
+        assert_eq!(c.get("notes/01JLEGACY.md").unwrap().body, "legacy secret");
+
+        // Tampered algorithm must be rejected.
+        let bad_alg = Note {
+            crypto: Some(NoteCrypto {
+                alg: "none".into(),
+                nonce,
+                aad_version: None,
+            }),
+            ..legacy
+        };
+        c.store.save("notes/01JBADALG.md", &bad_alg).unwrap();
+        assert!(c.get("notes/01JBADALG.md").is_err());
     }
 }

@@ -51,6 +51,11 @@ pub struct Note {
 pub struct NoteCrypto {
     pub alg: String,
     pub nonce: String,
+    /// AAD domain version. Absent (`None`) means legacy v1 (`note.id`);
+    /// `Some(2)` binds `note:v2:{id}` so cross-domain ciphertexts such as
+    /// `ai.json.enc` (`AAD = b"ai-config"`) can never be decrypted as a note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aad_version: Option<u8>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -173,6 +178,7 @@ mod tests {
             crypto: Some(NoteCrypto {
                 alg: "aes-256-gcm".into(),
                 nonce: "abc".into(),
+                aad_version: Some(2),
             }),
             body: "Y2lwaGVy".into(),
             secret: true,

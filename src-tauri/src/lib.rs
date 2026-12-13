@@ -392,9 +392,15 @@ pub fn run() {
             let root = data_root(&settings);
             std::fs::create_dir_all(&root)?;
             // The Markdown preview loads `attachments/...` through
-            // `convertFileSrc`; allow the asset protocol to read only the data
-            // root rather than a broad scope.
-            if let Err(err) = app.asset_protocol_scope().allow_directory(&root, true) {
+            // `convertFileSrc`; scope the asset protocol strictly to
+            // `attachments/` so `vault.json`, `ai.json.enc` and raw notes stay
+            // unreachable via `asset://`.
+            let attachments_dir = root.join("attachments");
+            let _ = std::fs::create_dir_all(&attachments_dir);
+            if let Err(err) = app
+                .asset_protocol_scope()
+                .allow_directory(&attachments_dir, true)
+            {
                 eprintln!("允许附件目录访问失败：{err}");
             }
             let core = Core::open(&root, &index_path()).map_err(|err| err.to_string())?;

@@ -580,6 +580,7 @@ pub async fn init_data_dir(
         return Err(to_message(err));
     }
 
+    let previous_root = state.root.lock().unwrap().clone();
     *state.settings.lock().unwrap() = next;
     *state.root.lock().unwrap() = target.clone();
     // A new data root brings a fresh, locked Vault; every role's key belonged
@@ -587,8 +588,19 @@ pub async fn init_data_dir(
     state.ai_session.lock().unwrap().clear();
 
     // `attachments/...` under the new root must be readable by the asset
-    // protocol, like the original root was in setup.
-    if let Err(err) = app.asset_protocol_scope().allow_directory(&target, true) {
+    // protocol, and nothing outside `attachments/` should be exposed.
+    let old_attachments = previous_root.join("attachments");
+    let new_attachments = target.join("attachments");
+    if old_attachments != new_attachments {
+        let _ = app
+            .asset_protocol_scope()
+            .forbid_directory(&old_attachments, true);
+    }
+    let _ = std::fs::create_dir_all(&new_attachments);
+    if let Err(err) = app
+        .asset_protocol_scope()
+        .allow_directory(&new_attachments, true)
+    {
         eprintln!("允许附件目录访问失败：{err}");
     }
 
