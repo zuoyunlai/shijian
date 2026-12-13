@@ -80,6 +80,7 @@ const dict = {
     autoSave: { zh: "自动保存", en: "Auto-saved" },
     edit: { zh: "编辑", en: "Edit" },
     preview: { zh: "预览", en: "Preview" },
+    more: { zh: "更多操作", en: "More actions" },
     // A verb, not a noun: the button rewrites the body, so it must not read as
     // a state ("待办") the way the neighbouring view toggle does.
     todo: { zh: "转为待办", en: "Make todo" },
@@ -119,6 +120,9 @@ const dict = {
     paletteGroup: { zh: "主题色", en: "Accent color" },
     paletteHint: { zh: "主题色应用于按钮、选中态和侧边把手", en: "Accent color applies to buttons, selection and the side handle" },
     hotkey: { zh: "全局热键", en: "Global hotkey" },
+    clipHotkey: { zh: "剪藏热键", en: "Clip hotkey" },
+    hotkeyConflict: { zh: "两个热键不能相同", en: "The two hotkeys must differ" },
+    clipHotkeyHint: { zh: "按一下就把剪贴板内容存成便签，不用再去托盘点（文字、选中的网页片段都行）", en: "One keypress saves the clipboard as a note, no tray detour — plain text or a fragment you selected on a page" },
     hotkeyError: { zh: "需包含修饰键（Ctrl/Alt/Shift/Super）和至少一个按键", en: "Must include a modifier (Ctrl/Alt/Shift/Super) and at least one key" },
     hotkeyHint: { zh: "唤起面板并新建便签，例如 Ctrl+Alt+N", en: "Opens the panel and creates a note, e.g. Ctrl+Alt+N" },
     edge: { zh: "贴边方向", en: "Dock side" },

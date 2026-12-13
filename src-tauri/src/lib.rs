@@ -359,7 +359,8 @@ fn allowed_navigation(url: &tauri::Url) -> bool {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {    tauri::Builder::default()
+pub fn run() {
+    tauri::Builder::default()
         // MUST stay the first plugin: it needs to win the race for the single
         // instance lock before the rest of the app starts.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -371,10 +372,19 @@ pub fn run() {    tauri::Builder::default()
         ))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                        show_and_emit(app, "new-note-requested");
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        return;
                     }
+                    // Both hotkeys share one handler, so the combination decides
+                    // what happens. The settings hold the only copy of each
+                    // combination; see `hotkey::is_clip_combo`.
+                    let event_name = if hotkey::is_clip_combo(app, shortcut) {
+                        "new-note-from-clipboard-requested"
+                    } else {
+                        "new-note-requested"
+                    };
+                    show_and_emit(app, event_name);
                 })
                 .build(),
         )
@@ -410,6 +420,15 @@ pub fn run() {    tauri::Builder::default()
                 }
             } else {
                 eprintln!("全局热键无效：{}", settings.hotkey);
+            }
+            // The clip hotkey is optional comfort: a conflict (another app owns
+            // the combination) must not stop the app from starting.
+            if hotkey::validate_shortcut(&settings.clip_hotkey) {
+                if let Err(err) = hotkey::register(&handle, &settings.clip_hotkey) {
+                    eprintln!("{err}");
+                }
+            } else {
+                eprintln!("剪藏热键无效：{}", settings.clip_hotkey);
             }
             create_tray(&handle, settings.autostart, &settings.locale)?;
 

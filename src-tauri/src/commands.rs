@@ -353,36 +353,53 @@ pub fn save_settings(
 ) -> Result<(), String> {
     let old = state.settings.lock().unwrap().clone();
 
-    let hotkey_changed = settings.hotkey != old.hotkey;
-    if hotkey_changed {
-        if !crate::hotkey::validate_shortcut(&settings.hotkey) {
+    // (old, new) for every hotkey combination that changed.
+    let changed_hotkeys: Vec<(String, String)> = [
+        (old.hotkey.clone(), settings.hotkey.clone()),
+        (old.clip_hotkey.clone(), settings.clip_hotkey.clone()),
+    ]
+    .into_iter()
+    .filter(|(old_key, new_key)| old_key != new_key)
+    .collect();
+
+    let rollback = |registered: &[String]| {
+        for key in registered {
+            crate::hotkey::unregister(&app, key);
+        }
+    };
+
+    // Register the new combinations first: if one is invalid or already taken,
+    // the old registrations keep working and nothing is persisted. Bailing out
+    // also unregisters whatever this call had already registered.
+    let mut registered: Vec<String> = Vec::new();
+    for (_, new_key) in &changed_hotkeys {
+        if !crate::hotkey::validate_shortcut(new_key) {
+            rollback(&registered);
             return Err("热键格式无效：需包含修饰键（Ctrl/Alt/Shift/Super）和至少一个按键".into());
         }
-        // Register the new combination first: if it is invalid or taken, the
-        // old registration keeps working and the stored value is untouched.
-        crate::hotkey::register(&app, &settings.hotkey)?;
+        if let Err(err) = crate::hotkey::register(&app, new_key) {
+            rollback(&registered);
+            return Err(err);
+        }
+        registered.push(new_key.clone());
     }
 
     let autostart_changed = settings.autostart != old.autostart;
     if autostart_changed && let Err(err) = crate::set_autostart(&app, settings.autostart) {
-        if hotkey_changed {
-            crate::hotkey::unregister(&app, &settings.hotkey);
-        }
+        rollback(&registered);
         return Err(err);
     }
 
     if let Err(err) = settings::save(&settings::settings_path(), &settings) {
-        if hotkey_changed {
-            crate::hotkey::unregister(&app, &settings.hotkey);
-        }
+        rollback(&registered);
         if autostart_changed {
             let _ = crate::set_autostart(&app, old.autostart);
         }
         return Err(err.to_string());
     }
 
-    if hotkey_changed {
-        crate::hotkey::unregister(&app, &old.hotkey);
+    for (old_key, _) in &changed_hotkeys {
+        crate::hotkey::unregister(&app, old_key);
     }
     if autostart_changed {
         crate::set_autostart_checked(&app, settings.autostart);

@@ -191,6 +191,9 @@ pub struct AppSettings {
     pub edge: Edge,
     pub collapse_on_blur: bool,
     pub hotkey: String,
+    /// The second global hotkey: clip the current clipboard straight into a
+    /// note, without going through the panel.
+    pub clip_hotkey: String,
     pub capture_source: bool,
     pub favicon: bool,
     pub autostart: bool,
@@ -216,6 +219,7 @@ impl Default for AppSettings {
             edge: Edge::Right,
             collapse_on_blur: true,
             hotkey: "Ctrl+Alt+N".into(),
+            clip_hotkey: "Ctrl+Alt+C".into(),
             capture_source: true,
             favicon: true,
             autostart: false,

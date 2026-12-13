@@ -162,6 +162,8 @@ export interface AppSettings {
   edge: Edge;
   collapseOnBlur: boolean;
   hotkey: string;
+  /** Second global hotkey: clip the clipboard straight into a note. */
+  clipHotkey: string;
   captureSource: boolean;
   favicon: boolean;
   autostart: boolean;

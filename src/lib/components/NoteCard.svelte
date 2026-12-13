@@ -224,8 +224,9 @@
     display: block;
     box-sizing: border-box;
     width: 100%;
-    /* No reserved strip on the right: the hover actions float above the card. */
-    padding: 10px 12px;
+    /* Bottom room reserved for the hover actions: they used to float over the
+       top-right, where they covered the title and the first line of text. */
+    padding: 10px 12px 24px;
     border: none;
     border-radius: 12px;
     background: transparent;
@@ -330,9 +331,11 @@
     box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 8%, transparent);
   }
 
+  /* Bottom-right corner, inside the padding reserved by `.open`, so the chip
+     never sits on a line of text. */
   .actions {
     position: absolute;
-    top: 6px;
+    bottom: 4px;
     right: 6px;
     display: flex;
     align-items: center;
@@ -351,7 +354,7 @@
   }
 
   .action {
-    padding: 2px 8px;
+    padding: 1px 8px;
     border: none;
     border-radius: 7px;
     background: color-mix(in oklab, currentColor 10%, transparent);
@@ -365,9 +368,10 @@
     background: color-mix(in oklab, currentColor 18%, transparent);
   }
 
+  /* Bottom-left: the hover actions now own the bottom-right corner. */
   .toast {
     position: absolute;
-    right: 10px;
+    left: 10px;
     bottom: 8px;
     padding: 2px 8px;
     border-radius: 7px;

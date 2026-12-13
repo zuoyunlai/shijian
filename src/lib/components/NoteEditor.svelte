@@ -400,6 +400,33 @@
     await flushAndDiscard();
     backToList();
   }
+
+  // The overflow menu holds the actions that would otherwise crowd a ~250px
+  // toolbar. It closes on outside press, Escape, or after picking an action.
+  let moreOpen = $state(false);
+  let moreRoot: HTMLDivElement | undefined = $state();
+
+  $effect(() => {
+    if (!moreOpen) return;
+    function onPointerDown(event: PointerEvent): void {
+      if (
+        moreRoot &&
+        event.target instanceof Node &&
+        !moreRoot.contains(event.target)
+      ) {
+        moreOpen = false;
+      }
+    }
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.key === "Escape") moreOpen = false;
+    }
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  });
 </script>
 
 <div class="editor">
@@ -411,20 +438,40 @@
       <span class="state">{saving ? t("noteEditor.saving") : t("noteEditor.autoSave")}</span>
       <button
         type="button"
-        class="todo-action"
-        title={t("noteEditor.todoHint")}
-        disabled={previewing}
-        onclick={() => convertTasks()}
-      >
-        {t("noteEditor.todo")}
-      </button>
-      <button
-        type="button"
         class="preview-toggle"
         onclick={() => void togglePreview()}
       >
         {previewing ? t("noteEditor.edit") : t("noteEditor.preview")}
       </button>
+      <div class="more" bind:this={moreRoot}>
+        <button
+          type="button"
+          class="preview-toggle more-trigger"
+          title={t("noteEditor.more")}
+          aria-label={t("noteEditor.more")}
+          aria-expanded={moreOpen}
+          onclick={() => (moreOpen = !moreOpen)}
+        >
+          ···
+        </button>
+        {#if moreOpen}
+          <div class="more-menu" role="menu">
+            <button
+              type="button"
+              class="more-item"
+              role="menuitem"
+              disabled={previewing}
+              title={t("noteEditor.todoHint")}
+              onclick={() => {
+                moreOpen = false;
+                convertTasks();
+              }}
+            >
+              {t("noteEditor.todo")}
+            </button>
+          </div>
+        {/if}
+      </div>
     </div>
   </div>
 
@@ -710,28 +757,50 @@
     cursor: default;
   }
 
-  /* An action, not a state. It rewrites the body, so it carries a verb label
-     and a neutral outline rather than a filled background - a filled, tinted
-     button reads as "this toggle is on", which is what users reported. The
-     left accent bar is the only hint that it edits the note. */
-  .todo-action {
-    padding: 3px 9px;
-    border: 1px solid var(--input);
-    border-left: 3px solid var(--primary);
+  /* Overflow menu: on a ~250px toolbar only two actions fit beside the back
+     button, so everything else lives here rather than pushing the row wider. */
+  .more {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .more-trigger {
+    letter-spacing: 1px;
+  }
+
+  .more-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    inset-inline-end: 0;
+    z-index: 20;
+    min-width: 132px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--popover, var(--card));
+    box-shadow: var(--shadow-raised, 0 6px 18px rgb(0 0 0 / 18%));
+  }
+
+  .more-item {
+    display: block;
+    width: 100%;
+    padding: 7px 9px;
+    border: none;
     border-radius: 8px;
-    background: var(--card);
+    background: transparent;
     color: var(--foreground);
     font: inherit;
     font-size: 12px;
+    text-align: start;
     cursor: pointer;
   }
 
-  .todo-action:hover:not(:disabled) {
+  .more-item:hover:not(:disabled) {
     background: var(--accent);
     color: var(--accent-foreground);
   }
 
-  .todo-action:disabled {
+  .more-item:disabled {
     opacity: 0.5;
     cursor: default;
   }

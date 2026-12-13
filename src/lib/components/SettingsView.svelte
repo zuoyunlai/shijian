@@ -25,6 +25,7 @@
   );
 
   let hotkey = $state("");
+  let clipHotkey = $state("");
   let autostart = $state(false);
   let captureSource = $state(true);
   let edge = $state<Edge>("Right");
@@ -147,6 +148,7 @@
     const settings = store.settings;
     if (settings && !initialized) {
       hotkey = settings.hotkey;
+      clipHotkey = settings.clipHotkey;
       autostart = settings.autostart;
       captureSource = settings.captureSource;
       edge = settings.edge;
@@ -160,6 +162,11 @@
   });
 
   const hotkeyValid = $derived(isValidHotkey(hotkey));
+  const clipHotkeyValid = $derived(isValidHotkey(clipHotkey));
+  /** Both hotkeys must differ, otherwise the second registration is refused. */
+  const hotkeysDistinct = $derived(
+    hotkey.trim().toLowerCase() !== clipHotkey.trim().toLowerCase(),
+  );
 
   function isValidHotkey(value: string): boolean {
     const parts = value.split("+").map((part) => part.trim());
@@ -179,12 +186,13 @@
   }
 
   async function save(): Promise<void> {
-    if (!store.settings || !hotkeyValid || saving) return;
+    if (!store.settings || !hotkeyValid || !clipHotkeyValid || saving) return;
     saving = true;
     saved = false;
     const ok = await saveSettings({
       ...store.settings,
       hotkey: hotkey.trim(),
+      clipHotkey: clipHotkey.trim(),
       autostart,
       captureSource,
       edge,
@@ -391,6 +399,27 @@
   </section>
 
   <section class="field">
+    <label class="label" for="clip-hotkey-input">{t("settings.clipHotkey")}</label>
+    <input
+      id="clip-hotkey-input"
+      class="input"
+      type="text"
+      bind:value={clipHotkey}
+      placeholder="Ctrl+Alt+C"
+      spellcheck="false"
+      autocomplete="off"
+      oninput={() => (saved = false)}
+    />
+    {#if clipHotkey.trim() && !clipHotkeyValid}
+      <span class="hint error">{t("settings.hotkeyError")}</span>
+    {:else if !hotkeysDistinct}
+      <span class="hint error">{t("settings.hotkeyConflict")}</span>
+    {:else}
+      <span class="hint">{t("settings.clipHotkeyHint")}</span>
+    {/if}
+  </section>
+
+  <section class="field">
     <label class="label" for="edge-select">{t("settings.edge")}</label>
     <select
       id="edge-select"
@@ -501,7 +530,7 @@
       type="button"
       class="save"
       onclick={() => void save()}
-      disabled={!hotkeyValid || saving || !store.settings}
+      disabled={!hotkeyValid || !clipHotkeyValid || !hotkeysDistinct || saving || !store.settings}
     >
       {saving ? t("settings.saving") : t("settings.save")}
     </button>

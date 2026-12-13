@@ -2,7 +2,8 @@
 //! 提示词与回复解析。
 //!
 //! 译文块的格式是在每个可翻译段落后追加一个引用块：首行 `> 译文：…`，
-//! 续行 `> …`。围栏代码块（以三个反引号开头）原样保留，既不发送也不装饰。
+//! 续行 `> …`。围栏代码块（以三个反引号开头）原样保留，既不发送也不装饰；
+//! Markdown 标题行与引用块同样跳过——它们是版面结构，不是要读的正文。
 
 use super::client::ChatMessage;
 use super::prompt::extract_json_array;
@@ -16,6 +17,25 @@ pub enum Segment {
 
 /// 译文引用块的起始标记。
 const TRANSLATION_MARKER: &str = "> 译文：";
+
+/// Markdown 标题行：一到六个 `#`，其后必须是空白或行尾（`#话题` 不是标题）。
+fn is_heading(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let hashes = trimmed.chars().take_while(|ch| *ch == '#').count();
+    if !(1..=6).contains(&hashes) {
+        return false;
+    }
+    // `#` 是 ASCII，按字节切安全。
+    trimmed[hashes..]
+        .chars()
+        .next()
+        .is_none_or(char::is_whitespace)
+}
+
+/// 引用块行（`>` 开头）。
+fn is_quote(line: &str) -> bool {
+    line.trim_start().starts_with('>')
+}
 
 /// 删除所有 `> 译文：…` 引用块及其续行，并吞掉紧随其后的一个空行。
 pub fn strip_translations(body: &str) -> String {
@@ -58,6 +78,13 @@ pub fn split_segments(body: &str) -> Vec<Segment> {
             return;
         }
         let segment = if in_fence || trimmed.starts_with("```") {
+            Segment::Opaque(trimmed.to_string())
+        } else if lines.iter().all(|line| {
+            let text = line.trim();
+            text.is_empty() || is_heading(text) || is_quote(text)
+        }) {
+            // 整段都是标题或引用：版面结构，翻它只会把 `## AI 摘要` 变成
+            // `> 译文：## AI Summary`，把结构读成内容。
             Segment::Opaque(trimmed.to_string())
         } else {
             Segment::Text(trimmed.to_string())
@@ -224,6 +251,36 @@ mod tests {
     fn merge_rejects_a_count_mismatch() {
         let segments = split_segments("一\n\n二");
         assert!(merge_translations(&segments, &["one".into()]).is_err());
+    }
+
+    #[test]
+    fn headings_and_quotes_are_layout_not_prose() {
+        let body = "## AI 摘要\n\n黄仁勋接受国会质询。\n\n> 引用的一段原文\n\n### 小结";
+        let segments = split_segments(body);
+        // Only the actual paragraph is offered for translation.
+        assert_eq!(translatable(&segments), vec!["黄仁勋接受国会质询。"]);
+
+        let merged = merge_translations(&segments, &["Jensen Huang testified.".into()]).unwrap();
+        // The heading keeps its text; no `> 译文：` block is appended to it.
+        assert!(merged.contains("## AI 摘要"));
+        assert!(!merged.contains("> 译文：## "));
+        assert!(merged.contains("> 译文：Jensen Huang testified."));
+    }
+
+    #[test]
+    fn a_hashtag_line_is_still_prose() {
+        // `#话题` is a tag, not an ATX heading, so it must still be translated.
+        let segments = split_segments("#梁杰财遇害案震动中美舆论# 这是让人愤怒的悲剧。");
+        assert_eq!(segments.len(), 1);
+        assert!(matches!(segments[0], Segment::Text(_)));
+    }
+
+    #[test]
+    fn mixed_heading_and_prose_segment_is_translated() {
+        // A heading glued to a paragraph (no blank line) is one segment; it has
+        // prose in it, so it must not be skipped wholesale.
+        let segments = split_segments("## 小标题\n正文第一句。");
+        assert_eq!(translatable(&segments).len(), 1);
     }
 
     #[test]

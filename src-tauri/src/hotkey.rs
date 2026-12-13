@@ -4,8 +4,10 @@
 //! at least one modifier (`Ctrl`/`Alt`/`Shift`/`Super`) and at least one
 //! non-modifier key.
 
-use tauri::AppHandle;
-use tauri_plugin_global_shortcut::GlobalShortcutExt;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
+
+use crate::AppState;
 
 const MODIFIERS: [&str; 4] = ["ctrl", "alt", "shift", "super"];
 
@@ -31,6 +33,22 @@ pub fn validate_shortcut(s: &str) -> bool {
     }
 
     has_modifier && has_key
+}
+
+/// Whether `shortcut` is the configured "clip the clipboard" combination.
+///
+/// The plugin hands the same handler every registered shortcut, and `Shortcut`
+/// carries a registration id that is not part of the user's setting, so the
+/// comparison is on modifiers and key only.
+pub fn is_clip_combo(app: &AppHandle, shortcut: &Shortcut) -> bool {
+    let Some(state) = app.try_state::<AppState>() else {
+        return false;
+    };
+    let configured = state.settings.lock().unwrap().clip_hotkey.clone();
+    let Ok(clip) = configured.parse::<Shortcut>() else {
+        return false;
+    };
+    clip.mods == shortcut.mods && clip.key == shortcut.key
 }
 
 /// Register `shortcut` as a global hotkey, surfacing a readable error so the
