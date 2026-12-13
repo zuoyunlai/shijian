@@ -4,6 +4,7 @@
   import {
     applyClassSuggestion,
     applySuggestedCategory,
+    confirmClassifyNotice,
     backToList,
     classifyNote,
     confirmTranslationNotice,
@@ -11,6 +12,7 @@
     dismissClassSuggestion,
     dismissTranslation,
     registerEditorFlush,
+    openSettings,
     retranslate,
     saveNote,
     store,
@@ -347,6 +349,8 @@
   const showClassPrompt = $derived(
     store.ai.classPrompt === record.relPath,
   );
+  /** The stored key lives in the vault, so a locked vault cannot classify. */
+  const classifyLocked = $derived(store.ai.status?.vaultLocked === true);
 
   // Translation belongs to exactly the note it was requested for.
   const translation = $derived(
@@ -534,9 +538,21 @@
   {/if}
 
   {#if classSuggestion}
-    {#if classSuggestion.reply === null}
+    {#if classSuggestion.needsNotice}
       <div class="ai-bar">
-        <span class="ai-text">{t("noteEditor.aiClassifyFailed")}</span>
+        <span class="ai-text">
+          {t(
+            "noteEditor.aiClassifyNotice",
+            store.settings?.ai?.provider ?? "",
+          )}
+        </span>
+        <button
+          type="button"
+          class="ai-action"
+          onclick={() => void confirmClassifyNotice()}
+        >
+          {t("ai.confirm")}
+        </button>
         <button
           type="button"
           class="ai-action"
@@ -545,7 +561,33 @@
           {t("noteEditor.ignore")}
         </button>
       </div>
-    {:else if classActions.secret || classActions.excerpt}
+    {:else if classSuggestion.reply === null}
+      <div class="ai-bar">
+        <span class="ai-text" title={classSuggestion.error ?? undefined}>
+          {classSuggestion.error
+            ? t("noteEditor.aiClassifyError", classSuggestion.error)
+            : t("noteEditor.aiClassifyFailed")}
+        </span>
+        <button
+          type="button"
+          class="ai-action"
+          onclick={() => dismissClassSuggestion()}
+        >
+          {t("noteEditor.ignore")}
+        </button>
+      </div>
+    {:else if classSuggestion.reply.kind === null}
+      <div class="ai-bar">
+        <span class="ai-text">{t("noteEditor.aiClassifyUnclear")}</span>
+        <button
+          type="button"
+          class="ai-action"
+          onclick={() => dismissClassSuggestion()}
+        >
+          {t("noteEditor.ignore")}
+        </button>
+      </div>
+    {:else if classActions.secret || classActions.excerpt || classActions.category}
       <div class="ai-bar">
         <span class="ai-text">
           {t("noteEditor.aiSuggestion", classSuggestion.reply.reason)}
@@ -588,17 +630,44 @@
           {t("noteEditor.ignore")}
         </button>
       </div>
+    {:else}
+      <!-- The model answered and nothing it said would change this note: show
+           its reason rather than letting the bar vanish without a trace. -->
+      <div class="ai-bar">
+        <span class="ai-text">
+          {t("noteEditor.aiSuggestion", classSuggestion.reply.reason)}
+        </span>
+        <button
+          type="button"
+          class="ai-action"
+          onclick={() => dismissClassSuggestion()}
+        >
+          {t("noteEditor.ignore")}
+        </button>
+      </div>
     {/if}
   {:else if showClassPrompt}
     <div class="ai-bar">
-      <button
-        type="button"
-        class="ai-action"
-        disabled={store.ai.classBusy}
-        onclick={() => void classifyNote(record.relPath)}
-      >
-        {t("noteEditor.aiClassify")}
-      </button>
+      {#if classifyLocked}
+        <!-- Offering the button here only produces "判断失败：保险箱已锁定". -->
+        <span class="ai-text">{t("noteEditor.aiClassifyLocked")}</span>
+        <button
+          type="button"
+          class="ai-action"
+          onclick={() => void openSettings()}
+        >
+          {t("noteEditor.goUnlock")}
+        </button>
+      {:else}
+        <button
+          type="button"
+          class="ai-action"
+          disabled={store.ai.classBusy}
+          onclick={() => void classifyNote(record.relPath)}
+        >
+          {t("noteEditor.aiClassify")}
+        </button>
+      {/if}
     </div>
   {/if}
 

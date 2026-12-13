@@ -101,6 +101,11 @@ const dict = {
     markExcerpt: { zh: "标记为摘录", en: "Mark as excerpt" },
     aiClassify: { zh: "让 AI 判断", en: "Ask AI" },
     aiClassifyFailed: { zh: "未能判断", en: "Could not classify" },
+    aiClassifyError: { zh: (reason: string) => `判断失败：${reason}`, en: (reason: string) => `Classify failed: ${reason}` },
+    aiClassifyUnclear: { zh: "模型没给出可用的判断，可以重试或忽略", en: "The model gave no usable answer. Retry, or ignore." },
+    aiClassifyNotice: { zh: "首次使用会把这条便签正文发给 {provider}，同意后才会发送", en: "This will send the note body to {provider} for the first time. Nothing is sent until you agree." },
+    aiClassifyLocked: { zh: "保险箱已锁定，解锁后才能让 AI 判断", en: "The vault is locked. Unlock it to use AI judging." },
+    goUnlock: { zh: "去解锁", en: "Unlock" },
     ignore: { zh: "忽略", en: "Ignore" },
   },
   settings: {

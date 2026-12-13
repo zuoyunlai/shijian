@@ -105,7 +105,14 @@ export const store = $state({
     /** Usage/skip info from the last chat reply; cleared with the chat. */
     lastMeta: null as AiChatMeta | null,
     /** Latest capture-classify suggestion, tied to the note it belongs to. */
-    classSuggestion: null as { relPath: string; reply: ClassifyReply | null } | null,
+    classSuggestion: null as {
+      relPath: string;
+      reply: ClassifyReply | null;
+      /** Why the request failed, when it did: shown instead of a bare "could not judge". */
+      error?: string | null;
+      /** Nothing has been sent yet: the user must accept the outbound notice. */
+      needsNotice?: boolean;
+    } | null,
     /** `relPath` whose editor should show the manual "让 AI 判断" button. */
     classPrompt: null as string | null,
     /** A classify request is in flight. */
@@ -981,8 +988,50 @@ export async function classifyCapture(relPath: string): Promise<void> {
 }
 
 /** Classify on explicit request (card menu / manual "让 AI 判断" button). */
-export function classifyNote(relPath: string): Promise<void> {
-  return runClassify(relPath);
+export async function classifyNote(relPath: string): Promise<void> {
+  // Same first-outbound gate as translation. Classify used to skip it while
+  // the card menu offered the action, which meant a click could ship the note
+  // to a provider the user had never acknowledged.
+  if (!store.ai.status) await refreshAiStatus();
+  if (store.ai.status?.fastNoticeAccepted === false) {
+    store.ai.classSuggestion = { relPath, reply: null, needsNotice: true };
+    store.ai.classPrompt = null;
+    return;
+  }
+  await runClassify(relPath);
+}
+
+/** The connection the fast role actually talks to (it inherits by default). */
+function fastConnection(ai: import("./ipc").AiSettings): {
+  provider: string;
+  baseUrl: string;
+} {
+  if (ai.fast.useChat) {
+    return { provider: ai.provider, baseUrl: ai.baseUrl };
+  }
+  return {
+    provider: ai.fast.provider || ai.provider,
+    baseUrl: ai.fast.baseUrl || ai.baseUrl,
+  };
+}
+
+/** Accept the outbound notice for the fast role, then retry the judgement. */
+export async function confirmClassifyNotice(): Promise<void> {
+  const current = store.ai.classSuggestion;
+  if (!current?.needsNotice || !store.settings) return;
+  const ai = store.settings.ai;
+  const { provider, baseUrl } = fastConnection(ai);
+  const fingerprint = noticeFingerprint(provider, baseUrl);
+  const noticeAcks = ai.noticeAcks.includes(fingerprint)
+    ? ai.noticeAcks
+    : [...ai.noticeAcks, fingerprint];
+  const ok = await saveSettings({
+    ...store.settings,
+    ai: { ...ai, noticeAcks },
+  });
+  if (!ok) return;
+  await refreshAiStatus();
+  await runClassify(current.relPath);
 }
 
 async function runClassify(relPath: string): Promise<void> {
@@ -993,11 +1042,16 @@ async function runClassify(relPath: string): Promise<void> {
     if (seq !== classSeq) return;
     store.ai.classSuggestion = { relPath, reply };
     store.ai.classPrompt = null;
-  } catch {
+  } catch (error) {
     if (seq !== classSeq) return;
-    // The bar itself reports "未能判断"; a best-effort suggestion does not
-    // raise the global error banner.
-    store.ai.classSuggestion = { relPath, reply: null };
+    // A best-effort suggestion does not raise the global error banner, but the
+    // reason has to survive: "未能判断" alone left the user with no way to tell
+    // a locked vault from a dead network.
+    store.ai.classSuggestion = {
+      relPath,
+      reply: null,
+      error: describeError(error),
+    };
     store.ai.classPrompt = null;
   } finally {
     if (seq === classSeq) store.ai.classBusy = false;
