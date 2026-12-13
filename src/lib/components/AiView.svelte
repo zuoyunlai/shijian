@@ -32,6 +32,20 @@
   /** Transient "copied"/"saved" note under one assistant reply. */
   let replyToast = $state<{ index: number; text: string } | null>(null);
   let replyToastTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Seconds the current turn has been running; a web search can take a while. */
+  let elapsed = $state(0);
+
+  $effect(() => {
+    if (!store.ai.busy) {
+      elapsed = 0;
+      return;
+    }
+    elapsed = 0;
+    const timer = setInterval(() => {
+      elapsed += 1;
+    }, 1000);
+    return () => clearInterval(timer);
+  });
   /** Context the user picked that still waits for the "clear chat" confirmation. */
   let pendingContext = $state<AiContextKind | null>(null);
   /** Outbound action waiting for the provider notice acknowledgement. */
@@ -464,7 +478,11 @@
       {/if}
     {/each}
     {#if store.ai.busy}
-      <div class="msg assistant typing">{t("ai.generating")}</div>
+      <div class="msg assistant typing">
+        {elapsed >= 3
+          ? t("ai.generatingFor", elapsed)
+          : t("ai.generating")}
+      </div>
     {/if}
     {#if lastMeta}
       <div class="meta">

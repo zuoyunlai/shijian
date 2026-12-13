@@ -62,8 +62,10 @@ pub enum AiError {
     Io(String),
 }
 
-/// 与设计一致：单次请求 60 秒超时。
+/// 联网请求要给服务端留出搜索的时间。
 const TIMEOUT_SECS: u64 = 60;
+/// 声明了服务端工具的请求要更久：搜索本身也要时间。
+const WEB_TIMEOUT_SECS: u64 = 150;
 /// 错误正文只保留开头这么多字符，避免把整页 HTML 塞进提示。
 const ERROR_BODY_CHARS: usize = 300;
 const INVALID_REPLY: &str = "模型返回格式无效";
@@ -83,6 +85,7 @@ pub fn build_request(
     temperature: f32,
     max_tokens: u32,
     tools: Option<&[serde_json::Value]>,
+    disable_thinking: bool,
 ) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": model,
@@ -92,6 +95,9 @@ pub fn build_request(
     });
     if let Some(tools) = tools {
         body["tools"] = serde_json::Value::Array(tools.to_vec());
+    }
+    if disable_thinking {
+        body["thinking"] = serde_json::json!({"type": "disabled"});
     }
     body
 }
@@ -191,6 +197,12 @@ pub struct ChatParams<'a> {
     pub max_tokens: u32,
     /// 只有声明服务端工具时才给出。
     pub tools: Option<&'a [serde_json::Value]>,
+    /// 显式关闭思考模式。
+    ///
+    /// 省略 `thinking` 时服务端**默认开启**思考；而思考 + `deepseek_web_search`
+    /// 会变成“深度搜索”（反复搜索、开页、页内查找，最多约 20 步），一次问答能
+    /// 拖到一两分钟。联网只要单次搜索，所以这里显式关掉。
+    pub disable_thinking: bool,
 }
 
 /// POST 到 `{base_url}/chat/completions`。`api_key` 为 `None`（如 Ollama）时
@@ -204,9 +216,15 @@ pub async fn chat(params: ChatParams<'_>) -> Result<ChatReply, AiError> {
         temperature,
         max_tokens,
         tools,
+        disable_thinking,
     } = params;
+    let timeout = if tools.is_some() {
+        WEB_TIMEOUT_SECS
+    } else {
+        TIMEOUT_SECS
+    };
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(TIMEOUT_SECS))
+        .timeout(Duration::from_secs(timeout))
         .build()
         .map_err(|err| AiError::Io(err.to_string()))?;
 
@@ -216,6 +234,7 @@ pub async fn chat(params: ChatParams<'_>) -> Result<ChatReply, AiError> {
         temperature,
         max_tokens,
         tools,
+        disable_thinking,
     ));
     if let Some(key) = api_key {
         request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"));
@@ -267,7 +286,7 @@ mod tests {
             role: "user".into(),
             content: "hi".into(),
         }];
-        let req = build_request("m1", &msgs, 0.2, 64, None);
+        let req = build_request("m1", &msgs, 0.2, 64, None, false);
         assert_eq!(req["model"], "m1");
         assert_eq!(req["messages"][0]["role"], "user");
         assert_eq!(req["temperature"], 0.2);
@@ -286,9 +305,12 @@ mod tests {
             "type": "deepseek_web_search",
             "name": "deepseek_web_search",
         })];
-        let req = build_request("deepseek-flash", &msgs, 0.2, 64, Some(&tools));
+        let req = build_request("deepseek-flash", &msgs, 0.2, 64, Some(&tools), true);
         assert_eq!(req["model"], "deepseek-flash");
         assert_eq!(req["tools"][0]["type"], "deepseek_web_search");
+        // Thinking has to be switched off explicitly, otherwise the service runs
+        // deep thinking search (many searches and page opens) instead of one.
+        assert_eq!(req["thinking"]["type"], "disabled");
     }
 
     #[test]
@@ -373,6 +395,7 @@ mod tests {
             temperature: 0.2,
             max_tokens: 16,
             tools: None,
+            disable_thinking: false,
         }))
         .unwrap();
         assert_eq!(reply.content, "pong");

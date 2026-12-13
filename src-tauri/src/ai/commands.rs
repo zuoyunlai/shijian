@@ -462,6 +462,7 @@ pub async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
         temperature: 0.2,
         max_tokens: 16,
         tools: None,
+        disable_thinking: false,
     })
     .await
     .map_err(|err| err.to_string())?;
@@ -538,6 +539,8 @@ async fn send_chat_with_tools(
         temperature,
         max_tokens,
         tools,
+        // 联网时关掉思考，否则会变成“深度搜索”（反复搜索/开页，最多约 20 步）。
+        disable_thinking: tools.is_some(),
     })
     .await
     .map_err(|err| err.to_string())

@@ -366,6 +366,7 @@ const dict = {
     placeholder: { zh: "问点什么…（Enter 发送，Shift+Enter 换行）", en: "Ask something… (Enter sends, Shift+Enter adds a line)" },
     send: { zh: "发送", en: "Send" },
     generating: { zh: "生成中…", en: "Generating…" },
+    generatingFor: { zh: (s: number) => `生成中… ${s}s（联网搜索会慢一些）`, en: (s: number) => `Generating… ${s}s (web search takes longer)` },
     notConfigured: { zh: "AI 助手尚未启用，请先在设置中配置。", en: "AI assistant is not enabled. Configure it in Settings first." },
     notReady: { zh: "AI 助手尚未就绪，请在设置中检查 API Key 与模型。", en: "AI assistant is not ready. Check its API key and model in Settings." },
     goSettings: { zh: "去设置", en: "Open settings" },
