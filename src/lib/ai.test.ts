@@ -67,9 +67,33 @@ describe("ai helpers", () => {
 
   it("only offers markers the note does not already have", () => {
     expect(classSuggestionActions("secret", false, { secret: false, excerpt: false }))
-      .toEqual({ secret: true, excerpt: false });
+      .toEqual({ secret: true, excerpt: false, category: null });
     expect(classSuggestionActions("note", true, { secret: true, excerpt: true }))
-      .toEqual({ secret: false, excerpt: false });
+      .toEqual({ secret: false, excerpt: false, category: "note" });
+  });
+
+  it("offers the model's category when it differs from the current one", () => {
+    // The model said "link", the regex filed it under notes: applicable.
+    expect(
+      classSuggestionActions("link", false, { secret: false, category: "note" })
+        .category,
+    ).toBe("link");
+    // Already filed there: no pointless button.
+    expect(
+      classSuggestionActions("link", false, { secret: false, category: "link" })
+        .category,
+    ).toBeNull();
+  });
+
+  it("does not double up secret as both a flag and a category", () => {
+    // `secret` is applied as a flag; offering an override as well would give
+    // two buttons that mean the same thing.
+    const actions = classSuggestionActions("secret", false, {
+      secret: false,
+      category: "note",
+    });
+    expect(actions.secret).toBe(true);
+    expect(actions.category).toBeNull();
   });
 
   it("only auto-classifies when the fast provider is ready and acknowledged", () => {

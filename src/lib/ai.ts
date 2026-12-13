@@ -141,17 +141,29 @@ export function mergeSearchResults(
 }
 
 /**
- * Markers a classify suggestion may apply: only offer a flag the note does not
- * already have. `excerpt` is an independent judgement from the model.
+ * What a classify suggestion may apply.
+ *
+ * Two different things are on offer, because the model judges two different
+ * things:
+ *
+ * - a `secret` flag, which the note may already have;
+ * - the category the model read (`link`/`note`), which used to be dropped on
+ *   the floor: only `secret` produced a button, so a note the model called a
+ *   link could not be filed as one. It is offered as an override instead, and
+ *   only when it would actually change the note's current category.
+ *
+ * `excerpt` is an independent judgement from the model.
  */
 export function classSuggestionActions(
   kind: string | null,
   excerpt: boolean,
-  note: { secret: boolean; excerpt?: boolean | null },
-): { secret: boolean; excerpt: boolean } {
+  note: { secret: boolean; excerpt?: boolean | null; category?: string },
+): { secret: boolean; excerpt: boolean; category: string | null } {
+  const current = note.category ?? "";
   return {
     secret: kind === "secret" && !note.secret,
     excerpt: excerpt && !note.excerpt,
+    category: kind && kind !== "secret" && kind !== current ? kind : null,
   };
 }
 

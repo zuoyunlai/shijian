@@ -1020,6 +1020,22 @@ export async function applyClassSuggestion(
   if (result) dismissClassSuggestion();
 }
 
+/**
+ * File the note under the category the model read (`link`/`note`).
+ *
+ * Without this the model's category opinion was unusable: it showed up as a
+ * reason, never as something the user could apply, while the category itself
+ * stayed at whatever the local regex had decided.
+ */
+export async function applySuggestedCategory(kind: string): Promise<void> {
+  const suggestion = store.ai.classSuggestion;
+  if (!suggestion) return;
+  const result = await saveNote(suggestion.relPath, {
+    categoryOverride: kind,
+  });
+  if (result) dismissClassSuggestion();
+}
+
 /** Close the suggestion bar and the manual prompt. */
 export function dismissClassSuggestion(): void {
   store.ai.classSuggestion = null;

@@ -186,7 +186,10 @@
         {t("noteCard.copy")}
       </button>
     {/if}
-    <CardMenu {record} />
+    <!-- Only the ⋯ reveals on hover: copy is the common action and stays out. -->
+    <span class="menu-slot">
+      <CardMenu {record} />
+    </span>
   </div>
 
   {#if toast}
@@ -331,23 +334,28 @@
     box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 8%, transparent);
   }
 
-  /* A real row in the card, not an overlay: the copy button sits on the left
-     and the ⋯ menu on the right. It is laid out at all times so hovering never
-     shifts the list, and its contents stay invisible (and unclickable) until
-     the card is hovered or focused. */
+  /* A real row inside the card: copy on the left, the ⋯ menu on the right. The
+     row is always laid out, so hovering never shifts the list. Copy is a common
+     action and stays visible; only the ⋯ waits for hover. */
   .footer-row {
     display: flex;
     align-items: center;
     gap: 6px;
     padding: 0 10px 8px;
     min-height: 26px;
+  }
+
+  /* Hidden until hover, and unclickable while hidden so a stray click in the
+     corner cannot pop a menu the user never saw. */
+  .menu-slot {
+    display: inline-flex;
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.12s ease;
   }
 
-  .card:hover .footer-row,
-  .card:focus-within .footer-row {
+  .card:hover .menu-slot,
+  .card:focus-within .menu-slot {
     opacity: 1;
     pointer-events: auto;
   }

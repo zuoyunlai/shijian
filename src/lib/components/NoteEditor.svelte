@@ -3,6 +3,7 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import {
     applyClassSuggestion,
+    applySuggestedCategory,
     backToList,
     classifyNote,
     confirmTranslationNotice,
@@ -339,9 +340,9 @@
       ? classSuggestionActions(
           classSuggestion.reply.kind,
           classSuggestion.reply.excerpt,
-          record.note,
+          { ...record.note, category: record.category },
         )
-      : { secret: false, excerpt: false },
+      : { secret: false, excerpt: false, category: null },
   );
   const showClassPrompt = $derived(
     store.ai.classPrompt === record.relPath,
@@ -565,6 +566,18 @@
             onclick={() => void applyClassSuggestion("excerpt")}
           >
             {t("noteEditor.markExcerpt")}
+          </button>
+        {/if}
+        {#if classActions.category}
+          {@const suggestedCategory = classActions.category}
+          <button
+            type="button"
+            class="ai-action"
+            onclick={() => void applySuggestedCategory(suggestedCategory)}
+          >
+            {suggestedCategory === "link"
+              ? t("noteEditor.asLink")
+              : t("noteEditor.asNote")}
           </button>
         {/if}
         <button

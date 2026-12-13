@@ -96,6 +96,8 @@ const dict = {
     openLinkFailed: { zh: "打开链接失败", en: "Failed to open link" },
     aiSuggestion: { zh: (reason: string) => `✨ AI 建议：${reason}`, en: (reason: string) => `✨ AI suggestion: ${reason}` },
     markSecret: { zh: "标记为密钥", en: "Mark as secret" },
+    asLink: { zh: "分类为链接", en: "File under Links" },
+    asNote: { zh: "分类为随笔", en: "File under Notes" },
     markExcerpt: { zh: "标记为摘录", en: "Mark as excerpt" },
     aiClassify: { zh: "让 AI 判断", en: "Ask AI" },
     aiClassifyFailed: { zh: "未能判断", en: "Could not classify" },
