@@ -549,15 +549,12 @@ impl Core {
             .store
             .load(rel)
             .with_context(|| format!("load note {rel}"))?;
-        let field_empty = |value: &Option<String>| {
-            value
-                .as_deref()
-                .is_none_or(|text| text.trim().is_empty())
-        };
-        let source_empty = field_empty(&note.source_url)
-            && field_empty(&note.source_title)
-            && field_empty(&note.source_app);
-        if !note.body.trim().is_empty() || !source_empty || note.color.is_some() {
+        // A captured source is not content. `create_note` fills in whatever
+        // window was in the foreground, so requiring the source to be empty
+        // meant a brand-new note could never be discarded: press 新建, type
+        // nothing, go back, and an empty card stayed in the list. A colour is
+        // different — setting only a colour is a deliberate mark.
+        if !note.body.trim().is_empty() || note.color.is_some() {
             return Ok(false);
         }
 
@@ -1629,6 +1626,47 @@ mod tests {
         assert!(c.list().is_empty());
         assert!(!d.path().join(&rec.rel_path).exists());
         assert_eq!(c.list_trash().len(), 1);
+    }
+
+    #[test]
+    fn discard_empty_trashes_a_blank_note_that_captured_a_source() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        // `create_note` attaches the foreground window, so a brand-new note
+        // already has source fields. That must not make it look non-empty.
+        let rec = c
+            .create(
+                None,
+                Some(CapturedSource {
+                    title: "拾笺产品审计".into(),
+                    app: "DeepSeek Harness.exe".into(),
+                }),
+            )
+            .unwrap();
+        assert!(rec.note.source_app.is_some());
+
+        assert!(c.discard_empty(&rec.rel_path).unwrap());
+        assert!(c.list().is_empty());
+        assert_eq!(c.list_trash().len(), 1);
+    }
+
+    #[test]
+    fn discard_empty_keeps_a_note_that_only_has_a_colour() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(None, None).unwrap();
+        c.save(
+            &rec.rel_path,
+            NotePatch {
+                color: Some("green".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // A colour with no text is a deliberate mark, not an accident.
+        assert!(!c.discard_empty(&rec.rel_path).unwrap());
+        assert_eq!(c.list().len(), 1);
     }
 
     #[test]

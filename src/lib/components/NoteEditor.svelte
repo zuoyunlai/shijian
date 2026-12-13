@@ -397,7 +397,11 @@
     detachPaste?.();
     registerEditorFlush(null);
     document.removeEventListener("visibilitychange", onVisibilityChange);
-    void flush();
+    // Leaving is not always "back": collapsing the panel, switching to another
+    // card or the app shutting down all unmount this component. Flushing alone
+    // saved the blank note and left an empty card behind, so every exit route
+    // gets the same discard-if-blank as the back button.
+    void flushAndDiscard();
   });
 
   async function goBack(): Promise<void> {
