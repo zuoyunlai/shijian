@@ -57,11 +57,9 @@ jobs:
       # Blocking: type errors and lint warnings must fail before packaging.
       - run: npm run check
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
-      # Report only: the tree is not rustfmt-clean yet (38 files differ), and
-      # normalising it is its own change. This surfaces drift without blocking.
-      - name: cargo fmt (report only)
-        continue-on-error: true
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      # Blocking: the tree was normalised (eaa2431), so drift from here on is
+      # a regression rather than a known state.
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
   bundle:
     name: bundle (${{ matrix.name }})

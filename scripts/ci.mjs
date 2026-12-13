@@ -45,11 +45,9 @@ const steps = [
     blocking: true,
   },
   {
-    // CI runs this with continue-on-error because the tree is not rustfmt-clean
-    // yet. Report the drift without failing the run, exactly like CI.
-    name: "cargo fmt --check (report only)",
+    name: "cargo fmt --check",
     cmd: "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
-    blocking: false,
+    blocking: true,
   },
   ...(quick
     ? []
