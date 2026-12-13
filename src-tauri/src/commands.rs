@@ -241,9 +241,25 @@ pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
     state.core.lock().unwrap().vault_status()
 }
 
-/// 首次设置主密码：创建 `vault.json` 并立即解锁。
+/// 生成一枚恢复密钥。
+///
+/// The recovery key opens the vault when the master password is forgotten, so
+/// it is offered at the moment the vault is created rather than buried in the
+/// settings.
 #[tauri::command]
-pub async fn vault_set_password(app: tauri::AppHandle, password: String) -> Result<(), String> {
+pub fn vault_generate_recovery_key() -> String {
+    crate::vault::crypto::generate_recovery_key()
+}
+
+/// 首次设置主密码：创建 `vault.json` 并立即解锁。///
+/// `recovery_key` is optional but strongly recommended: it wraps the same
+/// master key, so a forgotten password no longer means permanent data loss.
+#[tauri::command]
+pub async fn vault_set_password(
+    app: tauri::AppHandle,
+    password: String,
+    recovery_key: Option<String>,
+) -> Result<(), String> {
     if password.chars().count() < MIN_PASSWORD_LEN {
         return Err(format!("主密码至少需要 {MIN_PASSWORD_LEN} 个字符"));
     }
@@ -251,7 +267,17 @@ pub async fn vault_set_password(app: tauri::AppHandle, password: String) -> Resu
     // panel, the tray and the hotkey for a noticeable moment.
     run_blocking(app, move |state| {
         let mut core = state.core.lock().unwrap();
-        core.vault.configure(&password).map_err(vault_message)?;
+        match recovery_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+        {
+            Some(key) => core
+                .vault
+                .configure_with_recovery(&password, key)
+                .map_err(vault_message),
+            None => core.vault.configure(&password).map_err(vault_message),
+        }?;
         start_auto_lock_if_collapsed(state);
         Ok(())
     })
@@ -452,7 +478,16 @@ pub fn save_settings(
         return Err(err);
     }
 
-    if let Err(err) = settings::save(&settings::settings_path(), &settings) {
+    // A field-by-field merge: the frontend sends the whole settings object, so
+    // a stale copy could silently rewrite `data_dir` or the outbound notice
+    // acks. Those two are owned by dedicated commands and are never taken from
+    // this payload.
+    let mut merged = settings.clone();
+    merged.data_dir = old.data_dir.clone();
+    merged.ai.notice_acks = old.ai.notice_acks.clone();
+    merged.ai.notice_ack_for = old.ai.notice_ack_for.clone();
+
+    if let Err(err) = settings::save(&settings::settings_path(), &merged) {
         rollback(&registered);
         if autostart_changed {
             let _ = crate::set_autostart(&app, old.autostart);
@@ -469,8 +504,13 @@ pub fn save_settings(
     // The capture tracker consults this flag on every foreground event.
     crate::capture::set_capture_enabled(settings.capture_source);
 
+    // The tray speaks the user's language: rebuild it when that changed.
+    if settings.locale != old.locale {
+        crate::refresh_tray(&app, settings.autostart, &settings.locale);
+    }
+
     let edge_changed = settings.edge != old.edge;
-    *state.settings.lock().unwrap() = settings.clone();
+    *state.settings.lock().unwrap() = merged.clone();
 
     // Window-affecting settings take effect immediately: always-on-top at once,
     // and a re-layout when the docked edge moved.

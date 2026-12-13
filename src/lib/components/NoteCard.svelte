@@ -316,8 +316,11 @@
     flex: none;
     padding: 1px var(--space-3);
     border-radius: var(--radius-pill);
-    background: color-mix(in oklab, var(--destructive) 16%, transparent);
-    color: var(--destructive);
+    /* On the charcoal card the destructive red sat at 1.03:1 against the
+       tint — invisible. The badge is now drawn in the card's own ink on a
+       translucent fill, which reads on every card colour. */
+    background: color-mix(in oklab, currentColor 14%, transparent);
+    color: currentColor;
     font-size: var(--text-xs);
     font-weight: 600;
   }
@@ -402,7 +405,10 @@
     bottom: var(--space-4);
     padding: 2px var(--space-4);
     border-radius: var(--radius-sm);
-    background: color-mix(in oklab, currentColor 75%, black);
+    /* The old mix of the card ink with black fell to ~2:1 on a light card.
+       A solid ink background with the card colour on top is legible on
+       every card colour. */
+    background: var(--foreground);
     color: var(--card);
     font-size: var(--text-xs);
     pointer-events: none;

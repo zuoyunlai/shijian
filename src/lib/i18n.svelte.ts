@@ -272,7 +272,13 @@ const dict = {
     statusLocked: { zh: "已锁定", en: "Locked" },
     statusUnlocked: { zh: "已解锁", en: "Unlocked" },
     setupHint: { zh: "设置主密码后，敏感便签可以加密保存。", en: "Set a master password to store sensitive notes encrypted." },
-    forgetWarning: { zh: "忘记密码将无法恢复任何加密便签，请自行离线备份密码。", en: "A forgotten password cannot be recovered. Keep a backup of it offline." },
+    forgetWarning: { zh: "忘记密码将无法恢复任何加密便签，请先抄在纸上或存进密码管理器。", en: "A forgotten password cannot be recovered. Keep a backup of it offline." },
+    recoveryCreate: { zh: "生成恢复密钥", en: "Generate a recovery key" },
+    recoveryHint: { zh: "恢复密钥可以在主密码丢失时打开保险箱；它只会显示一次，请抄下来保存。", en: "A recovery key opens the vault if you forget the password. It is shown only once — write it down." },
+    recoveryTitle: { zh: "恢复密钥", en: "Recovery key" },
+    recoveryCopy: { zh: "复制恢复密钥", en: "Copy recovery key" },
+    recoveryCopied: { zh: "已复制", en: "Copied" },
+    recoverySaved: { zh: "我已抄好并保存", en: "I wrote it down and saved it" },
     multipleConfigs: { zh: "检测到多个保险箱配置副本（可能来自网盘冲突），已使用最新的可解锁文件。", en: "Multiple vault configuration copies found (likely a cloud-sync conflict); the newest decryptable one is in use." },
     password: { zh: "主密码", en: "Master password" },
     confirmPassword: { zh: "确认主密码", en: "Confirm password" },
@@ -441,6 +447,9 @@ const dict = {
     keyPlaceholder: { zh: "粘贴 API Key（已保存的密钥不会显示）", en: "Paste your API key (saved keys are never shown)" },
     remember: { zh: "记住密钥（需已设置并解锁保险箱）", en: "Remember key (vault configured and unlocked)" },
     rememberHint: { zh: "记住的密钥会用保险箱主密码加密保存；否则仅本次会话有效。", en: "Remembered keys are encrypted with the vault master password; otherwise they last only this session." },
+    rememberStored: { zh: "密钥已加密保存，重启后仍然可用。", en: "The key is stored encrypted and survives a restart." },
+    rememberSession: { zh: "密钥只留在内存里，重启后需要重新输入。", en: "The key only lives in memory — you will have to paste it again after a restart." },
+    getKey: { zh: "点这里去申请 API Key", en: "Get an API key here" },
     saveKey: { zh: "保存密钥", en: "Save key" },
     saved: { zh: "已保存密钥", en: "Key saved" },
     test: { zh: "测试连接", en: "Test connection" },
@@ -510,6 +519,35 @@ const dict = {
     zh: { zh: "中文", en: "Chinese" },
     en: { zh: "English", en: "English" },
   },
+  error: {
+    vaultLocked: { zh: "保险箱已锁定，请先解锁", en: "The vault is locked. Unlock it first." },
+    vaultNotConfigured: { zh: "还没有设置主密码", en: "No master password has been set yet." },
+    wrongPassword: { zh: "密码不对，请再试一次", en: "Wrong password. Please try again." },
+    corrupt: { zh: "数据已损坏", en: "The data is corrupted." },
+    noKey: { zh: "还没有填 API Key", en: "No API key has been entered yet." },
+    providerMismatch: { zh: "服务商或接口地址变了，请重新输入 API Key", en: "The provider or endpoint changed. Please enter the API key again." },
+    timeout: { zh: "请求超时了，请稍后再试", en: "The request timed out. Please try again later." },
+    requestFailed: { zh: "请求失败，请检查网络和服务商地址", en: "The request failed. Check the network and the provider address." },
+    serverError: { zh: "服务商出错了，请稍后再试", en: "The provider returned an error. Please try again later." },
+    badReply: { zh: "模型返回的内容看不懂，请重试", en: "The model's reply could not be read. Please try again." },
+    aiDisabled: { zh: "AI 还没有启用，请先在设置里打开", en: "AI is not enabled yet. Turn it on in the settings." },
+    noticeRequired: { zh: "请先确认内容外发提示", en: "Please confirm the outbound notice first." },
+    encryptedNote: { zh: "这条便签已加密，默认不会外发", en: "This note is encrypted and is not sent by default." },
+    secretNote: { zh: "这条便签被标记为密钥，默认不会外发", en: "This note is marked as a secret and is not sent by default." },
+    passwordTooShort: { zh: "主密码太短了", en: "The master password is too short." },
+    badHotkey: { zh: "热键格式无效：需要一个修饰键和一个按键", en: "Invalid hotkey: it needs one modifier and one key." },
+    emptyDataDir: { zh: "数据目录不能为空", en: "The data directory cannot be empty." },
+    migrationSelf: { zh: "不能把数据目录迁移到它自己或它的子目录里", en: "The data directory cannot be moved into itself or one of its subfolders." },
+    migrationVault: { zh: "目标目录已有另一套保险箱密码，请先解密全部便签或换一个空目录", en: "The target folder already holds another vault password. Decrypt every note first, or pick an empty folder." },
+    dataDirFailed: { zh: "创建数据目录失败", en: "Could not create the data directory." },
+    migrationFailed: { zh: "迁移便签失败", en: "The notes could not be migrated." },
+    clipboardFailed: { zh: "写入剪贴板失败", en: "Could not write to the clipboard." },
+    badCategory: { zh: "这个分类不存在", en: "That category does not exist." },
+    badAlgorithm: { zh: "这条便签的加密格式不受支持", en: "This note uses an unsupported encryption format." },
+    badNoteId: { zh: "这条便签的标识无效", en: "This note has an invalid identifier." },
+    emptyNote: { zh: "便签内容为空", en: "The note is empty." },
+    noteTooLong: { zh: "便签太长了", en: "The note is too long." },
+  },
 } as const;
 
 type DictLeaf = { zh: string | ((...args: never[]) => string); en: string | ((...args: never[]) => string) };
@@ -543,9 +581,16 @@ export function t(path: string, ...args: unknown[]): string {
   return value as string;
 }
 
-/** Detect the user's preferred locale from the OS. Falls back to "zh". */
+/**
+ * Detect the user's preferred locale from the OS.
+ *
+ * A first run on an English machine must not open in Chinese: the app ships
+ * a complete English dictionary, so the system language is the best default
+ * before the user has chosen one.
+ */
 export function detectLocale(): Locale {
   if (typeof navigator === "undefined") return "zh";
   const lang = navigator.language;
-  return lang.startsWith("zh") ? "zh" : "en";
+  if (lang.startsWith("zh")) return "zh";
+  return "en";
 }

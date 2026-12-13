@@ -89,6 +89,25 @@ pub fn random_key() -> Zeroizing<[u8; 32]> {
     key
 }
 
+/// Generates a recovery key: 24 random bytes in a grouped, typeable form.
+///
+/// The alphabet avoids characters that are easy to confuse (0/O, 1/I/L), so a
+/// key written on paper and typed back in is not a coin flip. The groups make
+/// it easy to check a copy by eye.
+pub fn generate_recovery_key() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    let mut bytes = Zeroizing::new([0u8; 24]);
+    rand::rngs::OsRng.fill_bytes(bytes.as_mut_slice());
+    let mut out = String::with_capacity(24 + 5);
+    for (index, byte) in bytes.iter().enumerate() {
+        if index > 0 && index % 6 == 0 {
+            out.push('-');
+        }
+        out.push(ALPHABET[(*byte as usize) % ALPHABET.len()] as char);
+    }
+    out
+}
+
 /// 用 KEK 包裹主密钥，返回随机 nonce 与密文（存入 vault.json）。
 pub fn wrap_key(kek: &[u8; 32], key: &[u8; 32]) -> Result<([u8; 12], Vec<u8>), VaultError> {
     let nonce = random_nonce();

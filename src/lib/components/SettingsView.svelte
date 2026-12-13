@@ -232,9 +232,14 @@
     await setAppearance(store.settings.theme, palette);
   }
 
-  function changeLocale(next: Locale): void {
+  async function changeLocale(next: Locale): Promise<void> {
+    if (!store.settings) return;
+    // The language is persisted right away, like the appearance: a user who
+    // switches to English and closes the settings must not find Chinese
+    // again after a restart.
     setLocale(next);
     saved = false;
+    await saveSettings({ ...store.settings, locale: next });
   }
 </script>
 
@@ -262,7 +267,7 @@
           class="segment"
           class:active={locale.current === lang}
           aria-pressed={locale.current === lang}
-          onclick={() => changeLocale(lang as Locale)}
+          onclick={() => void changeLocale(lang as Locale)}
         >
           {t(`locale.${lang}`)}
         </button>
@@ -730,11 +735,11 @@
   }
 
   .hint.success {
-    color: #3c8a5d;
+    color: var(--success);
   }
 
   .hint.warn {
-    color: #9a6b1f;
+    color: var(--warning);
   }
 
   /* Appearance: a segmented mode switch and the accent swatches. The track

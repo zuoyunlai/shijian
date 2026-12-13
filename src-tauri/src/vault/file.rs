@@ -37,12 +37,60 @@ pub struct VaultFile {
     pub wrap_nonce: String,
     /// base64(48B = 32B VMK + 16B tag)
     pub wrapped_key: String,
+    /// A second wrapping of the same VMK, opened by a recovery key instead of
+    /// the master password. It is the user's way back in when the password is
+    /// forgotten — without it, a forgotten password is permanent data loss.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<RecoveryWrap>,
+}
+
+/// The recovery key's own wrapping of the VMK.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryWrap {
+    /// base64(16B)
+    pub salt: String,
+    /// base64(12B)
+    pub wrap_nonce: String,
+    /// base64(48B = 32B VMK + 16B tag)
+    pub wrapped_key: String,
 }
 
 /// 生成随机 salt 与 VMK，用密码派生的 KEK 包裹后原子写入 `path`。
 pub fn create(path: &Path, password: &str) -> Result<(), VaultError> {
     let vmk = random_key();
-    seal(path, password, &vmk, KdfParams::default())
+    seal(path, password, &vmk, KdfParams::default(), None)
+}
+
+/// Creates the vault with a master password **and** a recovery key.
+///
+/// Both wrap the same VMK, so either one can open the vault; losing the
+/// password no longer means losing every encrypted note.
+pub fn create_with_recovery(
+    path: &Path,
+    password: &str,
+    recovery_key: &str,
+) -> Result<(), VaultError> {
+    let vmk = random_key();
+    let params = KdfParams::default();
+    let recovery = wrap_with_recovery_key(recovery_key, &vmk, &params)?;
+    seal(path, password, &vmk, params, Some(recovery))
+}
+
+/// Wraps the VMK under a recovery key of its own.
+fn wrap_with_recovery_key(
+    recovery_key: &str,
+    vmk: &[u8; 32],
+    params: &KdfParams,
+) -> Result<RecoveryWrap, VaultError> {
+    let salt = random_salt();
+    let kek = derive_kek(recovery_key, &salt, params)?;
+    let (nonce, wrapped) = wrap_key(&kek, vmk)?;
+    Ok(RecoveryWrap {
+        salt: STANDARD.encode(salt),
+        wrap_nonce: STANDARD.encode(nonce),
+        wrapped_key: STANDARD.encode(wrapped),
+    })
 }
 
 /// 读取并解析 `path`。
@@ -77,13 +125,45 @@ pub fn unwrap_vmk(file: &VaultFile, password: &str) -> Result<Zeroizing<[u8; 32]
     unwrap_key(&kek, &nonce, &wrapped)
 }
 
+/// Opens the vault with either the master password or the recovery key.
+///
+/// The master password is tried first; the recovery key only gets a turn when
+/// it does not fit, so a wrong password never silently opens the vault
+/// through the other door.
+pub fn unwrap_vmk_with_recovery(
+    file: &VaultFile,
+    candidate: &str,
+) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+    match unwrap_vmk(file, candidate) {
+        Ok(vmk) => Ok(vmk),
+        Err(VaultError::WrongPassword) => {
+            let Some(recovery) = &file.recovery else {
+                return Err(VaultError::WrongPassword);
+            };
+            let salt: [u8; 16] = decode_fixed(&recovery.salt)?;
+            let nonce: [u8; 12] = decode_fixed(&recovery.wrap_nonce)?;
+            let wrapped = STANDARD
+                .decode(&recovery.wrapped_key)
+                .map_err(|_| VaultError::Corrupt)?;
+            if wrapped.len() != WRAPPED_KEY_LEN {
+                return Err(VaultError::Corrupt);
+            }
+            let kek = derive_kek(candidate, &salt, &file.kdf_params)?;
+            unwrap_key(&kek, &nonce, &wrapped)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 /// 修改密码：解出 VMK，用新 salt 与新 KEK 重新包裹后原子写回。
 ///
 /// VMK 保持不变，因此已有密文无需重新加密。
 pub fn change_password(path: &Path, old: &str, new: &str) -> Result<(), VaultError> {
     let file = load(path)?;
     let vmk = unwrap_vmk(&file, old)?;
-    seal(path, new, &vmk, KdfParams::default())
+    // The recovery key wraps the VMK independently of the master password, so
+    // changing the password must carry it over untouched.
+    seal(path, new, &vmk, KdfParams::default(), file.recovery)
 }
 
 /// Every `vault*.json` in `dir`, newest first. Sync-conflict copies from cloud
@@ -118,7 +198,13 @@ pub fn find_config(dir: &Path) -> Option<PathBuf> {
 }
 
 /// 生成新 salt、派生 KEK、包裹 VMK，并原子写入。
-fn seal(path: &Path, password: &str, vmk: &[u8; 32], params: KdfParams) -> Result<(), VaultError> {
+fn seal(
+    path: &Path,
+    password: &str,
+    vmk: &[u8; 32],
+    params: KdfParams,
+    recovery: Option<RecoveryWrap>,
+) -> Result<(), VaultError> {
     let salt = random_salt();
     let kek = derive_kek(password, &salt, &params)?;
     let (nonce, wrapped) = wrap_key(&kek, vmk)?;
@@ -130,6 +216,7 @@ fn seal(path: &Path, password: &str, vmk: &[u8; 32], params: KdfParams) -> Resul
         wrap_alg: WRAP_ALG.to_string(),
         wrap_nonce: STANDARD.encode(nonce),
         wrapped_key: STANDARD.encode(wrapped),
+        recovery,
     };
     store(path, &file)
 }
@@ -276,6 +363,7 @@ mod tests {
                 wrap_alg: "aes-256-gcm".to_string(),
                 wrap_nonce: STANDARD.encode([0u8; 12]),
                 wrapped_key: STANDARD.encode([0u8; 48]),
+                recovery: None,
             };
             std::fs::write(&p, serde_json::to_vec(&file).unwrap()).unwrap();
             assert!(

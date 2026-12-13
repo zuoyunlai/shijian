@@ -39,6 +39,13 @@
     custom: "Custom",
   };
 
+  /** Where a first-time user obtains a key for the chosen provider. */
+  const PROVIDER_KEY_LINKS: Partial<Record<AiProvider, string>> = {
+    deepseek: "https://platform.deepseek.com/api_keys",
+    siliconflow: "https://cloud.siliconflow.cn/account/ak",
+    openai: "https://platform.openai.com/api-keys",
+  };
+
   const vaultConfigured = $derived(store.vaultStatus?.configured === true);
 
   let initialized = $state(false);
@@ -620,6 +627,17 @@
   />
 
   <label class="label" for="ai-key">{t("aiSettings.apiKey")}</label>
+  <!-- Where to get a key: the single biggest wall for a first-time user. -->
+  {#if PROVIDER_KEY_LINKS[provider]}
+    <a
+      class="hint key-link"
+      href={PROVIDER_KEY_LINKS[provider]}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      {t("aiSettings.getKey")}
+    </a>
+  {/if}
   <input
     id="ai-key"
     class="input"
@@ -645,7 +663,49 @@
     >
       {t("aiSettings.saveKey")}
     </button>
+    <!-- Testing the connection tells a first-time user whether the setup works
+         at all; it must not hide in the advanced section. -->
+    <button
+      type="button"
+      class="secondary"
+      disabled={testing}
+      onclick={() => void testConnection()}
+    >
+      {testing ? t("aiSettings.testing") : t("aiSettings.test")}
+    </button>
   </div>
+  {#if testReply !== null}
+    <span class="hint success">{t("aiSettings.testOk")}</span>
+    {#if testReply}
+      <span class="hint reply">{testReply}</span>
+    {/if}
+  {/if}
+  {#if testError}
+    <span class="hint error">{testError}</span>
+  {/if}
+  <!-- Whether the key survives a restart, said in the open: a saved key that
+       lives only in memory is a trap for anyone who restarts the app. -->
+  <label class="toggle" class:disabled={!vaultConfigured}>
+    <input
+      type="checkbox"
+      checked={remember}
+      disabled={!vaultConfigured}
+      onchange={(event) => {
+        rememberTouched = true;
+        remember = event.currentTarget.checked;
+      }}
+    />
+    <span>{t("aiSettings.remember")}</span>
+  </label>
+  <span class="hint">
+    {remember
+      ? t("aiSettings.rememberStored")
+      : t("aiSettings.rememberSession")}
+  </span>
+  {#if !vaultConfigured}
+    <span class="hint warn">{t("aiSettings.vaultRequired")}</span>
+  {/if}
+
   {#if keyMessage}
     <span class="hint success">{keyMessage}</span>
   {/if}
@@ -657,23 +717,6 @@
     <summary>{t("aiSettings.advanced")}</summary>
 
     <div class="advanced-body">
-      <label class="toggle" class:disabled={!vaultConfigured}>
-        <input
-          type="checkbox"
-          checked={remember}
-          disabled={!vaultConfigured}
-          onchange={(event) => {
-            rememberTouched = true;
-            remember = event.currentTarget.checked;
-          }}
-        />
-        <span>{t("aiSettings.remember")}</span>
-      </label>
-      <span class="hint">{t("aiSettings.rememberHint")}</span>
-      {#if !vaultConfigured}
-        <span class="hint warn">{t("aiSettings.vaultRequired")}</span>
-      {/if}
-
       <div class="row">
         <button
           type="button"
@@ -683,24 +726,7 @@
         >
           {t("aiSettings.clearKey")}
         </button>
-        <button
-          type="button"
-          class="secondary"
-          disabled={testing}
-          onclick={() => void testConnection()}
-        >
-          {testing ? t("aiSettings.testing") : t("aiSettings.test")}
-        </button>
       </div>
-      {#if testReply !== null}
-        <span class="hint success">{t("aiSettings.testOk")}</span>
-        {#if testReply}
-          <span class="hint reply">{testReply}</span>
-        {/if}
-      {/if}
-      {#if testError}
-        <span class="hint error">{testError}</span>
-      {/if}
 
       <label class="toggle">
         <input
@@ -1097,9 +1123,9 @@
     flex-direction: column;
     gap: var(--space-4);
     padding: var(--space-4);
-    border: 1px solid color-mix(in oklab, #9a6b1f 40%, transparent);
+    border: 1px solid color-mix(in oklab, var(--warning) 40%, transparent);
     border-radius: var(--radius-md);
-    background: color-mix(in oklab, #9a6b1f 10%, transparent);
+    background: color-mix(in oklab, var(--warning) 10%, transparent);
   }
 
   .hint {
@@ -1113,11 +1139,11 @@
   }
 
   .hint.success {
-    color: #3c8a5d;
+    color: var(--success);
   }
 
   .hint.warn {
-    color: #9a6b1f;
+    color: var(--warning);
   }
 
   .hint.reply {

@@ -38,15 +38,15 @@ export function themeModeLabel(mode: { id: ThemeMode; labelKey: string }): strin
 export function paletteAccent(id: PaletteId): string {
   switch (id) {
     case "amber":
-      return "#a9683e";
+      return "#8f5328";
     case "forest":
-      return "#4f7a42";
+      return "#3f6b39";
     case "indigo":
-      return "#3f66a3";
+      return "#35589b";
     case "violet":
-      return "#6d5bd0";
+      return "#5f4cc0";
     default:
-      return "#18181b";
+      return "#2b2a26";
   }
 }
 

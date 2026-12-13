@@ -248,8 +248,12 @@ fn toggle_autostart_from_tray(app: &AppHandle) {
     set_autostart_checked(app, enabled);
 }
 
-/// Build the tray icon with its six-item menu.
-fn create_tray(app: &AppHandle, autostart: bool, locale: &str) -> tauri::Result<()> {
+/// Builds the tray menu for `locale`.
+fn build_tray_menu(
+    app: &AppHandle,
+    autostart: bool,
+    locale: &str,
+) -> tauri::Result<(Menu<tauri::Wry>, CheckMenuItem<tauri::Wry>)> {
     let s = tray_strings(locale);
     let toggle = MenuItem::with_id(app, MENU_TOGGLE, s.toggle, true, None::<&str>)?;
     let new_note = MenuItem::with_id(app, MENU_NEW, s.new_note, true, None::<&str>)?;
@@ -278,7 +282,16 @@ fn create_tray(app: &AppHandle, autostart: bool, locale: &str) -> tauri::Result<
             &quit,
         ],
     )?;
+    Ok((menu, autostart_item))
+}
 
+/// Build the tray icon with its six-item menu.
+fn create_tray(app: &AppHandle, autostart: bool, locale: &str) -> tauri::Result<()> {
+    let (menu, autostart_item) = build_tray_menu(app, autostart, locale)?;
+    let tooltip = tray_strings(locale).tooltip;
+
+    // `manage` replaces an already-managed state, so a rebuild does not need
+    // to unmanage first.
     app.manage(TrayMenu {
         autostart: autostart_item,
     });
@@ -286,7 +299,7 @@ fn create_tray(app: &AppHandle, autostart: bool, locale: &str) -> tauri::Result<
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip(s.tooltip)
+        .tooltip(tooltip)
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_TOGGLE => show_and_emit(app, "toggle-panel-requested"),
             MENU_NEW => show_and_emit(app, "new-note-requested"),
@@ -330,6 +343,25 @@ fn create_tray(app: &AppHandle, autostart: bool, locale: &str) -> tauri::Result<
 
     builder.build(app)?;
     Ok(())
+}
+
+/// Rebuilds the tray menu in the current language.
+///
+/// Called after the user changes the language: a tray that still speaks the
+/// old language is the most visible sign that the setting did not apply.
+pub(crate) fn refresh_tray(app: &AppHandle, autostart: bool, locale: &str) {
+    let Ok((menu, autostart_item)) = build_tray_menu(app, autostart, locale) else {
+        return;
+    };
+    app.manage(TrayMenu {
+        autostart: autostart_item,
+    });
+    // The tray icon itself stays; only its menu is swapped.
+    if let Some(tray) = app.tray_by_id(TRAY_ID)
+        && let Err(err) = tray.set_menu(Some(menu))
+    {
+        eprintln!("更新托盘菜单失败：{err}");
+    }
 }
 
 /// The dev server port, read from `tauri.conf.json`.
@@ -524,6 +556,7 @@ pub fn run() {
             commands::duplicate_groups,
             commands::vault_status,
             commands::vault_set_password,
+            commands::vault_generate_recovery_key,
             commands::vault_unlock,
             commands::vault_lock,
             commands::vault_change_password,

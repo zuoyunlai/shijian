@@ -7,6 +7,8 @@ import { SvelteSet } from "svelte/reactivity";
 import { filterNotes, pinnedFirst, survivingDuplicateFlags } from "./filter";
 import type { CategoryFilter } from "./filter";
 import { applyAppearance } from "./theme";
+import { detectLocale, setLocale } from "./i18n.svelte";
+import { describeBackendError } from "./errors";
 import { appendSummary, appendTodos, canApplyResult, mergeSearchResults, noticeAccepted, noticeFingerprint, resultMarkdown, shouldAutoClassify, shouldAutoEncrypt } from "./ai";
 import type {
   AiStatus,
@@ -174,8 +176,8 @@ if (import.meta.hot) {
 }
 
 function describeError(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
+  if (error instanceof Error) return describeBackendError(error.message);
+  return describeBackendError(String(error));
 }
 
 function sortByUpdated(notes: NoteRecord[]): NoteRecord[] {
@@ -553,6 +555,18 @@ export async function loadSettings(): Promise<void> {
   try {
     store.settings = await ipc.getSettings();
     applyAppearance(store.settings.theme, store.settings.palette);
+    // A settings file written before the language was chosen keeps the old
+    // default; follow the system until the user picks one.
+    if (!store.settings.locale?.trim()) {
+      const detected = detectLocale();
+      setLocale(detected);
+      void ipc
+        .saveSettings({ ...store.settings, locale: detected })
+        .then(() => {
+          store.settings = { ...store.settings!, locale: detected };
+        })
+        .catch(() => {});
+    }
   } catch (error) {
     store.error = describeError(error);
   }
@@ -1494,15 +1508,28 @@ async function refreshAfterVaultChange(): Promise<void> {
   await refreshAiStatus();
 }
 
-export async function setMasterPassword(password: string): Promise<boolean> {
+export async function setMasterPassword(
+  password: string,
+  recoveryKey?: string,
+): Promise<boolean> {
   store.error = null;
   try {
-    await ipc.vaultSetPassword(password);
+    await ipc.vaultSetPassword(password, recoveryKey);
     await refreshAfterVaultChange();
     return true;
   } catch (error) {
     store.error = describeError(error);
     return false;
+  }
+}
+
+/** Generates a recovery key that opens the vault without the password. */
+export async function generateRecoveryKey(): Promise<string | null> {
+  try {
+    return await ipc.vaultGenerateRecoveryKey();
+  } catch (error) {
+    store.error = describeError(error);
+    return null;
   }
 }
 

@@ -85,6 +85,14 @@
   --destructive-foreground: #ffffff;
   --destructive-soft: color-mix(in oklab, var(--destructive) 14%, transparent);
 
+  /* Semantic status colours. They were hard-coded in three settings screens
+     and failed WCAG AA in the dark palette (3.90:1 and 3.51:1); as tokens
+     they can be re-tuned per mode in one place. */
+  --success: #2f7d52;
+  --success-foreground: #ffffff;
+  --warning: #8a5b12;
+  --warning-foreground: #ffffff;
+
   --border: color-mix(in oklab, var(--p-ink) 26%, var(--card));
   --input: color-mix(in oklab, var(--p-ink) 50%, var(--card));
   --ring: var(--p-hue);
@@ -192,6 +200,11 @@
   --muted-foreground: var(--p-ink-soft);
   --destructive: #ef8b83;
   --destructive-foreground: #1a0f0e;
+  /* Lifted for the dark card surface so both stay above 4.5:1. */
+  --success: #7fd1a1;
+  --success-foreground: #10231a;
+  --warning: #e7b563;
+  --warning-foreground: #241703;
 
   --border: color-mix(in oklab, var(--p-ink) 18%, var(--card));
   /* Measured, not guessed: at 40% the input edge fell to 2.97:1 against the

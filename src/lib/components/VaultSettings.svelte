@@ -3,12 +3,15 @@
     batchDecryptVault,
     batchEncryptVault,
     changeMasterPassword,
+    generateRecoveryKey,
     lockVault,
     saveSettings,
     setMasterPassword,
     store,
     unlockVault,
   } from "$lib/stores.svelte";
+  import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+  import { assessPassword, isAcceptablePassword } from "$lib/password";
   import { t } from "$lib/i18n.svelte";
 
   const MIN_LENGTH = 8;
@@ -35,6 +38,12 @@
   let newPassword = $state("");
   let newPassword2 = $state("");
   let confirmingDecrypt = $state(false);
+  /** The recovery key the user must keep: it opens the vault without the password. */
+  let recoveryKey = $state<string | null>(null);
+  let recoverySaved = $state(false);
+
+  const assessment = $derived(assessPassword(password));
+  const passwordOkay = $derived(isAcceptablePassword(password));
 
   function resetMessages(): void {
     message = null;
@@ -56,14 +65,35 @@
       return;
     }
     busy = true;
-    const ok = await setMasterPassword(password);
+    const ok = await setMasterPassword(password, recoveryKey ?? undefined);
     busy = false;
     if (ok) {
       password = "";
       confirmPassword = "";
+      recoveryKey = null;
+      recoverySaved = false;
       message = t("vault.statusUnlocked");
     } else {
       error = store.error;
+    }
+  }
+
+  /** Generates a recovery key and shows it for the user to write down. */
+  async function makeRecoveryKey(): Promise<void> {
+    const key = await generateRecoveryKey();
+    if (key) {
+      recoveryKey = key;
+      recoverySaved = false;
+    }
+  }
+
+  async function copyRecoveryKey(): Promise<void> {
+    if (!recoveryKey) return;
+    try {
+      await writeText(recoveryKey);
+      recoverySaved = true;
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
     }
   }
 
@@ -164,6 +194,11 @@
     <span class="hint">{t("settings.loading")}</span>
   {:else if !status.configured}
     <span class="hint">{t("vault.setupHint")}</span>
+    <!-- The warning is shown BEFORE the password is chosen: once the vault
+         exists this branch is never rendered again. -->
+    <div class="notice">
+      <span class="notice-text">{t("vault.forgetWarning")}</span>
+    </div>
     <input
       class="input"
       type="password"
@@ -172,6 +207,11 @@
       aria-label={t("vault.password")}
       autocomplete="new-password"
     />
+    {#if password.trim()}
+      <span class="hint" class:weak={assessment.strength === "weak"}>
+        {assessment.reason}
+      </span>
+    {/if}
     <input
       class="input"
       type="password"
@@ -186,10 +226,44 @@
         }
       }}
     />
+    <div class="recovery">
+      {#if recoveryKey === null}
+        <button
+          type="button"
+          class="secondary"
+          disabled={busy}
+          onclick={() => void makeRecoveryKey()}
+        >
+          {t("vault.recoveryCreate")}
+        </button>
+        <span class="hint">{t("vault.recoveryHint")}</span>
+      {:else}
+        <span class="label">{t("vault.recoveryTitle")}</span>
+        <code class="recovery-key">{recoveryKey}</code>
+        <div class="row">
+          <button
+            type="button"
+            class="secondary"
+            disabled={busy}
+            onclick={() => void copyRecoveryKey()}
+          >
+            {recoverySaved ? t("vault.recoveryCopied") : t("vault.recoveryCopy")}
+          </button>
+          <label class="toggle">
+            <input
+              type="checkbox"
+              checked={recoverySaved}
+              onchange={(event) => (recoverySaved = event.currentTarget.checked)}
+            />
+            <span>{t("vault.recoverySaved")}</span>
+          </label>
+        </div>
+      {/if}
+    </div>
     <button
       type="button"
       class="primary"
-      disabled={busy || !password || !confirmPassword}
+      disabled={busy || !password || !confirmPassword || !passwordOkay}
       onclick={() => void setupPassword()}
     >
       {busy ? t("vault.setting") : t("vault.setPassword")}
@@ -493,12 +567,46 @@
     color: var(--destructive);
   }
 
+  .hint.weak {
+    color: var(--destructive);
+  }
+
+  /* The warning sits above the password fields: it is the one thing a new
+     user must read before the vault exists. */
+  .notice {
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid color-mix(in oklab, var(--destructive) 40%, transparent);
+    border-radius: var(--radius-sm);
+    background: var(--destructive-soft);
+    color: var(--destructive);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .recovery {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .recovery-key {
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--input);
+    border-radius: var(--radius-sm);
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: var(--text-sm);
+    letter-spacing: 0.04em;
+    overflow-wrap: anywhere;
+  }
+
   .hint.success {
-    color: #3c8a5d;
+    color: var(--success);
   }
 
   .hint.warn {
-    color: #9a6b1f;
+    color: var(--warning);
   }
 
   .confirm {

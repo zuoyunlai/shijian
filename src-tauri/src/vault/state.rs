@@ -45,6 +45,26 @@ impl Vault {
         self.unlock_at(&path, password)
     }
 
+    /// 在 `root/vault.json` 创建保险箱并立即解锁，同时绑定一枚恢复密钥。
+    ///
+    /// 主密码与恢复密钥包裹的是同一把 VMK：主密码忘了，恢复密钥仍能打开
+    /// 保险箱——否则「忘记密码」就是永久丢数据。
+    pub fn configure_with_recovery(
+        &mut self,
+        password: &str,
+        recovery_key: &str,
+    ) -> Result<(), VaultError> {
+        if !file::find_configs(&self.root).is_empty() {
+            return Err(VaultError::Io(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "vault.json 已存在，拒绝覆盖",
+            )));
+        }
+        let path = self.root.join(VAULT_FILE);
+        file::create_with_recovery(&path, password, recovery_key)?;
+        self.unlock_at(&path, password)
+    }
+
     /// 用密码解开当前配置并持有 VMK。失败时不改动已有状态。
     ///
     /// 存在多个 `vault*.json`（网盘冲突）时按修改时间从新到旧尝试，使用第一个
@@ -71,7 +91,7 @@ impl Vault {
                 saw_corrupt = true;
                 continue;
             }
-            match file::unwrap_vmk(&file, password) {
+            match file::unwrap_vmk_with_recovery(&file, password) {
                 Ok(vmk) => {
                     self.key = Some(vmk);
                     return Ok(());
@@ -104,15 +124,18 @@ impl Vault {
             return Err(VaultError::NotConfigured);
         }
         let mut last = VaultError::WrongPassword;
+        let mut changed = 0usize;
         for path in configs {
             match file::change_password(&path, old, new) {
-                Ok(()) => return Ok(()),
+                // 旧密码能打开的每个副本都要重新包裹：留一个仍认旧密码的
+                // 同步冲突副本，等于「新密码其实没保护住保险箱」。
+                Ok(()) => changed += 1,
                 Err(VaultError::WrongPassword) => last = VaultError::WrongPassword,
                 Err(VaultError::Corrupt) => last = VaultError::Corrupt,
                 Err(err) => return Err(err),
             }
         }
-        Err(last)
+        if changed > 0 { Ok(()) } else { Err(last) }
     }
 
     pub fn is_unlocked(&self) -> bool {

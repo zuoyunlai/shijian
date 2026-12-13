@@ -426,8 +426,16 @@ export function vaultStatus(): Promise<VaultStatus> {
 }
 
 /** Creates `vault.json` with the master password and unlocks immediately. */
-export function vaultSetPassword(password: string): Promise<void> {
-  return invoke<void>("vault_set_password", { password });
+export function vaultSetPassword(
+  password: string,
+  recoveryKey?: string,
+): Promise<void> {
+  return invoke<void>("vault_set_password", { password, recoveryKey });
+}
+
+/** Generates a recovery key that can open the vault without the password. */
+export function vaultGenerateRecoveryKey(): Promise<string> {
+  return invoke<string>("vault_generate_recovery_key");
 }
 
 export function vaultUnlock(password: string): Promise<void> {
