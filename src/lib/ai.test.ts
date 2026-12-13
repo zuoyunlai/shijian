@@ -96,6 +96,25 @@ describe("ai helpers", () => {
     expect(actions.category).toBeNull();
   });
 
+  it("stays out of a category the user picked by hand", () => {
+    // The user filed this URL under notes on purpose: the model may not offer
+    // to move it back to links.
+    const actions = classSuggestionActions("link", false, {
+      secret: false,
+      category: "note",
+      categoryOverride: "note",
+    });
+    expect(actions.category).toBeNull();
+    // Its own flags are still fair game.
+    expect(
+      classSuggestionActions("link", true, {
+        secret: false,
+        category: "note",
+        categoryOverride: "note",
+      }).excerpt,
+    ).toBe(true);
+  });
+
   it("only auto-classifies when the fast provider is ready and acknowledged", () => {
     const status = (fastReady: boolean, fastNoticeAccepted: boolean) =>
       ({ fastReady, fastNoticeAccepted }) as AiStatus;

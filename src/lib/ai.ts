@@ -153,17 +153,30 @@ export function mergeSearchResults(
  *   only when it would actually change the note's current category.
  *
  * `excerpt` is an independent judgement from the model.
+ *
+ * A manual override is respected: once the user has picked a category by hand,
+ * the model does not get a button to second-guess it. The note's own flags can
+ * still be suggested.
  */
 export function classSuggestionActions(
   kind: string | null,
   excerpt: boolean,
-  note: { secret: boolean; excerpt?: boolean | null; category?: string },
+  note: {
+    secret: boolean;
+    excerpt?: boolean | null;
+    category?: string;
+    categoryOverride?: string | null;
+  },
 ): { secret: boolean; excerpt: boolean; category: string | null } {
   const current = note.category ?? "";
+  const overridden = (note.categoryOverride ?? "") !== "";
   return {
     secret: kind === "secret" && !note.secret,
     excerpt: excerpt && !note.excerpt,
-    category: kind && kind !== "secret" && kind !== current ? kind : null,
+    category:
+      kind && kind !== "secret" && !overridden && kind !== current
+        ? kind
+        : null,
   };
 }
 

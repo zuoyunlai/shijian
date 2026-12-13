@@ -342,8 +342,7 @@
       ? classSuggestionActions(
           classSuggestion.reply.kind,
           classSuggestion.reply.excerpt,
-          { ...record.note, category: record.category },
-        )
+          { ...record.note, category: record.category },        )
       : { secret: false, excerpt: false, category: null },
   );
   const showClassPrompt = $derived(
