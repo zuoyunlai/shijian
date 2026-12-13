@@ -24,6 +24,8 @@ pub struct ContextBundle {
     pub notes: Vec<NoteContext>,
     pub skipped_locked: usize,
     pub skipped_encrypted: usize,
+    /// Unencrypted notes marked or classified as secrets: refused by default.
+    pub skipped_secret: usize,
     pub truncated: bool,
 }
 
@@ -39,6 +41,10 @@ pub fn build_context(core: &Core, rel_paths: &[String], allow_encrypted: bool) -
         };
         if rec.locked {
             bundle.skipped_locked += 1;
+            continue;
+        }
+        if !rec.encrypted && (rec.note.secret || rec.category == "secret") {
+            bundle.skipped_secret += 1;
             continue;
         }
         if rec.encrypted && !allow_encrypted {
@@ -216,6 +222,17 @@ mod tests {
         assert_eq!(skipped.skipped_encrypted, 1);
         let allowed = build_context(&core, &[rel], true);
         assert_eq!(allowed.notes[0].body, "secret body");
+    }
+
+    #[test]
+    fn unencrypted_secret_notes_are_never_sent() {
+        let (_d, core, rel) = core_with_note("ghp_abcdefghijklmnopqrstuvwx1234567890");
+        let bundle = build_context(&core, &[rel.clone()], true);
+        assert!(bundle.notes.is_empty());
+        assert_eq!(bundle.skipped_secret, 1);
+        let bundle = build_context(&core, &[rel], false);
+        assert!(bundle.notes.is_empty());
+        assert_eq!(bundle.skipped_secret, 1);
     }
 
     #[test]

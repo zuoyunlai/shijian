@@ -38,6 +38,31 @@ fn random_line_pattern() -> &'static Regex {
         .get_or_init(|| Regex::new(r"^[A-Za-z0-9+/=_-]{32,}$").expect("random-line regex is valid"))
 }
 
+/// Rejects degenerate repeated lines (e.g. `========` or `xxxxxxxx`) while
+/// keeping real high-entropy keys/tokens/base64 strings.
+fn looks_like_random_line(line: &str) -> bool {
+    if !random_line_pattern().is_match(line) {
+        return false;
+    }
+    let mut classes = 0u8;
+    if line.bytes().any(|b| b.is_ascii_lowercase()) {
+        classes |= 1;
+    }
+    if line.bytes().any(|b| b.is_ascii_uppercase()) {
+        classes |= 2;
+    }
+    if line.bytes().any(|b| b.is_ascii_digit()) {
+        classes |= 4;
+    }
+    if line
+        .bytes()
+        .any(|b| matches!(b, b'+' | b'/' | b'=' | b'_' | b'-'))
+    {
+        classes |= 8;
+    }
+    classes.count_ones() >= 2
+}
+
 /// The trimmed body is nothing but one URL.
 fn bare_url_pattern() -> &'static Regex {
     static URL: OnceLock<Regex> = OnceLock::new();
@@ -55,10 +80,7 @@ pub fn classify(body: &str) -> Category {
     if token_pattern().is_match(body) {
         return Category::Secret;
     }
-    if body
-        .lines()
-        .any(|line| random_line_pattern().is_match(line.trim()))
-    {
+    if body.lines().any(|line| looks_like_random_line(line.trim())) {
         return Category::Secret;
     }
     Category::Note

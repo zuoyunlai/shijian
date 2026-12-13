@@ -546,7 +546,9 @@
         <span class="ai-text">
           {t(
             "noteEditor.aiClassifyNotice",
-            store.settings?.ai?.provider ?? "",
+            store.settings?.ai?.fast?.useChat === false
+              ? store.settings.ai.fast.provider || store.settings.ai.provider
+              : (store.settings?.ai?.provider ?? ""),
           )}
         </span>
         <button

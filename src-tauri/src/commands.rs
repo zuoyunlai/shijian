@@ -64,6 +64,17 @@ pub fn create_note(state: State<'_, AppState>, body: Option<String>) -> Result<N
         .map_err(to_message)
 }
 
+/// Atomically duplicates one note (preserving encryption without ever writing
+/// a plaintext copy to disk).
+#[tauri::command]
+pub fn duplicate_note(state: State<'_, AppState>, rel_path: String) -> Result<NoteRecord, String> {
+    state
+        .core
+        .lock()
+        .unwrap()
+        .duplicate(&rel_path)
+        .map_err(to_message)
+}
 /// The `SourceURL:` of the current clipboard's `HTML Format` payload, if any.
 /// Returns `None` when source capture is disabled.
 #[tauri::command]

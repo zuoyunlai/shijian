@@ -16,13 +16,18 @@ pub fn model_key(provider: &str, base_url: &str, model: &str) -> String {
     )
 }
 
-/// 可索引的明文便签：`(rel_path, body)`。加密便签与空白正文被跳过，正文截断
-/// 到 [`MAX_NOTE_CHARS`]。
+/// 可索引的明文便签：`(rel_path, body)`。加密便签、未加密密钥便签与空白正文
+/// 均被跳过，正文截断到 [`MAX_NOTE_CHARS`]。
 pub fn indexable(core: &Core) -> Vec<(String, String)> {
     core.index
         .list(LIST_LIMIT)
         .into_iter()
-        .filter(|indexed| !indexed.note.encrypted && !indexed.note.body.trim().is_empty())
+        .filter(|indexed| {
+            !indexed.note.encrypted
+                && !indexed.note.secret
+                && indexed.category != "secret"
+                && !indexed.note.body.trim().is_empty()
+        })
         .map(|indexed| {
             let body: String = indexed.note.body.chars().take(MAX_NOTE_CHARS).collect();
             (indexed.rel_path, body)
@@ -58,9 +63,9 @@ pub fn validate_batch(vectors: &[Vec<f32>], expected: usize) -> bool {
     dim > 0 && vectors.iter().all(|vector| vector.len() == dim)
 }
 
-/// 语义命中只展示可见便签：未锁定且未加密。
+/// 语义命中只展示可见非密钥便签：未锁定、未加密且非密钥。
 pub fn hit_visible(record: &NoteRecord) -> bool {
-    !record.locked && !record.encrypted
+    !record.locked && !record.encrypted && !record.note.secret && record.category != "secret"
 }
 
 #[cfg(test)]
@@ -101,6 +106,30 @@ mod tests {
         assert_eq!(notes[0].0, alpha.rel_path);
         assert_eq!(notes[0].1, "alpha");
         assert!(notes[0].1.chars().count() <= MAX_NOTE_CHARS);
+    }
+
+    #[test]
+    fn indexable_skips_unencrypted_secret_notes() {
+        let (_d, mut core) = temp_core();
+        let plain = core.create(Some("alpha".into()), None).unwrap();
+        let token = core
+            .create(Some("ghp_abcdefghijklmnopqrstuvwx1234567890".into()), None)
+            .unwrap();
+        let marked = core.create(Some("a normal sentence".into()), None).unwrap();
+        core.save(
+            &marked.rel_path,
+            crate::core::NotePatch {
+                secret: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let notes = indexable(&core);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].0, plain.rel_path);
+        assert!(!notes.iter().any(|(rel, _)| *rel == token.rel_path));
+        assert!(!notes.iter().any(|(rel, _)| *rel == marked.rel_path));
     }
 
     #[test]

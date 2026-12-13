@@ -320,6 +320,10 @@ export function createNote(body?: string): Promise<NoteRecord> {
   return invoke<NoteRecord>("create_note", { body });
 }
 
+/** Atomically duplicates a note (keeps encrypted notes encrypted on disk). */
+export function duplicateNote(relPath: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("duplicate_note", { relPath });
+}
 /** `SourceURL:` of the clipboard's HTML payload, or `null` when absent. */
 export function clipboardSource(): Promise<string | null> {
   return invoke<string | null>("clipboard_source");

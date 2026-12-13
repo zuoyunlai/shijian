@@ -22,6 +22,7 @@
     needsOnboarding,
     onVaultAutoLocked,
     openSettings,
+    refreshAiStatus,
     refreshHealth,
     refreshNotes,
     refreshVaultStatus,
@@ -45,6 +46,7 @@
       setLocale(store.settings.locale);
     }
     await refreshVaultStatus();
+    void refreshAiStatus();
     if (needsOnboarding()) {
       // The window starts as the collapsed edge handle; surface the wizard.
       await expandPanel();

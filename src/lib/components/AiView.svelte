@@ -5,6 +5,7 @@
   import { copySensitive } from "$lib/ipc";
   import { t } from "$lib/i18n.svelte";
   import {
+    activeAiNotePath,
     applySummary,
     applyTodos,
     askAi,
@@ -73,7 +74,11 @@
   );
   /** A result may only be appended to the note it was generated from. */
   const resultApplies = $derived(
-    canApplyResult(store.ai.resultSource, store.editingPath),
+    canApplyResult(store.ai.resultSource, activeAiNotePath()),
+  );
+  const hasNoteTarget = $derived(
+    store.editingPath !== null ||
+      (store.ai.context.kind === "note" && store.ai.context.relPath !== null),
   );
   const canAppend = $derived(
     resultData !== null &&
@@ -181,11 +186,15 @@
     flashReply(index, record ? t("ai.savedCard") : t("ai.saveFailed"));
   }
 
-  function chooseContext(kind: AiContextKind): void {    const sameKind = kind === store.ai.context.kind;
-    // Re-selecting "current note" retargets it; the frozen path may be stale.
+  function chooseContext(kind: AiContextKind): void {
+    const sameKind = kind === store.ai.context.kind;
+    // Re-selecting "current note" retargets it only when an editor note is open
+    // and differs from the frozen card-menu target.
     const changed =
       !sameKind ||
-      (kind === "note" && store.ai.context.relPath !== store.editingPath);
+      (kind === "note" &&
+        store.editingPath !== null &&
+        store.ai.context.relPath !== store.editingPath);
     if (!changed) {
       pendingContext = null;
       return;
@@ -350,6 +359,7 @@
       class="segment"
       class:active={store.ai.context.kind === "note"}
       aria-pressed={store.ai.context.kind === "note"}
+      disabled={!hasNoteTarget}
       onclick={() => chooseContext("note")}
     >
       {t("ai.contextNote")}

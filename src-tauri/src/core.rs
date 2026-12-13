@@ -306,6 +306,65 @@ impl Core {
         Ok(NoteRecord::new(rel_path, note))
     }
 
+    /// Atomically duplicates a note. When the source note is encrypted, the
+    /// copy is encrypted with a fresh nonce and v2 AAD before hitting disk, so
+    /// no plaintext intermediate file is ever written and no vector is indexed.
+    pub fn duplicate(&mut self, rel: &str) -> Result<NoteRecord> {
+        let source = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        if source.encrypted && !self.vault.is_unlocked() {
+            anyhow::bail!("保险箱已锁定");
+        }
+
+        let id = ulid::Ulid::new().to_string();
+        let now = now_rfc3339();
+        let mut copy = Note {
+            id: id.clone(),
+            created: now.clone(),
+            updated: now,
+            source_url: source.source_url.clone(),
+            source_title: source.source_title.clone(),
+            source_app: source.source_app.clone(),
+            color: source.color.clone(),
+            pinned: false,
+            secret: source.secret,
+            category_override: source.category_override.clone(),
+            excerpt: source.excerpt,
+            encrypted: source.encrypted,
+            crypto: None,
+            body: String::new(),
+        };
+
+        if source.encrypted {
+            let plaintext = self.decrypt_note_body(&source)?;
+            let (nonce, ciphertext) = self
+                .vault
+                .encrypt_text(&note_aad_v2(&id), &plaintext)
+                .map_err(|err| anyhow::anyhow!("加密便签失败：{err}"))?;
+            copy.secret = true;
+            copy.crypto = Some(NoteCrypto {
+                alg: NOTE_CRYPTO_ALG.into(),
+                nonce,
+                aad_version: Some(NOTE_AAD_V2),
+            });
+            copy.body = ciphertext;
+        } else {
+            copy.body = source.body;
+        }
+
+        let rel_path = self.store.new_note_path(&id);
+        self.store
+            .save(&rel_path, &copy)
+            .with_context(|| format!("write duplicate note {rel_path}"))?;
+        let written = self.store.abs_path(&rel_path);
+        self.record_write(written);
+        self.upsert(&rel_path, &copy);
+        self.cache_decrypted(&rel_path, &copy);
+        self.record(rel_path, copy)
+    }
+
     /// Inserts a note built outside the app (import, migration).
     ///
     /// Same write path as [`Self::create`], but the caller supplies the id,
@@ -1195,7 +1254,7 @@ const OVERRIDE_CATEGORIES: [&str; 3] = ["secret", "link", "note"];
 /// Encryption wins over everything: a locked body cannot be classified, and the
 /// index masks it. Otherwise the user's explicit choice wins over the local
 /// classifier — that is the whole point of letting them correct it.
-fn effective_category(note: &Note) -> &str {
+pub(crate) fn effective_category(note: &Note) -> &str {
     effective_category_for(note, &note.body)
 }
 
@@ -2399,5 +2458,78 @@ mod tests {
         };
         c.store.save("notes/01JBADALG.md", &bad_alg).unwrap();
         assert!(c.get("notes/01JBADALG.md").is_err());
+    }
+
+    #[test]
+    fn category_override_survives_index_rebuild() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c
+            .create(Some("https://example.com/x".into()), None)
+            .unwrap();
+        assert_eq!(rec.category, "link");
+
+        let saved = c
+            .save(
+                &rec.rel_path,
+                NotePatch {
+                    category_override: Some("note".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(saved.record.category, "note");
+        assert_eq!(saved.record.note.category_override.as_deref(), Some("note"));
+
+        c.rebuild_index();
+        let listed = c
+            .list()
+            .into_iter()
+            .find(|r| r.rel_path == rec.rel_path)
+            .unwrap();
+        assert_eq!(listed.category, "note");
+        assert_eq!(listed.note.category_override.as_deref(), Some("note"));
+
+        let cleared = c
+            .save(
+                &rec.rel_path,
+                NotePatch {
+                    category_override: Some(String::new()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(cleared.record.category, "link");
+        assert!(cleared.record.note.category_override.is_none());
+        c.rebuild_index();
+        let listed = c
+            .list()
+            .into_iter()
+            .find(|r| r.rel_path == rec.rel_path)
+            .unwrap();
+        assert_eq!(listed.category, "link");
+        assert!(listed.note.category_override.is_none());
+    }
+
+    #[test]
+    fn duplicate_keeps_encrypted_notes_encrypted_on_disk_and_off_sqlite() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let orig = c.create(Some("top-secret-password".into()), None).unwrap();
+        c.vault.configure("pw").unwrap();
+        c.encrypt_note(&orig.rel_path).unwrap();
+
+        let copy = c.duplicate(&orig.rel_path).unwrap();
+        assert_ne!(copy.rel_path, orig.rel_path);
+        assert!(copy.encrypted);
+        assert!(copy.note.secret);
+        assert_eq!(copy.body, "top-secret-password");
+
+        let raw = std::fs::read_to_string(d.path().join(&copy.rel_path)).unwrap();
+        assert!(!raw.contains("top-secret-password"));
+        assert!(raw.contains("encrypted: true"));
+
+        c.lock();
+        assert!(c.duplicate(&orig.rel_path).is_err());
     }
 }

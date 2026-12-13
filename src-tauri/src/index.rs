@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS notes(
   source_url TEXT, source_title TEXT, source_app TEXT, color TEXT,
   pinned INTEGER NOT NULL DEFAULT 0, secret INTEGER NOT NULL DEFAULT 0,
   body TEXT NOT NULL, norm_body TEXT NOT NULL, content_hash TEXT NOT NULL, category TEXT NOT NULL,
-  encrypted INTEGER NOT NULL DEFAULT 0, excerpt INTEGER NOT NULL DEFAULT 0);
+  encrypted INTEGER NOT NULL DEFAULT 0, excerpt INTEGER NOT NULL DEFAULT 0,
+  category_override TEXT);
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_hash ON notes(content_hash);
 CREATE INDEX IF NOT EXISTS idx_notes_id ON notes(id);
@@ -27,7 +28,7 @@ CREATE INDEX IF NOT EXISTS idx_vectors_model ON note_vectors(model_key);
 /// Columns selected for every `IndexedNote` query; `n` is the `notes` alias.
 const SELECT_COLUMNS: &str = "n.path, n.id, n.created, n.updated, n.source_url, \
      n.source_title, n.source_app, n.color, n.pinned, n.secret, n.body, n.norm_body, \
-     n.content_hash, n.category, n.encrypted, n.excerpt";
+     n.content_hash, n.category, n.encrypted, n.excerpt, n.category_override";
 
 /// A note row as stored in the index, tagged with its derived category and
 /// content hash. Crosses the IPC boundary in Task 8, hence `Serialize`.
@@ -77,6 +78,7 @@ impl Index {
     fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         let mut has_encrypted = false;
         let mut has_excerpt = false;
+        let mut has_category_override = false;
         {
             let mut stmt = conn.prepare("PRAGMA table_info(notes)")?;
             let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -84,6 +86,7 @@ impl Index {
                 match column?.as_str() {
                     "encrypted" => has_encrypted = true,
                     "excerpt" => has_excerpt = true,
+                    "category_override" => has_category_override = true,
                     _ => {}
                 }
             }
@@ -99,6 +102,9 @@ impl Index {
                 "ALTER TABLE notes ADD COLUMN excerpt INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
+        }
+        if !has_category_override {
+            conn.execute("ALTER TABLE notes ADD COLUMN category_override TEXT", [])?;
         }
         Ok(())
     }
@@ -135,8 +141,8 @@ impl Index {
         )?;
         tx.execute(
             "INSERT OR REPLACE INTO notes(path, id, created, updated, source_url, source_title, \
-             source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted, excerpt) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+             source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted, excerpt, category_override) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 rel,
                 note.id,
@@ -153,7 +159,8 @@ impl Index {
                 content_hash,
                 category,
                 note.encrypted,
-                note.excerpt
+                note.excerpt,
+                note.category_override
             ],
         )?;
         tx.commit()
@@ -477,6 +484,7 @@ fn row_to_indexed(row: &Row<'_>) -> rusqlite::Result<IndexedNote> {
     };
     note.encrypted = row.get(14)?;
     note.excerpt = row.get(15)?;
+    note.category_override = row.get(16)?;
     Ok(IndexedNote {
         rel_path: row.get(0)?,
         note,

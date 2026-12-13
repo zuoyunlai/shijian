@@ -228,18 +228,23 @@ fn strip_marker(line: &str) -> &str {
     let Some(rest) = line.strip_prefix("\\id=") else {
         return line;
     };
-    if rest.len() < GUID_LEN {
+    // Slice raw bytes first: a multi-byte (e.g. CJK) `rest` can have its 36th
+    // byte inside a UTF-8 character, where `split_at` would panic.
+    let Some(prefix) = rest.as_bytes().get(..GUID_LEN) else {
+        return line;
+    };
+    if !is_guid_bytes(prefix) {
         return line;
     }
-    let (guid, tail) = rest.split_at(GUID_LEN);
-    if !is_guid(guid) {
-        return line;
-    }
+    // `prefix` is pure ASCII, so GUID_LEN is a valid UTF-8 char boundary here.
+    let tail = &rest[GUID_LEN..];
     tail.strip_prefix(' ').unwrap_or(tail)
 }
 
-fn is_guid(value: &str) -> bool {
-    let bytes = value.as_bytes();
+fn is_guid_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() != GUID_LEN {
+        return false;
+    }
     for (index, byte) in bytes.iter().enumerate() {
         let ok = match index {
             8 | 13 | 18 | 23 => *byte == b'-',
@@ -418,6 +423,14 @@ mod tests {
         // Empty lines and CRLF survive.
         assert_eq!(strip_sticky_markers("a\r\n\r\nb"), "a\r\n\r\nb");
         assert_eq!(strip_sticky_markers(""), "");
+    }
+
+    #[test]
+    fn multibyte_id_lines_do_not_panic() {
+        let cjk = "\\id=这是一段用来验证多字节边界不会崩溃的中文便签内容测试文本";
+        assert_eq!(strip_sticky_markers(cjk), cjk);
+        let emoji = "\\id=🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉 end";
+        assert_eq!(strip_sticky_markers(emoji), emoji);
     }
 
     #[test]

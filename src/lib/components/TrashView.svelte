@@ -45,7 +45,7 @@
     const title = entry.note?.sourceTitle?.trim();
     if (title) return title;
     if (entry.note?.encrypted) return t("trash.encryptedEntry");
-    return t("noteList.emptyNote");
+    return t("noteCard.emptyNote");
   }
 
   async function restore(entry: TrashEntry): Promise<void> {

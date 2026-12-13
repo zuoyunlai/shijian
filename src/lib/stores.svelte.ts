@@ -190,7 +190,15 @@ function sortByUpdated(notes: NoteRecord[]): NoteRecord[] {
  */
 function triggerSemanticUpdate(record: NoteRecord): void {
   if (!store.settings?.ai.semanticAutoUpdate) return;
-  if (record.encrypted || record.locked || record.body.trim() === "") return;
+  if (
+    record.encrypted ||
+    record.locked ||
+    record.note.secret ||
+    record.category === "secret" ||
+    record.body.trim() === ""
+  ) {
+    return;
+  }
   void ipc.semanticUpdate([record.relPath]).catch(() => {});
 }
 
@@ -350,21 +358,12 @@ export async function duplicateNote(
 ): Promise<NoteRecord | null> {
   store.error = null;
   try {
-    const created = await ipc.createNote(record.body);
+    const created = await ipc.duplicateNote(record.relPath);
     store.notes.unshift(created);
-    const patch: NotePatch = {
-      body: record.body,
-      // Empty strings clear any source the create call captured; they match
-      // how the editor clears source fields.
-      sourceTitle: record.note.sourceTitle ?? "",
-      sourceUrl: record.note.sourceUrl ?? "",
-      sourceApp: record.note.sourceApp ?? "",
-    };
-    if (record.note.color) patch.color = record.note.color;
-    const result = await saveNote(created.relPath, patch);
-    // Refresh an active search so the copy is matched against the query too.
+    sortByUpdated(store.notes);
+    triggerSemanticUpdate(created);
     if (store.searchResults) await search(store.query);
-    return result?.record ?? created;
+    return created;
   } catch (error) {
     store.error = describeError(error);
     return null;
@@ -937,9 +936,26 @@ export async function askAi(text: string): Promise<boolean> {
   }
 }
 
+/**
+ * Target note path for single-note AI actions (organize / extract todos /
+ * append). Prefers the assistant's bound note context so card-menu "Ask AI"
+ * works even without opening the editor first.
+ */
+export function activeAiNotePath(): string | null {
+  if (store.ai.context.kind === "note" && store.ai.context.relPath) {
+    return store.ai.context.relPath;
+  }
+  return store.editingPath;
+}
+
+function noteByPath(relPath: string | null): NoteRecord | null {
+  if (!relPath) return null;
+  return store.notes.find((n) => n.relPath === relPath) ?? null;
+}
+
 /** Summarize + extract todos from the open note. */
 export async function organizeCurrent(): Promise<void> {
-  const relPath = store.editingPath;
+  const relPath = activeAiNotePath();
   if (!relPath || store.ai.busy) return;
   store.error = null;
   store.ai.busy = true;
@@ -962,7 +978,7 @@ export async function organizeCurrent(): Promise<void> {
 
 /** Extract open todos from the open note as an organize-shaped result. */
 export async function extractTodosCurrent(): Promise<void> {
-  const relPath = store.editingPath;
+  const relPath = activeAiNotePath();
   if (!relPath || store.ai.busy) return;
   store.error = null;
   store.ai.busy = true;
@@ -992,7 +1008,7 @@ const AI_RESULT_STALE = "AI 结果来自另一条便签，已失效";
 /** Append (or replace) the AI summary callout in the open note. */
 export async function applySummary(): Promise<void> {
   store.error = null;
-  const relPath = store.editingPath;
+  const relPath = activeAiNotePath();
   if (!store.ai.result) {
     store.error = "暂无 AI 结果可应用";
     return;
@@ -1002,7 +1018,7 @@ export async function applySummary(): Promise<void> {
     return;
   }
   const summary = store.ai.result.result?.summary?.trim();
-  const record = relPath ? editingNote() : null;
+  const record = noteByPath(relPath);
   if (!relPath || !summary || !record) return;
   await saveNote(relPath, { body: appendSummary(record.body, summary) });
 }
@@ -1010,7 +1026,7 @@ export async function applySummary(): Promise<void> {
 /** Append the result's todos to the open note, skipping existing tasks. */
 export async function applyTodos(): Promise<void> {
   store.error = null;
-  const relPath = store.editingPath;
+  const relPath = activeAiNotePath();
   if (!store.ai.result) {
     store.error = "暂无 AI 结果可应用";
     return;
@@ -1020,7 +1036,7 @@ export async function applyTodos(): Promise<void> {
     return;
   }
   const todos = store.ai.result.result?.todos ?? [];
-  const record = relPath ? editingNote() : null;
+  const record = noteByPath(relPath);
   if (!relPath || !todos.length || !record) return;
   await saveNote(relPath, { body: appendTodos(record.body, todos) });
 }
@@ -1138,6 +1154,14 @@ export function dismissAiResult(): void {
  * editor to show. Never sends before the provider is acked.
  */
 export async function classifyCapture(relPath: string): Promise<void> {
+  // Never auto-send a note that local rules already recognise as a secret.
+  const record = noteByPath(relPath);
+  if (
+    record &&
+    (record.encrypted || record.note.secret || record.category === "secret")
+  ) {
+    return;
+  }
   if (!store.ai.status) await refreshAiStatus();
   const enabled = store.settings?.ai.enabled === true;
   if (!shouldAutoClassify(store.ai.status, enabled)) {
@@ -1429,6 +1453,7 @@ export function closeUnlockPrompt(): void {
 async function refreshAfterVaultChange(): Promise<void> {
   await refreshVaultStatus();
   await refreshNotes();
+  await refreshAiStatus();
 }
 
 export async function setMasterPassword(password: string): Promise<boolean> {

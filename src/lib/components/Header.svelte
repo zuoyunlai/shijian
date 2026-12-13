@@ -16,7 +16,7 @@
    * shown as dormant and leads to Settings instead of opening an empty panel
    * that only says "configure me first".
    */
-  const aiEnabled = $derived(store.ai.status?.enabled === true);
+  const aiEnabled = $derived(store.settings?.ai.enabled === true);
 
   function openAiEntry(): void {
     if (!aiEnabled) {

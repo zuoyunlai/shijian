@@ -480,6 +480,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::list_notes,
             commands::create_note,
+            commands::duplicate_note,
             commands::get_note,
             commands::save_note,
             commands::discard_empty_note,

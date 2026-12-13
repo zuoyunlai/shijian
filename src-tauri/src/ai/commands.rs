@@ -512,6 +512,8 @@ fn last_user_query(messages: &[client::ChatMessage]) -> Option<String> {
 fn single_note_error(bundle: &ContextBundle) -> String {
     if bundle.skipped_locked > 0 {
         "保险箱已锁定，无法使用该便签作为上下文".into()
+    } else if bundle.skipped_secret > 0 {
+        "该便签被标记为密钥，默认不会发往 AI；如需使用，请先取消密钥标记或改为其它分类".into()
     } else if bundle.skipped_encrypted > 0 {
         "该便签已加密；如需发送，请在设置中允许 AI 处理加密便签".into()
     } else {
@@ -531,14 +533,19 @@ fn require_enabled(ai: &AiSettings) -> Result<(), String> {
     }
 }
 
-/// 便签外发前的统一检查：锁定的加密便签、未允许发送的加密便签与空正文都
-/// 拒绝。捕获判断与后续命令共用这一道闸。
+/// 便签外发前的统一检查：锁定的加密便签、未允许发送的加密便签、未加密密钥
+/// 便签与空正文都拒绝。捕获判断与后续命令共用这一道闸。
 pub fn note_send_gate(record: &NoteRecord, allow_encrypted: bool) -> Result<(), String> {
     if record.locked {
         return Err("保险箱已锁定，无法使用该便签".into());
     }
     if record.encrypted && !allow_encrypted {
         return Err("该便签已加密；如需发送，请在设置中允许 AI 处理加密便签".into());
+    }
+    if !record.encrypted && (record.note.secret || record.category == "secret") {
+        return Err(
+            "该便签被标记为密钥，默认不会发往 AI；如需使用，请先取消密钥标记或改为其它分类".into(),
+        );
     }
     if record.body.trim().is_empty() {
         return Err("便签内容为空".into());
@@ -702,7 +709,7 @@ pub async fn ai_chat(
         citations,
         searches: reply.searches.max(web_searches),
         skipped_locked: bundle.skipped_locked,
-        skipped_encrypted: bundle.skipped_encrypted,
+        skipped_encrypted: bundle.skipped_encrypted + bundle.skipped_secret,
         truncated: bundle.truncated,
         search_failed,
     })
@@ -1019,6 +1026,11 @@ pub async fn semantic_update(
                 skipped += 1;
                 continue;
             }
+            if note.secret || crate::core::effective_category(&note) == "secret" {
+                core.index.remove_vector(rel);
+                skipped += 1;
+                continue;
+            }
             prepared.push((rel.clone(), embed_body(&note.body)));
         }
         (cfg, key, model_key, prepared, skipped)
@@ -1202,5 +1214,23 @@ mod tests {
         assert!(note_send_gate(&rec(false, true, "secret"), true).is_ok());
         assert!(note_send_gate(&rec(false, false, "  "), false).is_err());
         assert!(note_send_gate(&rec(false, false, "plain"), false).is_ok());
+    }
+
+    #[test]
+    fn note_send_gate_rejects_unencrypted_secrets() {
+        let rec = |secret: bool, category: &str| NoteRecord {
+            rel_path: "notes/x.md".into(),
+            note: crate::note::Note {
+                secret,
+                ..Default::default()
+            },
+            body: "ghp_abcdefghijklmnopqrstuvwx1234567890".into(),
+            category: category.into(),
+            encrypted: false,
+            locked: false,
+        };
+        assert!(note_send_gate(&rec(true, "note"), true).is_err());
+        assert!(note_send_gate(&rec(false, "secret"), true).is_err());
+        assert!(note_send_gate(&rec(false, "note"), false).is_ok());
     }
 }

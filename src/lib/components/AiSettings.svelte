@@ -133,8 +133,7 @@
     return (
       !ui.useChat &&
       ui.provider !== "" &&
-      ui.provider !== "ollama" &&
-      ui.provider !== "custom"
+      ui.provider !== "ollama"
     );
   }
 
