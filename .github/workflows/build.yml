@@ -209,7 +209,15 @@ jobs:
             # GitHub strips non-ASCII characters from release asset names;
             # rename to shijian_<version>_<arch>.<ext> before uploading.
             stripped=$(printf '%s' "$base" | sed 's/^[^A-Za-z0-9]*//')
-            cp "$f" "dist/shijian_$stripped"
+            case "$base" in
+              # The universal build serves both Apple architectures from one
+              # tarball, so the asset name has to say so.
+              *.app.tar.gz)
+                cp "$f" "dist/shijian_${GITHUB_REF_NAME#v}_universal.app.tar.gz" ;;
+              *.app.tar.gz.sig)
+                cp "$f" "dist/shijian_${GITHUB_REF_NAME#v}_universal.app.tar.gz.sig" ;;
+              *) cp "$f" "dist/shijian_$stripped" ;;
+            esac
           done
           ls -l dist
       - name: Write release notes from the changelog
