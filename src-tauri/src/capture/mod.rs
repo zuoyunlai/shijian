@@ -2,9 +2,11 @@
 //! when the note was created, and the `SourceURL:` embedded in the clipboard's
 //! `HTML Format` payload.
 
+#[cfg(any(windows, test))]
 mod cfhtml;
 mod foreground;
 
+#[cfg(windows)]
 pub use cfhtml::source_url_from_cf_html;
 pub use foreground::{recent_context, set_capture_enabled, start_tracker};
 

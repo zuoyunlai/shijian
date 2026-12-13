@@ -35,6 +35,9 @@ pub fn set_capture_enabled(enabled: bool) {
 }
 
 /// Whether source capture is currently enabled.
+///
+/// Only the Windows hook consults it; other platforms record nothing anyway.
+#[cfg(windows)]
 pub fn capture_enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
@@ -47,6 +50,7 @@ pub fn is_fresh(age: Duration) -> bool {
 /// Whether `exe` is this application's own process. Matches the crate name
 /// (with or without `.exe`) and, for binaries renamed in dev builds, the
 /// running file.
+#[cfg(any(windows, test))]
 pub fn should_ignore(exe: &str) -> bool {
     let package = env!("CARGO_PKG_NAME");
     if exe.eq_ignore_ascii_case(package) || exe.eq_ignore_ascii_case(&format!("{package}.exe")) {
@@ -59,6 +63,7 @@ pub fn should_ignore(exe: &str) -> bool {
 ///
 /// `should_ignore` runs on every foreground switch; `current_exe()` per event
 /// was a syscall on the UI's critical path for a value that never changes.
+#[cfg(any(windows, test))]
 fn own_exe_name() -> Option<&'static str> {
     static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
