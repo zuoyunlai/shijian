@@ -546,36 +546,36 @@
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--space-5);
     min-width: 0;
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    padding-right: 2px;
+    padding-right: var(--space-1);
   }
 
   .bar {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 2px 0 8px;
+    gap: var(--space-5);
+    padding: var(--space-1) 0 var(--space-4);
   }
 
   h2 {
     margin: 0;
     color: var(--foreground);
-    font-size: 15px;
+    font-size: var(--text-lg);
     font-weight: 600;
   }
 
   .back {
-    padding: 4px 8px;
+    padding: var(--space-2) var(--space-4);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -584,21 +584,30 @@
     color: var(--accent-foreground);
   }
 
+  /* A settings group: a slip cut from the sheet, one hairline edge, no blur. */
   .field {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: var(--space-4);
     min-width: 0;
-    padding: 12px;
+    padding: var(--space-5);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     background: var(--card);
     color: var(--card-foreground);
   }
 
   .label {
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  /* The group's own title: the one 15px line inside the card. */
+  .field > .label:first-child {
+    color: var(--foreground);
+    font-size: var(--text-lg);
+    font-weight: 600;
   }
 
   .value {
@@ -606,36 +615,38 @@
     overflow-wrap: anywhere;
     word-break: break-all;
     color: var(--foreground);
-    font-size: 13px;
+    font-size: var(--text-md);
   }
 
   .input {
     box-sizing: border-box;
     width: 100%;
-    padding: 8px 10px;
+    padding: var(--space-4) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 8px;
-    background: var(--background);
+    border-radius: var(--radius-sm);
+    background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
   }
 
   .input:focus {
     border-color: var(--ring);
-    outline: 2px solid color-mix(in oklab, var(--ring) 24%, transparent);
+    outline: 2px solid color-mix(in oklab, var(--ring) 30%, transparent);
+    outline-offset: 2px;
   }
 
   .toggle {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-4);
     color: var(--foreground);
-    font-size: 13px;
+    font-size: var(--text-md);
     cursor: pointer;
   }
 
   .toggle input {
+    flex: none;
     width: 16px;
     height: 16px;
     accent-color: var(--primary);
@@ -643,7 +654,8 @@
 
   .hint {
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
+    line-height: 1.5;
   }
 
   .hint.error {
@@ -658,26 +670,28 @@
     color: #9a6b1f;
   }
 
-  /* Appearance: a segmented mode switch and the accent swatches. */
+  /* Appearance: a segmented mode switch and the accent swatches. The track
+     is a recessed rail, not a menu, so it takes the group radius — the same
+     shape the AI view's segmented switch already uses. */
   .segmented {
     display: flex;
-    gap: 2px;
+    gap: var(--space-1);
     min-width: 0;
-    padding: 2px;
-    border-radius: 10px;
+    padding: var(--space-1);
+    border-radius: var(--radius-md);
     background: var(--panel);
   }
 
   .segment {
     flex: 1;
     min-width: 0;
-    padding: 5px 6px;
+    padding: var(--space-3) var(--space-4);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     white-space: nowrap;
     cursor: pointer;
   }
@@ -695,21 +709,22 @@
   .palettes {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
-    padding-top: 4px;
+    gap: var(--space-3);
   }
 
+  /* A palette chip is a small mark, not a badge: a square swatch in a
+     rectangular chip, never a circle in a pill. */
   .palette-option {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 9px 4px 6px;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-4) var(--space-2) var(--space-3);
     border: 1px solid var(--border);
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -718,40 +733,46 @@
     background: var(--accent);
   }
 
+  /* The selected state speaks the same language as the card colour swatches. */
   .palette-option.active {
-    border-color: var(--primary);
     color: var(--foreground);
-    box-shadow: 0 0 0 1px var(--primary);
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
   }
 
   .swatch-dot {
+    flex: none;
     width: 12px;
     height: 12px;
-    border-radius: 50%;
-    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 20%, transparent);
+    border: 1px solid color-mix(in oklab, var(--foreground) 22%, transparent);
+    border-radius: var(--radius-xs);
   }
 
+  /* The directory swap flow: a sub-block inside the group, split off by a
+     hairline rather than a second card. */
   .dirdialog {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding-top: 6px;
+    gap: var(--space-4);
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--border);
   }
 
   .picked {
-    padding: 8px 10px;
-    border-radius: 8px;
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
     background: var(--background);
   }
 
   .secondary {
-    padding: 7px 16px;
-    border: 1px solid var(--input);
-    border-radius: 9px;
-    background: var(--background);
+    padding: var(--space-3) var(--space-6);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -761,12 +782,13 @@
   }
 
   .ghost {
-    padding: 7px 10px;
+    padding: var(--space-3) var(--space-4);
     border: none;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -783,12 +805,13 @@
 
   .link {
     align-self: flex-start;
-    padding: 4px 0;
+    padding: var(--space-2) 0;
     border: none;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--primary);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-sm);
     font-weight: 600;
     cursor: pointer;
   }
@@ -797,22 +820,32 @@
     text-decoration: underline;
   }
 
+  /* Two actions do not fit one 277px line in every state, so the row wraps
+     instead of clipping the last button. */
   .actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
-    padding: 2px 0 8px;
+    gap: var(--space-4);
+    padding: var(--space-2) 0 var(--space-5);
   }
 
   .save {
-    padding: 7px 18px;
+    padding: var(--space-3) var(--space-6);
     border: none;
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
     background: var(--primary);
     color: var(--primary-foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-sm);
+    font-weight: 600;
     cursor: pointer;
+  }
+
+  /* The one primary action on the settings screen, so it is the one place
+     the raised shadow is spent. */
+  .settings > .actions > .save {
+    box-shadow: var(--shadow-raised);
   }
 
   .save:hover:not(:disabled) {

@@ -654,76 +654,79 @@
   <details class="advanced">
     <summary>{t("aiSettings.advanced")}</summary>
 
-    <label class="toggle" class:disabled={!vaultConfigured}>
-      <input
-        type="checkbox"
-        checked={remember}
-        disabled={!vaultConfigured}
-        onchange={(event) => {
-          rememberTouched = true;
-          remember = event.currentTarget.checked;
-        }}
-      />
-      <span>{t("aiSettings.remember")}</span>
-    </label>
-    <span class="hint">{t("aiSettings.rememberHint")}</span>
-    {#if !vaultConfigured}
-      <span class="hint warn">{t("aiSettings.vaultRequired")}</span>
-    {/if}
-
-    <div class="row">
-      <button
-        type="button"
-        class="secondary"
-        disabled={keyState === "none"}
-        onclick={() => void clearKey()}
-      >
-        {t("aiSettings.clearKey")}
-      </button>
-      <button
-        type="button"
-        class="secondary"
-        disabled={testing}
-        onclick={() => void testConnection()}
-      >
-        {testing ? t("aiSettings.testing") : t("aiSettings.test")}
-      </button>
-    </div>
-    {#if testReply !== null}
-      <span class="hint success">{t("aiSettings.testOk")}</span>
-      {#if testReply}
-        <span class="hint reply">{testReply}</span>
+    <div class="advanced-body">
+      <label class="toggle" class:disabled={!vaultConfigured}>
+        <input
+          type="checkbox"
+          checked={remember}
+          disabled={!vaultConfigured}
+          onchange={(event) => {
+            rememberTouched = true;
+            remember = event.currentTarget.checked;
+          }}
+        />
+        <span>{t("aiSettings.remember")}</span>
+      </label>
+      <span class="hint">{t("aiSettings.rememberHint")}</span>
+      {#if !vaultConfigured}
+        <span class="hint warn">{t("aiSettings.vaultRequired")}</span>
       {/if}
-    {/if}
-    {#if testError}
-      <span class="hint error">{testError}</span>
-    {/if}
 
-    <label class="toggle">
-      <input
-        type="checkbox"
-        checked={allowEncrypted}
-        onchange={(event) => toggleAllowEncrypted(event.currentTarget.checked)}
-      />
-      <span>{t("aiSettings.allowEncrypted")}</span>
-    </label>
-    <span class="hint">{t("aiSettings.allowEncryptedHint")}</span>
+      <div class="row">
+        <button
+          type="button"
+          class="secondary"
+          disabled={keyState === "none"}
+          onclick={() => void clearKey()}
+        >
+          {t("aiSettings.clearKey")}
+        </button>
+        <button
+          type="button"
+          class="secondary"
+          disabled={testing}
+          onclick={() => void testConnection()}
+        >
+          {testing ? t("aiSettings.testing") : t("aiSettings.test")}
+        </button>
+      </div>
+      {#if testReply !== null}
+        <span class="hint success">{t("aiSettings.testOk")}</span>
+        {#if testReply}
+          <span class="hint reply">{testReply}</span>
+        {/if}
+      {/if}
+      {#if testError}
+        <span class="hint error">{testError}</span>
+      {/if}
 
-    <label class="toggle">
-      <input
-        type="checkbox"
-        checked={autoEncryptSecret}
-        onchange={(event) =>
-          toggleAutoEncryptSecret(event.currentTarget.checked)}
-      />
-      <span>{t("aiSettings.autoEncryptSecret")}</span>
-    </label>
-    <span class="hint">{t("aiSettings.autoEncryptSecretHint")}</span>
-    {#if autoEncryptSecret}
-      <span class="hint error">{t("aiSettings.autoEncryptSecretWarning")}</span>
-    {/if}
+      <label class="toggle">
+        <input
+          type="checkbox"
+          checked={allowEncrypted}
+          onchange={(event) =>
+            toggleAllowEncrypted(event.currentTarget.checked)}
+        />
+        <span>{t("aiSettings.allowEncrypted")}</span>
+      </label>
+      <span class="hint">{t("aiSettings.allowEncryptedHint")}</span>
 
-    <span class="hint privacy">{t("aiSettings.privacy")}</span>
+      <label class="toggle">
+        <input
+          type="checkbox"
+          checked={autoEncryptSecret}
+          onchange={(event) =>
+            toggleAutoEncryptSecret(event.currentTarget.checked)}
+        />
+        <span>{t("aiSettings.autoEncryptSecret")}</span>
+      </label>
+      <span class="hint">{t("aiSettings.autoEncryptSecretHint")}</span>
+      {#if autoEncryptSecret}
+        <span class="hint error">{t("aiSettings.autoEncryptSecretWarning")}</span>
+      {/if}
+
+      <span class="hint privacy">{t("aiSettings.privacy")}</span>
+    </div>
   </details>
 </section>
 
@@ -845,120 +848,124 @@
 <details class="advanced">
   <summary>{t("aiSettings.advancedSemantic")}</summary>
 
-  <section class="field">
-    {@render roleSection(
-      "embedding",
-    embedding,
-    t("aiSettings.embeddingTitle"),
-    t("aiSettings.embeddingUseChat"),
-    t("aiSettings.embeddingModel"),
-    t("aiSettings.embeddingHint"),
-    embeddingNoDeepseek ? t("aiSettings.embeddingNoDeepseek") : null,
-  )}
-
-  <span class="label">{t("aiSettings.indexTitle")}</span>
-  {#if semantic}
-    <span class="hint">
-      {t("aiSettings.indexCount", semantic.indexed, semantic.total)}
-    </span>
-  {:else if semanticError}
-    <span class="hint error">{semanticError}</span>
-  {/if}
-
-  <div class="row">
-    <button
-      type="button"
-      class="secondary"
-      disabled={reindexBusy || !semanticLoaded}
-      onclick={() => void startReindex()}
-    >
-      {reindexBusy ? t("aiSettings.reindexing") : t("aiSettings.reindex")}
-    </button>
-    <button
-      type="button"
-      class="secondary"
-      disabled={embeddingTesting}
-      onclick={() => void testEmbedding()}
-    >
-      {embeddingTesting
-        ? t("aiSettings.testing")
-        : t("aiSettings.testEmbedding")}
-    </button>
-  </div>
-  {#if embeddingTest}
-    <span class="hint success">
-      {t(
-        "aiSettings.testEmbeddingOk",
-        embeddingTest.dim,
-        embeddingTest.model,
+  <div class="advanced-body">
+    <section class="field">
+      {@render roleSection(
+        "embedding",
+        embedding,
+        t("aiSettings.embeddingTitle"),
+        t("aiSettings.embeddingUseChat"),
+        t("aiSettings.embeddingModel"),
+        t("aiSettings.embeddingHint"),
+        embeddingNoDeepseek ? t("aiSettings.embeddingNoDeepseek") : null,
       )}
-    </span>
-  {/if}
-  {#if embeddingTestError}
-    <span class="hint error">{embeddingTestError}</span>
-  {/if}
-  {#if reindexError}
-    <span class="hint error">{reindexError}</span>
-  {/if}
 
-  {#if pendingConfirm}
-    <div class="confirm">
-      <span class="hint warn">
-        {t(
-          "aiSettings.reindexConfirmBody",
-          semantic?.total ?? 0,
-          providerLabel(effectiveEmbeddingProvider),
-        )}
-      </span>
+      <span class="label">{t("aiSettings.indexTitle")}</span>
+      {#if semantic}
+        <span class="hint">
+          {t("aiSettings.indexCount", semantic.indexed, semantic.total)}
+        </span>
+      {:else if semanticError}
+        <span class="hint error">{semanticError}</span>
+      {/if}
+
       <div class="row">
         <button
           type="button"
-          class="primary"
-          disabled={confirming}
-          onclick={() => void confirmPending()}
+          class="secondary"
+          disabled={reindexBusy || !semanticLoaded}
+          onclick={() => void startReindex()}
         >
-          {t("aiSettings.confirmSend")}
+          {reindexBusy ? t("aiSettings.reindexing") : t("aiSettings.reindex")}
         </button>
-        <button type="button" class="secondary" onclick={cancelPending}>
-          {t("ai.cancel")}
+        <button
+          type="button"
+          class="secondary"
+          disabled={embeddingTesting}
+          onclick={() => void testEmbedding()}
+        >
+          {embeddingTesting
+            ? t("aiSettings.testing")
+            : t("aiSettings.testEmbedding")}
         </button>
       </div>
-    </div>
-  {/if}
+      {#if embeddingTest}
+        <span class="hint success">
+          {t(
+            "aiSettings.testEmbeddingOk",
+            embeddingTest.dim,
+            embeddingTest.model,
+          )}
+        </span>
+      {/if}
+      {#if embeddingTestError}
+        <span class="hint error">{embeddingTestError}</span>
+      {/if}
+      {#if reindexError}
+        <span class="hint error">{reindexError}</span>
+      {/if}
 
-  <label class="toggle">
-    <input
-      type="checkbox"
-      checked={autoUpdate}
-      onchange={(event) => void toggleAutoUpdate(event.currentTarget.checked)}
-    />
-    <span>{t("aiSettings.autoUpdate")}</span>
-  </label>
-  <span class="hint">{t("aiSettings.autoUpdateHint")}</span>
-  </section>
+      {#if pendingConfirm}
+        <div class="confirm">
+          <span class="hint warn">
+            {t(
+              "aiSettings.reindexConfirmBody",
+              semantic?.total ?? 0,
+              providerLabel(effectiveEmbeddingProvider),
+            )}
+          </span>
+          <div class="row">
+            <button
+              type="button"
+              class="primary"
+              disabled={confirming}
+              onclick={() => void confirmPending()}
+            >
+              {t("aiSettings.confirmSend")}
+            </button>
+            <button type="button" class="secondary" onclick={cancelPending}>
+              {t("ai.cancel")}
+            </button>
+          </div>
+        </div>
+      {/if}
 
-  <section class="field">
-    {@render roleSection(
-      "fast",
-      fast,
-      t("aiSettings.fastTitle"),
-      t("aiSettings.fastUseChat"),
-      t("aiSettings.fastModel"),
-      t("aiSettings.fastModelHint"),
-      null,
-    )}
-  </section>
+      <label class="toggle">
+        <input
+          type="checkbox"
+          checked={autoUpdate}
+          onchange={(event) =>
+            void toggleAutoUpdate(event.currentTarget.checked)}
+        />
+        <span>{t("aiSettings.autoUpdate")}</span>
+      </label>
+      <span class="hint">{t("aiSettings.autoUpdateHint")}</span>
+    </section>
+
+    <section class="field">
+      {@render roleSection(
+        "fast",
+        fast,
+        t("aiSettings.fastTitle"),
+        t("aiSettings.fastUseChat"),
+        t("aiSettings.fastModel"),
+        t("aiSettings.fastModelHint"),
+        null,
+      )}
+    </section>
+  </div>
 </details>
 
 <style>
+  /* A settings group: a slip cut from the sheet, one hairline edge, no blur. */
   .field {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--space-4);
     min-width: 0;
-    padding: 12px;
+    padding: var(--space-5);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     background: var(--card);
     color: var(--card-foreground);
   }
@@ -967,7 +974,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--space-4);
   }
 
   /* Collapsed groups: the default path is "pick a provider, paste a key" and
@@ -975,13 +982,16 @@
   .advanced {
     display: flex;
     flex-direction: column;
-    gap: 8px;
   }
 
+  /* The summary is a row: 12px, 600, with a hairline under it that separates
+     the closed label from the content it opens. */
   .advanced > summary {
-    padding: 2px 0;
+    padding: var(--space-2) 0 var(--space-3);
+    border-bottom: 1px solid var(--border);
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
+    font-weight: 600;
     cursor: pointer;
     user-select: none;
   }
@@ -990,22 +1000,39 @@
     color: var(--foreground);
   }
 
-  .label {
-    color: var(--muted-foreground);
-    font-size: 12px;
+  .advanced-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding-top: var(--space-4);
   }
 
+  .label {
+    color: var(--muted-foreground);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  /* The group's own title: the one 15px line inside the card. */
+  .field > .label:first-child {
+    color: var(--foreground);
+    font-size: var(--text-lg);
+    font-weight: 600;
+  }
+
+  /* The key state is a badge, so it is the one place a pill is allowed. */
   .state {
-    padding: 1px 8px;
-    border-radius: 999px;
+    flex: none;
+    padding: var(--space-1) var(--space-4);
+    border-radius: var(--radius-pill);
     background: var(--panel);
     color: var(--muted-foreground);
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-weight: 600;
   }
 
   .state.locked {
-    background: color-mix(in oklab, var(--destructive) 12%, transparent);
+    background: var(--destructive-soft);
     color: var(--destructive);
   }
 
@@ -1017,26 +1044,27 @@
   .input {
     box-sizing: border-box;
     width: 100%;
-    padding: 8px 10px;
+    padding: var(--space-4) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 8px;
-    background: var(--background);
+    border-radius: var(--radius-sm);
+    background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
   }
 
   .input:focus {
     border-color: var(--ring);
-    outline: 2px solid color-mix(in oklab, var(--ring) 24%, transparent);
+    outline: 2px solid color-mix(in oklab, var(--ring) 30%, transparent);
+    outline-offset: 2px;
   }
 
   .toggle {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-4);
     color: var(--foreground);
-    font-size: 13px;
+    font-size: var(--text-md);
     cursor: pointer;
   }
 
@@ -1046,32 +1074,36 @@
   }
 
   .toggle input {
+    flex: none;
     width: 16px;
     height: 16px;
     accent-color: var(--primary);
   }
 
+  /* Two actions do not fit one 277px line in every state, so the row wraps
+     instead of clipping the last button. */
   .row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    padding-top: 2px;
+    gap: var(--space-4);
   }
 
+  /* The consent bar: a notice surface, flat, never a drop shadow. */
   .confirm {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 8px 10px;
+    gap: var(--space-4);
+    padding: var(--space-4);
     border: 1px solid color-mix(in oklab, #9a6b1f 40%, transparent);
-    border-radius: 9px;
+    border-radius: var(--radius-md);
     background: color-mix(in oklab, #9a6b1f 10%, transparent);
   }
 
   .hint {
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
+    line-height: 1.5;
   }
 
   .hint.error {
@@ -1091,18 +1123,25 @@
     word-break: break-word;
   }
 
+  /* The privacy notice: a block in the accent tint, edged with the palette
+     hue, and flat like every other surface on this screen. */
   .hint.privacy {
-    padding-top: 4px;
+    display: block;
+    padding: var(--space-4) var(--space-5);
+    border: 1px solid color-mix(in oklab, var(--p-hue) 24%, transparent);
+    border-radius: var(--radius-md);
+    background: var(--primary-surface);
   }
 
+  /* Flat: the raised shadow belongs to the settings screen's 保存 button. */
   .primary {
-    padding: 7px 16px;
+    padding: var(--space-3) var(--space-6);
     border: none;
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
     background: var(--primary);
     color: var(--primary-foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-sm);
     font-weight: 600;
     cursor: pointer;
   }
@@ -1113,13 +1152,13 @@
   }
 
   .secondary {
-    padding: 6px 12px;
-    border: 1px solid var(--input);
-    border-radius: 9px;
-    background: var(--background);
+    padding: var(--space-3) var(--space-5);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 

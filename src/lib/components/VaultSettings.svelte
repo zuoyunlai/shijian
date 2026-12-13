@@ -371,14 +371,15 @@
 </section>
 
 <style>
+  /* A settings group: one hairline edge, no blur. */
   .field {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--space-4);
     min-width: 0;
-    padding: 12px;
+    padding: var(--space-5);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     background: var(--card);
     color: var(--card-foreground);
   }
@@ -387,29 +388,40 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--space-4);
   }
 
   .label {
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  /* The group's own title: the one 15px line inside the card. */
+  .head > .label,
+  .field > .label:not(.batch-label) {
+    color: var(--foreground);
+    font-size: var(--text-lg);
+    font-weight: 600;
   }
 
   .batch-label {
-    padding-top: 4px;
+    padding-top: var(--space-2);
   }
 
+  /* The vault state is a badge, so it is the one place a pill is allowed. */
   .state {
-    padding: 1px 8px;
-    border-radius: 999px;
+    flex: none;
+    padding: var(--space-1) var(--space-4);
+    border-radius: var(--radius-pill);
     background: var(--panel);
     color: var(--muted-foreground);
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-weight: 600;
   }
 
   .state.locked {
-    background: color-mix(in oklab, var(--destructive) 12%, transparent);
+    background: var(--destructive-soft);
     color: var(--destructive);
   }
 
@@ -421,46 +433,51 @@
   .input {
     box-sizing: border-box;
     width: 100%;
-    padding: 8px 10px;
+    padding: var(--space-4) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 8px;
-    background: var(--background);
+    border-radius: var(--radius-sm);
+    background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-md);
   }
 
   .input:focus {
     border-color: var(--ring);
-    outline: 2px solid color-mix(in oklab, var(--ring) 24%, transparent);
+    outline: 2px solid color-mix(in oklab, var(--ring) 30%, transparent);
+    outline-offset: 2px;
   }
 
+  /* Two actions do not fit one 277px line in every state, so the row wraps
+     instead of clipping the second button. */
   .row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-4);
   }
 
+  /* A group inside a group: one step smaller than the card that holds it. */
   .change {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 8px;
-    border: 1px dashed var(--border);
-    border-radius: 10px;
+    gap: var(--space-4);
+    padding: var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
   }
 
   .toggle {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-4);
     color: var(--foreground);
-    font-size: 13px;
+    font-size: var(--text-md);
     cursor: pointer;
   }
 
   .toggle input {
+    flex: none;
     width: 16px;
     height: 16px;
     accent-color: var(--primary);
@@ -468,7 +485,8 @@
 
   .hint {
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
+    line-height: 1.5;
   }
 
   .hint.error {
@@ -486,18 +504,19 @@
   .confirm {
     flex: 1 1 100%;
     color: var(--destructive);
-    font-size: 12px;
+    font-size: var(--text-sm);
+    line-height: 1.5;
   }
 
   .primary {
     align-self: flex-start;
-    padding: 7px 16px;
+    padding: var(--space-3) var(--space-6);
     border: none;
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
     background: var(--primary);
     color: var(--primary-foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-sm);
     font-weight: 600;
     cursor: pointer;
   }
@@ -507,14 +526,15 @@
     cursor: default;
   }
 
+  /* Flat: the raised shadow belongs to the settings screen's 保存 button. */
   .secondary {
-    padding: 6px 12px;
-    border: 1px solid var(--input);
-    border-radius: 9px;
-    background: var(--background);
+    padding: var(--space-3) var(--space-5);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -524,7 +544,7 @@
   }
 
   .secondary.danger {
-    border-color: color-mix(in oklab, var(--destructive) 40%, var(--input));
+    border-color: var(--destructive);
     color: var(--destructive);
   }
 
@@ -535,12 +555,13 @@
   }
 
   .link {
-    padding: 4px 0;
+    padding: var(--space-2) 0;
     border: none;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--primary);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-sm);
     font-weight: 600;
     cursor: pointer;
   }
@@ -550,12 +571,13 @@
   }
 
   .ghost {
-    padding: 5px 8px;
+    padding: var(--space-3) var(--space-4);
     border: none;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
