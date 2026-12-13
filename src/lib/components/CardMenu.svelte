@@ -8,6 +8,7 @@
     duplicateNote,
     encryptNoteRecord,
     openNote,
+    openAiChatFor,
     saveNote,
     store,
     translateNote,
@@ -154,6 +155,12 @@
     void classifyNote(record.relPath);
   }
 
+  /** Straight to the assistant, already pointed at this card. */
+  function askAi(): void {
+    open = false;
+    void openAiChatFor(record.relPath);
+  }
+
   /** Open the note and translate it paragraph by paragraph in its editor. */
   function aiTranslate(): void {
     open = false;
@@ -243,6 +250,15 @@
             onclick={aiClassify}
           >
             {t("cardMenu.aiClassify")}
+          </button>
+          <button
+            type="button"
+            class="item"
+            role="menuitem"
+            disabled={busy}
+            onclick={askAi}
+          >
+            {t("cardMenu.askAi")}
           </button>
           <button
             type="button"

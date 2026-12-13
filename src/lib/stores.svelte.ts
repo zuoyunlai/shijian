@@ -702,6 +702,32 @@ export async function refreshAiStatus(): Promise<void> {
   }
 }
 
+/**
+ * Open the assistant already pointed at one note.
+ *
+ * The card menu can ask about a card without opening its editor first, so the
+ * context is set from the path rather than from `editingPath`. Any previous
+ * transcript belongs to the old target and is dropped.
+ */
+export async function openAiChatFor(relPath: string): Promise<void> {
+  store.error = null;
+  try {
+    await editorFlush?.();
+  } catch (error) {
+    store.error = describeError(error);
+    return;
+  }
+  if (
+    store.ai.context.kind !== "note" ||
+    store.ai.context.relPath !== relPath
+  ) {
+    clearAiChat();
+  }
+  store.ai.context = { kind: "note", relPath, searchPaths: [] };
+  store.screen = "ai";
+  await refreshAiStatus();
+}
+
 /** Flush the open editor, then open the AI screen. */
 export async function openAi(): Promise<void> {
   store.error = null;

@@ -71,6 +71,7 @@ const dict = {
     category: { zh: "分类", en: "Category" },
     categoryAuto: { zh: "自动判断", en: "Automatic" },
     aiClassify: { zh: "AI 判断", en: "AI classify" },
+    askAi: { zh: "问 AI", en: "Ask AI" },
     translate: { zh: "翻译", en: "Translate" },
     delete: { zh: "删除", en: "Delete" },
   },
