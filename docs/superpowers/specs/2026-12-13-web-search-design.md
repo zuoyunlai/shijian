@@ -149,6 +149,30 @@ OpenRouter ───→ 又一条：同一个 /chat/completions，靠模型名�
 需要说明的是：**路线 B 与 C 在工程上很接近**——都是"拾笺先拿到搜索结果，再组装进上下文"，
 区别只在搜索接口由谁提供。所以实现 B 时，C 几乎是附赠的。
 
+### 一条已经不可行的路线：直接调搜索引擎
+
+「为什么不用 Bing / Google / 百度 直接搜？」这个问题有明确答案，而且答案随时间变坏：
+**三家的官方原始搜索接口目前都不能用了**——Bing 与 Google 已关停或有明确关停日，百度未见官方开放接口。
+
+| 引擎 | 官方搜索 API 现状 | 证据 |
+|---|---|---|
+| **Bing** | **2025-08-11 完全下线**，含 Bing Custom Search，不再接受新客户。官方建议改用 Grounding with Bing Search，但那是 Azure AI Agents 内部的能力，不是独立搜索 API——接入要背整套 Azure 智能体框架 | [微软生命周期公告](https://learn.microsoft.com/en-us/lifecycle/announcements/bing-search-api-retirement) |
+| **Google** | Custom Search JSON API：**2026-01-20 起对新客户关闭**，**2027-01-01 对所有人关停**。即使今天申请通过，接入代码也会在数周后作废。替代品是**仅限合作伙伴**的全网搜索 API，需审批 | [Google 官方博客](https://programmablesearchengine.googleblog.com/2026/01/updates-to-our-web-search-products.html)，另有 [SearchEngineWatch](https://searchenginewatch.com/google-details-partner-only-search-api-as-custom-search-nears-shutdown/) 与 [PacketStream](https://packetstream.io/custom-search-api-shutdown/) 交叉印证 |
+| **百度** | **未查到官方对外开放的网页搜索接口**。对外能力主要走千帆（模型侧，属路线 A 那一类）与商业合作渠道 | 多轮检索仅返回 baidu.com 首页，无 API 文档 |
+
+**行业方向是一致的**：搜索引擎在收缩对外提供的原始结果接口，把搜索能力收进自家 AI 产品
+（Bing 导向 Azure AI Agents，Google 导向合作伙伴计划）。这意味着「直接调搜索引擎」不是暂时不便，
+而是正在永久退场。
+
+因此路线 A（厂商服务端搜索）不是权宜之计，而是**目前唯一同时满足「稳定」「零配置」「合法」的路径**。
+
+若将来确实需要拾笺自己搜（阶段 3），剩下的选项是**专门的搜索 API 提供商**
+（Tavily / Exa / Brave Search API / Serper / 自建 SearXNG）。
+**这几家的当前定价与免费额度在本文写作时未核实**，接入前必须查官方定价页——
+本文已经用 Bing 与 Google 的案例证明，「某个 API 还活着」这种事不能凭印象判断。
+
+**抓 HTML 仍是不可选项**，理由见第六节。
+
 ## 五、规划：三个阶段，每阶段独立可交付
 
 ### 阶段 0：透明化与能力表（低成本，建议立即做）
@@ -257,3 +281,6 @@ OpenAI Responses API 与 Anthropic Messages API 都是**与现有 `/chat/complet
 - 计费数字来自官方定价页，可能变动，实现前需复核
 - 第三节的参考实现：读的是**本机安装的源码** `%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-free-search`
   （v1.0.10，MIT），不是 README——GitHub 页面在本次抓取时超时，源码比二手描述更可靠
+- 搜索引擎现状（第四节「已不可行」小节）：Bing 依据微软生命周期公告、Google 依据其官方博客并用两家独立报道交叉印证。
+  **百度是「未查到」，不是「确认没有」**——本文不断言百度不存在此类接口，只记录本次未找到官方文档
+- 专门的搜索 API（Tavily / Exa / Brave / Serper / SearXNG）**定价与可用性未核实**，接入前须查官方定价页
