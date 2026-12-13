@@ -520,6 +520,17 @@ const dict = {
     retry: { zh: "重试", en: "Retry" },
     cancel: { zh: "取消", en: "Cancel" },
   },
+  updates: {
+    title: { zh: "更新", en: "Updates" },
+    check: { zh: "检查更新", en: "Check for updates" },
+    checking: { zh: "检查中…", en: "Checking…" },
+    current: { zh: (v: string) => `已是最新版本（${v}）`, en: (v: string) => `Up to date (${v})` },
+    available: { zh: (v: string) => `发现新版本 ${v}`, en: (v: string) => `Version ${v} is available` },
+    install: { zh: "下载并安装", en: "Download and install" },
+    installing: { zh: "正在下载安装…", en: "Downloading and installing…" },
+    installed: { zh: (v: string) => `已安装 ${v}，重启后生效`, en: (v: string) => `${v} installed — it takes effect after a restart` },
+    hint: { zh: "更新包会先校验签名再安装；下载不覆盖你的便签数据。", en: "The update is signature-checked before installing, and never touches your notes." },
+  },
   ipc: {
     pickDirTitle: { zh: "选择数据目录", en: "Choose data directory" },
   },

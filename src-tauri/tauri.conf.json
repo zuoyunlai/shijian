@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "拾笺",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "identifier": "com.suishouji.panel",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -44,6 +44,15 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE2OTFCNDJERDEyNENEMzMKUldRenpTVFJMYlNSRmxsZ1MwZG4vQ0VJelppSVRSYlpFWWJxNlRrZVh6dVZLNlA4RisraFF3eEsK",
+      "endpoints": [
+        "https://github.com/zuoyunlai/shijian/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

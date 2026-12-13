@@ -105,6 +105,7 @@ jobs:
             rust_targets: ""
             artifact: windows-installer
             path: src-tauri/target/release/bundle/nsis/*.exe
+            update_path: src-tauri/target/release/bundle/**/*.exe.sig
           - name: linux
             os: ubuntu-22.04
             bundles: deb,appimage
@@ -114,6 +115,7 @@ jobs:
             path: |
               src-tauri/target/release/bundle/deb/*.deb
               src-tauri/target/release/bundle/appimage/*.AppImage
+            update_path: src-tauri/target/release/bundle/**/*.sig
           - name: macos
             os: macos-latest
             bundles: dmg
@@ -122,6 +124,7 @@ jobs:
             rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
             artifact: macos-dmg
             path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            update_path: src-tauri/target/universal-apple-darwin/release/bundle/**/*.sig
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux dependencies
@@ -140,18 +143,45 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Prepare updater signing
+        id: updater
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            echo "args=" >> "$GITHUB_OUTPUT"
+          else
+            # No key available: build without updater artifacts rather than
+            # failing. Tag builds always have the secret, and the release job
+            # asserts the manifest is present.
+            echo '{"bundle":{"createUpdaterArtifacts":false}}' > updater-off.json
+            echo "args=--config updater-off.json" >> "$GITHUB_OUTPUT"
+          fi
       - name: Build bundles
         env:
           # LTO + single codegen unit is great for a local release build but
           # takes far too long on hosted runners; keep it off in CI only.
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-        run: npm run tauri build -- --bundles ${{ matrix.bundles }} ${{ matrix.extra }}
+          # Updater signing: Tauri writes a .sig next to every bundle, and the
+          # running app refuses to install anything its embedded public key
+          # cannot verify. Without these the artifacts cannot auto-update.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri build -- --bundles ${{ matrix.bundles }} ${{ matrix.extra }} ${{ steps.updater.outputs.args }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.path }}
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-update
+          path: ${{ matrix.update_path }}
+          # Unsigned pushes produce none of these; the release job checks for
+          # them where it matters.
+          if-no-files-found: ignore
 
   release:
     name: release
@@ -170,7 +200,7 @@ jobs:
       - name: Normalize asset names
         run: |
           mkdir -p dist
-          find artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' \) | while read -r f; do
+          find artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.sig' \) | while read -r f; do
             base=$(basename "$f")
             # GitHub strips non-ASCII characters from release asset names;
             # rename to shijian_<version>_<arch>.<ext> before uploading.
@@ -192,6 +222,24 @@ jobs:
             const section = next === -1 ? rest : rest.slice(0, next);
             fs.writeFileSync('release-body.md', section.trim() + '\n');
           " "$VERSION"
+      - name: Build the updater manifest
+        # `tauri build` signs the installers but does not write latest.json;
+        # the app polls releases/latest/download/latest.json, so it is built
+        # here from the signatures that shipped. This exits non-zero when no
+        # signed installer is present, which is the signal to stop the release.
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          node scripts/make-latest-json.mjs \
+            --version "$VERSION" \
+            --dir dist \
+            --repo "$GITHUB_REPOSITORY" \
+            --notes release-body.md
+          # The updater endpoint is .../latest/download/latest.json; a release
+          # missing it silently breaks every installed copy's update check.
+          test -f dist/latest.json || {
+            echo "::error::dist/latest.json missing — the updater endpoint would 404"
+            exit 1
+          }
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:

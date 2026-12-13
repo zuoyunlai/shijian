@@ -18,6 +18,12 @@
   } from "$lib/stores.svelte";
   import { PALETTES, paletteAccent, THEME_MODES, paletteLabel, themeModeLabel } from "$lib/theme";
   import { t, locale, setLocale, type Locale } from "$lib/i18n.svelte";
+  import {
+    checkForUpdate,
+    installPendingUpdate,
+    updateStatusText,
+    type UpdateStatus,
+  } from "$lib/updates";
 
   const dataDir = $derived(
     store.settings
@@ -41,6 +47,35 @@
   let showTrash = $state(false);
   /** The Windows Sticky Notes import screen replaces the settings form. */
   let showImport = $state(false);
+  let updaterState = $state<UpdateStatus>({ kind: "idle" });
+  let busyUpdating = $state(false);
+
+  /**
+   * Checks the release endpoint, and installs the update if the user asks.
+   *
+   * Downloading and installing never restarts the app on its own: the new
+   * build takes effect at the next launch.
+   */
+  async function runUpdateCheck(): Promise<void> {
+    if (busyUpdating) return;
+    busyUpdating = true;
+    updaterState = { kind: "checking" };
+    updaterState = await checkForUpdate();
+    busyUpdating = false;
+  }
+
+  async function applyUpdate(): Promise<void> {
+    if (busyUpdating) return;
+    busyUpdating = true;
+    const target = updaterState;
+    updaterState =
+      target.kind === "available"
+        ? { kind: "installing", version: target.version }
+        : target;
+    updaterState = await installPendingUpdate();
+    busyUpdating = false;
+  }
+
   /** Trash retention in days; 0 keeps trashed notes forever. */
   let trashPurgeDays = $state(0);
 
@@ -308,7 +343,43 @@
       >
         {t("settings.changeDir")}
       </button>
-      <div class="actions">
+      <section class="field">
+    <span class="label">{t("updates.title")}</span>
+    <div class="row">
+      <button
+        type="button"
+        class="secondary"
+        disabled={busyUpdating}
+        onclick={() => void runUpdateCheck()}
+      >
+        {busyUpdating && updaterState.kind === "checking"
+          ? t("updates.checking")
+          : t("updates.check")}
+      </button>
+      {#if updaterState.kind === "available"}
+        <button
+          type="button"
+          class="primary"
+          disabled={busyUpdating}
+          onclick={() => void applyUpdate()}
+        >
+          {t("updates.install")}
+        </button>
+      {/if}
+    </div>
+    {#if updaterState.kind !== "idle"}
+      <span
+        class="hint"
+        class:error={updaterState.kind === "failed"}
+        class:success={updaterState.kind === "installed"}
+      >
+        {updateStatusText(updaterState)}
+      </span>
+    {/if}
+    <span class="hint">{t("updates.hint")}</span>
+  </section>
+
+  <div class="actions">
         <button
           type="button"
           class="secondary"
