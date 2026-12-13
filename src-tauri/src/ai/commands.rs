@@ -275,7 +275,7 @@ fn status(state: &AppState) -> AiStatus {
     let fast_notice_accepted = fast
         .as_ref()
         .is_some_and(|cfg| ai.notice_accepted(&cfg.provider, &cfg.base_url));
-    let support = crate::ai::capability::search_support(&ai.provider, &ai.base_url);
+    let support = crate::ai::capability::search_support(&ai.provider, &ai.base_url, &ai.model);
     AiStatus {
         enabled: ai.enabled,
         provider: ai.provider,
@@ -475,6 +475,7 @@ pub async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
         max_tokens: 16,
         tools: None,
         disable_thinking: false,
+        extra_body: &[],
     })
     .await
     .map_err(|err| err.to_string())?;
@@ -527,7 +528,7 @@ async fn send_chat(
     temperature: f32,
     max_tokens: u32,
 ) -> Result<client::ChatReply, String> {
-    send_chat_with_tools(role, key, messages, temperature, max_tokens, None).await
+    send_chat_with_tools(role, key, messages, temperature, max_tokens, None, &[]).await
 }
 
 /// 同上，但可以声明服务端工具（联网搜索 / 读链接）。
@@ -538,6 +539,7 @@ async fn send_chat_with_tools(
     temperature: f32,
     max_tokens: u32,
     tools: Option<&[serde_json::Value]>,
+    extra_body: &[(&str, serde_json::Value)],
 ) -> Result<client::ChatReply, String> {
     let api_key = key
         .as_ref()
@@ -559,6 +561,7 @@ async fn send_chat_with_tools(
                 .iter()
                 .any(|tool| tool["type"] == "deepseek_web_search")
         }),
+        extra_body,
     })
     .await
     .map_err(|err| err.to_string())
@@ -606,16 +609,24 @@ pub async fn ai_chat(
 
     // 只有实现了适配器的服务商才认服务端工具；别家会直接 400，所以按能力表
     // 判断而不是看设置。
-    let kind = crate::ai::capability::search_kind(&cfg.provider, &cfg.base_url);
+    let kind = crate::ai::capability::search_kind(&cfg.provider, &cfg.base_url, &cfg.model);
     let enable_web = web.unwrap_or(false) && kind != crate::ai::capability::SearchKind::None;
-    let tools = crate::ai::capability::tools_for(kind);
+    let declaration = if enable_web {
+        crate::ai::capability::declaration_for(kind)
+    } else {
+        crate::ai::capability::Declaration::default()
+    };
+    // 能力表说能搜、但这家其实什么都没声明时，就别假装在联网。
+    let searching = !declaration.is_empty();
+    let tools = declaration.tools;
     let reply = send_chat_with_tools(
         &cfg,
         &key,
         &request,
         0.5,
         1024,
-        enable_web.then_some(tools.as_slice()),
+        searching.then_some(tools.as_slice()),
+        &declaration.body,
     )
     .await?;
     Ok(AiReply {

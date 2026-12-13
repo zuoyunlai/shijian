@@ -7,8 +7,13 @@
 //!
 //! Two things are deliberately kept apart:
 //!   * [`search_support`] answers "is the switch meaningful", which the UI shows;
-//!   * [`tools_for`] answers "what do I put in `tools`", which only the request
-//!     builder cares about.
+//!   * [`declaration_for`] answers "what goes into the request", which only the
+//!     request builder cares about.
+//!
+//! The declaration has two channels because providers genuinely differ: DeepSeek
+//! and 智谱 want a `tools` array, while 百炼 wants top-level body fields and would
+//! reject a `tools` entry it does not understand. Modelling only `tools` would
+//! have forced Qwen's shape into a hole it does not fit.
 //!
 //! The field is deliberately not called `free`: an external implementation this
 //! project studied removed exactly such a flag after it turned out to mean "no
@@ -23,7 +28,7 @@ pub const REASON_NOT_NATIVE: &str = "ai.webUnsupportedProvider";
 /// A locally hosted model has no search to turn on.
 pub const REASON_LOCAL_MODEL: &str = "ai.webUnsupportedLocal";
 
-/// Who runs the search, which is also which tool shape to declare.
+/// Who runs the search, which also decides how to ask for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchKind {
     None,
@@ -31,6 +36,24 @@ pub enum SearchKind {
     DeepSeek,
     /// 智谱的服务端工具（带一整套子参数）。
     Zhipu,
+    /// 百炼：顶层 `enable_search`，不是 `tools`。
+    Qwen,
+}
+
+/// How to ask one provider for a search. Either channel may be empty.
+#[derive(Debug, Default, PartialEq)]
+pub struct Declaration {
+    /// Server-side tools to put in `tools`. Empty means "do not send `tools`".
+    pub tools: Vec<Value>,
+    /// Top-level request-body fields. Empty means "send nothing extra".
+    pub body: Vec<(&'static str, Value)>,
+}
+
+impl Declaration {
+    /// Whether this declaration asks for anything at all.
+    pub fn is_empty(&self) -> bool {
+        self.tools.is_empty() && self.body.is_empty()
+    }
 }
 
 /// The capability of one provider, in the shape the UI needs.
@@ -54,23 +77,37 @@ fn is_zhipu(base_url: &str) -> bool {
     base_url.to_ascii_lowercase().contains("bigmodel.cn")
 }
 
+/// 百炼的 OpenAI 兼容基址，例如
+/// `https://dashscope.aliyuncs.com/compatible-mode/v1`。
+fn is_dashscope(base_url: &str) -> bool {
+    let url = base_url.to_ascii_lowercase();
+    url.contains("dashscope") || url.contains("aliyuncs.com/compatible-mode")
+}
+
 /// Which server-side search this connection can use.
 ///
-/// The base URL is part of the answer because 智谱 isn't one of the built-in
-/// providers: users reach it through 自定义 + a URL, so provider alone would say
-/// "custom" forever and the switch could never turn on.
-pub fn search_kind(provider: &str, base_url: &str) -> SearchKind {
+/// The base URL and the model are both part of the answer:
+///   * 智谱 and 百炼 are not built-in providers, so people reach them through
+///     自定义 plus a URL — provider alone would say "custom" forever;
+///   * 百炼 hosts other vendors' models too, and its own support matrix shows
+///     that `enable_search` applies to the Qwen family but not to GLM or Kimi
+///     models served from the same endpoint. Sending it to the wrong model there
+///     is not supported, so the model name has to be checked as well.
+pub fn search_kind(provider: &str, base_url: &str, model: &str) -> SearchKind {
     match provider {
         "deepseek" => SearchKind::DeepSeek,
         "custom" if is_zhipu(base_url) => SearchKind::Zhipu,
+        "custom" if is_dashscope(base_url) && model.to_ascii_lowercase().starts_with("qwen") => {
+            SearchKind::Qwen
+        }
         _ => SearchKind::None,
     }
 }
 
 /// Whether `search_kind` is more than [`SearchKind::None`], with a reason when
 /// it isn't.
-pub fn search_support(provider: &str, base_url: &str) -> SearchSupport {
-    match search_kind(provider, base_url) {
+pub fn search_support(provider: &str, base_url: &str, model: &str) -> SearchSupport {
+    match search_kind(provider, base_url, model) {
         SearchKind::None if provider == "ollama" => SearchSupport {
             native: false,
             reason: REASON_LOCAL_MODEL,
@@ -86,7 +123,8 @@ pub fn search_support(provider: &str, base_url: &str) -> SearchSupport {
             reason: "",
             reports_count: true,
         },
-        SearchKind::Zhipu => SearchSupport {
+        // 智谱与百炼都不在回复里给出「搜了几次」，所以界面不能替它们下"没搜"的结论。
+        SearchKind::Zhipu | SearchKind::Qwen => SearchSupport {
             native: true,
             reason: "",
             reports_count: false,
@@ -94,29 +132,42 @@ pub fn search_support(provider: &str, base_url: &str) -> SearchSupport {
     }
 }
 
-/// The `tools` array to declare, per provider.
+/// The request additions to send, per provider.
 ///
-/// Both shapes are copied from the providers' own documentation rather than
+/// Every shape here is copied from the provider's own documentation rather than
 /// inferred; this project has already paid for guessing at an API.
-pub fn tools_for(kind: SearchKind) -> Vec<Value> {
+pub fn declaration_for(kind: SearchKind) -> Declaration {
     match kind {
-        SearchKind::None => Vec::new(),
-        SearchKind::DeepSeek => vec![
-            json!({"type": "deepseek_web_search", "name": "deepseek_web_search"}),
-            json!({"type": "deepseek_read_url", "name": "deepseek_read_url"}),
-        ],
+        SearchKind::None => Declaration::default(),
+        SearchKind::DeepSeek => Declaration {
+            tools: vec![
+                json!({"type": "deepseek_web_search", "name": "deepseek_web_search"}),
+                json!({"type": "deepseek_read_url", "name": "deepseek_read_url"}),
+            ],
+            body: Vec::new(),
+        },
         // 智谱文档示例：`enable` / `search_result` / `count` 都是字符串而不是布尔或数字。
         // `search_pro` 是多引擎协作档位（0.03 元/次），比 `search_std`（0.01）贵，
-        // 但空结果率明显更低——对一个“帮我查一下”的按钮来说，空结果比多花两分钱糟。
-        SearchKind::Zhipu => vec![json!({
-            "type": "web_search",
-            "web_search": {
-                "enable": "True",
-                "search_engine": "search_pro",
-                "search_result": "True",
-                "count": "5",
-            }
-        })],
+        // 但空结果率明显更低——对一个「帮我查一下」的按钮来说，空结果比多花两分钱糟。
+        SearchKind::Zhipu => Declaration {
+            tools: vec![json!({
+                "type": "web_search",
+                "web_search": {
+                    "enable": "True",
+                    "search_engine": "search_pro",
+                    "search_result": "True",
+                    "count": "5",
+                }
+            })],
+            body: Vec::new(),
+        },
+        // 百炼只声明 `enable_search`：这是文档里明确写着的那一个开关。
+        // `search_options` 的子字段（策略、强制搜索等）本文没有逐字取到 schema，
+        // 按「不凭记忆实现第三方 API」的规矩先不写——默认策略已经能搜。
+        SearchKind::Qwen => Declaration {
+            tools: Vec::new(),
+            body: vec![("enable_search", json!(true))],
+        },
     }
 }
 
@@ -124,18 +175,23 @@ pub fn tools_for(kind: SearchKind) -> Vec<Value> {
 mod tests {
     use super::*;
 
+    const DEEPSEEK_URL: &str = "https://api.deepseek.com/v1";
+    const ZHIPU_URL: &str = "https://open.bigmodel.cn/api/paas/v4";
+    const DASHSCOPE_URL: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+
     #[test]
     fn only_providers_with_an_adapter_claim_search() {
-        assert!(search_support("deepseek", "https://api.deepseek.com/v1").native);
-        assert!(search_support("custom", "https://open.bigmodel.cn/api/paas/v4").native);
-        for (provider, base) in [
-            ("openai", "https://api.openai.com/v1"),
-            ("siliconflow", "https://api.siliconflow.cn/v1"),
-            ("ollama", "http://localhost:11434/v1"),
-            ("custom", "https://example.com/v1"),
+        assert!(search_support("deepseek", DEEPSEEK_URL, "deepseek-chat").native);
+        assert!(search_support("custom", ZHIPU_URL, "glm-4-air").native);
+        assert!(search_support("custom", DASHSCOPE_URL, "qwen-plus").native);
+        for (provider, base, model) in [
+            ("openai", "https://api.openai.com/v1", "gpt-4o"),
+            ("siliconflow", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3"),
+            ("ollama", "http://localhost:11434/v1", "llama3"),
+            ("custom", "https://example.com/v1", "anything"),
         ] {
             assert!(
-                !search_support(provider, base).native,
+                !search_support(provider, base, model).native,
                 "{provider} must not claim search until its adapter exists"
             );
         }
@@ -144,7 +200,7 @@ mod tests {
     #[test]
     fn every_unsupported_provider_carries_a_reason() {
         for (provider, base) in [("openai", ""), ("siliconflow", ""), ("custom", ""), ("", "")] {
-            let support = search_support(provider, base);
+            let support = search_support(provider, base, "");
             assert!(!support.native);
             assert!(!support.reason.is_empty(), "{provider} must explain itself");
         }
@@ -152,61 +208,87 @@ mod tests {
 
     #[test]
     fn a_local_model_says_so_instead_of_blaming_the_provider() {
-        assert_eq!(
-            search_support("ollama", "http://localhost:11434/v1").reason,
-            REASON_LOCAL_MODEL
-        );
-        assert_eq!(
-            search_support("openai", "https://api.openai.com/v1").reason,
-            REASON_NOT_NATIVE
-        );
+        let local = search_support("ollama", "http://localhost:11434/v1", "llama3");
+        assert_eq!(local.reason, REASON_LOCAL_MODEL);
+        let remote = search_support("openai", "https://api.openai.com/v1", "gpt-4o");
+        assert_eq!(remote.reason, REASON_NOT_NATIVE);
     }
 
     #[test]
     fn a_custom_endpoint_is_matched_by_address_not_by_provider_name() {
-        // 用户把智谱地址填进「自定义」时，能力必须认出来。
         assert_eq!(
-            search_kind("custom", "https://open.bigmodel.cn/api/paas/v4"),
+            search_kind("custom", "https://open.bigmodel.cn/api/paas/v4", "glm-4-air"),
             SearchKind::Zhipu
         );
-        // 反过来，随便一个自定义地址不能被误判。
         assert_eq!(
-            search_kind("custom", "https://api.example.com/v1"),
+            search_kind("custom", "https://dashboard.example.com/v1", "x"),
+            SearchKind::None
+        );
+        assert_eq!(
+            search_kind("custom", "https://Open.BigModel.CN/api/paas/v4", "glm-4-air"),
+            SearchKind::Zhipu
+        );
+    }
+
+    #[test]
+    fn dashscope_needs_a_qwen_model_because_it_hosts_other_vendors_too() {
+        // 同一个端点上也跑 GLM 与 Kimi，`enable_search` 对它们不受支持。
+        assert_eq!(
+            search_kind("custom", DASHSCOPE_URL, "qwen-plus"),
+            SearchKind::Qwen
+        );
+        assert_eq!(
+            search_kind("custom", DASHSCOPE_URL, "glm-5.2"),
+            SearchKind::None
+        );
+        assert_eq!(
+            search_kind("custom", DASHSCOPE_URL, "kimi-k3"),
             SearchKind::None
         );
         // 大小写不应影响判断。
         assert_eq!(
-            search_kind("custom", "https://Open.BigModel.CN/api/paas/v4"),
-            SearchKind::Zhipu
+            search_kind("custom", DASHSCOPE_URL, "Qwen-Max"),
+            SearchKind::Qwen
         );
     }
 
     #[test]
-    fn only_a_provider_that_reports_counts_may_be_called_silent() {
-        // DeepSeek 报次数，所以「0 次」是真的没搜；智谱不报，界面不能替它下结论。
-        assert!(search_support("deepseek", "https://api.deepseek.com/v1").reports_count);
-        assert!(!search_support("custom", "https://open.bigmodel.cn/api/paas/v4").reports_count);
-        assert!(!search_support("ollama", "http://localhost:11434/v1").reports_count);
-    }
-
-    #[test]
     fn zhipu_tools_use_strings_because_their_docs_do() {
-        let tools = tools_for(SearchKind::Zhipu);
-        assert_eq!(tools.len(), 1);
-        let web = &tools[0]["web_search"];
-        // 文档示例里 enable / search_result / count 都是字符串；写成布尔会被拒。
+        let declared = declaration_for(SearchKind::Zhipu);
+        assert_eq!(declared.tools.len(), 1);
+        let web = &declared.tools[0]["web_search"];
         assert_eq!(web["enable"], json!("True"));
         assert_eq!(web["search_result"], json!("True"));
         assert_eq!(web["count"], json!("5"));
-        assert_eq!(tools[0]["type"], json!("web_search"));
+        assert_eq!(declared.tools[0]["type"], json!("web_search"));
+        assert!(declared.body.is_empty());
     }
 
     #[test]
     fn deepseek_declares_two_tools_and_nobody_else_declares_ours() {
-        let deepseek = tools_for(SearchKind::DeepSeek);
-        assert_eq!(deepseek.len(), 2);
-        assert_eq!(deepseek[0]["type"], json!("deepseek_web_search"));
-        assert_eq!(deepseek[1]["type"], json!("deepseek_read_url"));
-        assert!(tools_for(SearchKind::None).is_empty());
+        let deepseek = declaration_for(SearchKind::DeepSeek);
+        assert_eq!(deepseek.tools.len(), 2);
+        assert_eq!(deepseek.tools[0]["type"], json!("deepseek_web_search"));
+        assert_eq!(deepseek.tools[1]["type"], json!("deepseek_read_url"));
+        assert!(declaration_for(SearchKind::None).is_empty());
+    }
+
+    #[test]
+    fn qwen_asks_with_a_body_field_and_no_tools() {
+        let declared = declaration_for(SearchKind::Qwen);
+        // 百炼不认我们给 DeepSeek 写的那些 tools，发了会 400。
+        assert!(declared.tools.is_empty());
+        assert_eq!(declared.body.len(), 1);
+        assert_eq!(declared.body[0].0, "enable_search");
+        assert_eq!(declared.body[0].1, json!(true));
+        assert!(!declared.is_empty());
+    }
+
+    #[test]
+    fn only_a_provider_that_reports_counts_may_be_called_silent() {
+        assert!(search_support("deepseek", DEEPSEEK_URL, "deepseek-chat").reports_count);
+        assert!(!search_support("custom", ZHIPU_URL, "glm-4-air").reports_count);
+        assert!(!search_support("custom", DASHSCOPE_URL, "qwen-plus").reports_count);
+        assert!(!search_support("ollama", "http://localhost:11434/v1", "llama3").reports_count);
     }
 }

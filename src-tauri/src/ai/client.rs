@@ -86,6 +86,7 @@ pub fn build_request(
     max_tokens: u32,
     tools: Option<&[serde_json::Value]>,
     disable_thinking: bool,
+    extra_body: &[(&str, serde_json::Value)],
 ) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": model,
@@ -98,6 +99,10 @@ pub fn build_request(
     }
     if disable_thinking {
         body["thinking"] = serde_json::json!({"type": "disabled"});
+    }
+    // 百炼这类厂商把搜索开关放在请求体顶层，而不是 `tools` 里。
+    for (key, value) in extra_body {
+        body[*key] = value.clone();
     }
     body
 }
@@ -203,6 +208,8 @@ pub struct ChatParams<'a> {
     /// 会变成“深度搜索”（反复搜索、开页、页内查找，最多约 20 步），一次问答能
     /// 拖到一两分钟。联网只要单次搜索，所以这里显式关掉。
     pub disable_thinking: bool,
+    /// 顶层请求体补丁（百炼的 `enable_search` 等）。空表示不追加任何字段。
+    pub extra_body: &'a [(&'a str, serde_json::Value)],
 }
 
 /// POST 到 `{base_url}/chat/completions`。`api_key` 为 `None`（如 Ollama）时
@@ -217,8 +224,11 @@ pub async fn chat(params: ChatParams<'_>) -> Result<ChatReply, AiError> {
         max_tokens,
         tools,
         disable_thinking,
+        extra_body,
     } = params;
-    let timeout = if tools.is_some() {
+    // 搜索可能由工具触发，也可能由请求体字段触发（百炼），两者都要放宽超时。
+    let searching = tools.is_some() || !extra_body.is_empty();
+    let timeout = if searching {
         WEB_TIMEOUT_SECS
     } else {
         TIMEOUT_SECS
@@ -235,6 +245,7 @@ pub async fn chat(params: ChatParams<'_>) -> Result<ChatReply, AiError> {
         max_tokens,
         tools,
         disable_thinking,
+        extra_body,
     ));
     if let Some(key) = api_key {
         request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"));
@@ -286,13 +297,30 @@ mod tests {
             role: "user".into(),
             content: "hi".into(),
         }];
-        let req = build_request("m1", &msgs, 0.2, 64, None, false);
+        let req = build_request("m1", &msgs, 0.2, 64, None, false, &[]);
         assert_eq!(req["model"], "m1");
         assert_eq!(req["messages"][0]["role"], "user");
         assert_eq!(req["temperature"], 0.2);
         assert_eq!(req["max_tokens"], 64);
         // No tools unless the caller declares them.
         assert!(req.get("tools").is_none());
+    }
+
+    #[test]
+    fn extra_body_fields_land_at_the_top_level() {
+        let msgs = vec![ChatMessage {
+            role: "user".into(),
+            content: "hi".into(),
+        }];
+        // 百炼把搜索开关放在顶层；放错层级（塞进 tools）会被拒。
+        let extra = [("enable_search", serde_json::json!(true))];
+        let req = build_request("qwen-plus", &msgs, 0.2, 64, None, false, &extra);
+        assert_eq!(req["enable_search"], serde_json::json!(true));
+        assert!(req.get("tools").is_none(), "no tools should be sent");
+
+        // 不搜索时不能留下 false 或空对象的痕迹。
+        let plain = build_request("qwen-plus", &msgs, 0.2, 64, None, false, &[]);
+        assert!(plain.get("enable_search").is_none());
     }
 
     #[test]
@@ -305,7 +333,7 @@ mod tests {
             "type": "deepseek_web_search",
             "name": "deepseek_web_search",
         })];
-        let req = build_request("deepseek-flash", &msgs, 0.2, 64, Some(&tools), true);
+        let req = build_request("deepseek-flash", &msgs, 0.2, 64, Some(&tools), true, &[]);
         assert_eq!(req["model"], "deepseek-flash");
         assert_eq!(req["tools"][0]["type"], "deepseek_web_search");
         // Thinking has to be switched off explicitly, otherwise the service runs
@@ -396,6 +424,7 @@ mod tests {
             max_tokens: 16,
             tools: None,
             disable_thinking: false,
+            extra_body: &[],
         }))
         .unwrap();
         assert_eq!(reply.content, "pong");
