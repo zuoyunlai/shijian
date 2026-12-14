@@ -18,11 +18,45 @@ impl Core {
     }
 
     /// Re-derives category, normalized body and content hash for every file.
+    ///
+    /// This is a reconciliation, not a blind replace: a file that exists but
+    /// cannot be read this round (cloud placeholder, transient IO error,
+    /// invalid UTF-8) keeps its previous index row instead of disappearing
+    /// from the list. Files that are gone do drop out.
     pub fn rebuild_index(&mut self) {
-        let (loaded, _skipped) = self.store.load_all();
-        let rows: Vec<(String, Note, String, String, String)> = loaded
+        self.rebuild_index_inner(true);
+    }
+
+    /// Rebuilds from the readable files only. Used when the data root changed:
+    /// rows from the old root must not survive, even for a path that happens
+    /// to exist under the new root but is unreadable.
+    pub(super) fn rebuild_index_full(&mut self) {
+        self.rebuild_index_inner(false);
+    }
+
+    fn rebuild_index_inner(&mut self, preserve_unreadable: bool) {
+        if !self.store.notes_dir_readable() {
+            // Replacing the index with an empty scan would present "all notes
+            // deleted". Keep the last known state until the directory is
+            // readable again.
+            eprintln!("便签目录暂时无法读取，保留现有索引");
+            return;
+        }
+        if preserve_unreadable && !self.store.notes_dir_exists() && !self.index.list(1).is_empty() {
+            // The folder is gone right now but the index knows about notes
+            // (an unmounted cloud drive, a moved folder). Do not erase those
+            // rows: a missing directory is indistinguishable from "the drive
+            // has not been mounted yet".
+            eprintln!("便签目录不存在，保留现有索引");
+            return;
+        }
+
+        let (loaded, skipped) = self.store.load_all();
+        let mut loaded_paths: HashSet<String> = HashSet::with_capacity(loaded.len());
+        let mut rows: Vec<(String, Note, String, String, String)> = loaded
             .into_iter()
             .map(|loaded_note| {
+                loaded_paths.insert(loaded_note.rel_path.clone());
                 let mut note = loaded_note.note;
                 // Encrypted bodies never reach SQLite, not even in a rebuild:
                 // the row keeps its metadata and a per-note sentinel hash so
@@ -44,6 +78,30 @@ impl Core {
                 (loaded_note.rel_path, note, category, norm_body, hash)
             })
             .collect();
+
+        if preserve_unreadable && !skipped.is_empty() {
+            let skipped_paths: HashSet<&str> =
+                skipped.iter().map(|file| file.rel_path.as_str()).collect();
+            // Only files that still exist but could not be read this round
+            // keep their row. A row whose file is gone (deleted or renamed
+            // outside the app) must not survive.
+            for indexed in self.index.list_all() {
+                if loaded_paths.contains(&indexed.rel_path)
+                    || !skipped_paths.contains(indexed.rel_path.as_str())
+                {
+                    continue;
+                }
+                let norm_body = normalize_body(&indexed.note.body);
+                rows.push((
+                    indexed.rel_path,
+                    indexed.note,
+                    indexed.category,
+                    norm_body,
+                    indexed.content_hash,
+                ));
+            }
+        }
+
         // One transaction for the whole rebuild: thousands of per-note
         // commits froze the panel for seconds under the global lock.
         self.index.rebuild_all(&rows);
@@ -61,6 +119,27 @@ impl Core {
     /// scan (rather than a cached list) keeps the answer current when a sync
     /// client finishes downloading in the background.
     pub fn health(&self) -> ScanHealthDto {
+        // The notes directory itself is unavailable: the list is the last
+        // known index, not an empty library. Say so instead of reporting
+        // "0 notes".
+        if !self.store.notes_dir_readable() {
+            return ScanHealthDto {
+                total: 0,
+                readable: 0,
+                skipped: Vec::new(),
+                index_error: self.index.try_list(1).err().map(|err| err.to_string()),
+                scan_error: Some("便签目录暂时无法读取（可能被占用，或网盘尚未挂载到本机）".into()),
+            };
+        }
+        if !self.store.notes_dir_exists() && !self.index.list(1).is_empty() {
+            return ScanHealthDto {
+                total: 0,
+                readable: 0,
+                skipped: Vec::new(),
+                index_error: self.index.try_list(1).err().map(|err| err.to_string()),
+                scan_error: Some("便签目录不存在（可能尚未挂载或被移动）；列表显示上次缓存".into()),
+            };
+        }
         let (loaded, skipped) = self.store.load_all();
         ScanHealthDto {
             total: loaded.len() + skipped.len(),
@@ -75,6 +154,7 @@ impl Core {
             // Cheap probe: the index is a cache, so a read failure means
             // "rebuild me", not "the user's notes are gone".
             index_error: self.index.try_list(1).err().map(|err| err.to_string()),
+            scan_error: None,
         }
     }
 

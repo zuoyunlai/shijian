@@ -31,6 +31,126 @@ fn create_save_list_delete_flow() {
     assert!(c.list().is_empty());
 }
 
+/// A note synced in while the app was closed must appear on the next start.
+#[test]
+fn cold_start_sees_notes_added_while_closed() {
+    let d = tempfile::tempdir().unwrap();
+    let idx = d.path().join("index.sqlite");
+    {
+        let mut c = Core::open(d.path(), &idx).unwrap();
+        c.create(Some("first".into()), None).unwrap();
+    }
+
+    // Another device wrote a note while this app was closed (cloud sync).
+    let store = NoteStore::new(d.path().to_path_buf());
+    let note = Note {
+        id: "EXT".into(),
+        created: "t".into(),
+        updated: "t".into(),
+        body: "external".into(),
+        ..Default::default()
+    };
+    store.save("notes/EXT.md", &note).unwrap();
+
+    let c = Core::open(d.path(), &idx).unwrap();
+    assert_eq!(
+        c.list().len(),
+        2,
+        "a note synced while the app was closed must appear on the next start"
+    );
+}
+
+/// External edits and deletions made while the app was closed are picked up,
+/// so editing an old cached card cannot overwrite a newer synced version.
+#[test]
+fn cold_start_sees_external_edits_and_deletions() {
+    let d = tempfile::tempdir().unwrap();
+    let idx = d.path().join("index.sqlite");
+    let (edited, deleted);
+    {
+        let mut c = Core::open(d.path(), &idx).unwrap();
+        edited = c.create(Some("old body".into()), None).unwrap().rel_path;
+        deleted = c.create(Some("delete me".into()), None).unwrap().rel_path;
+    }
+
+    let store = NoteStore::new(d.path().to_path_buf());
+    let mut note = store.load(&edited).unwrap();
+    note.body = "new body from another device".into();
+    note.updated = "2026-12-14T00:00:00.000Z".into();
+    store.save(&edited, &note).unwrap();
+    std::fs::remove_file(d.path().join(&deleted)).unwrap();
+
+    let c = Core::open(d.path(), &idx).unwrap();
+    let listed = c.list();
+    assert_eq!(listed.len(), 1, "the deleted note must be gone");
+    assert_eq!(listed[0].rel_path, edited);
+    assert_eq!(listed[0].body, "new body from another device");
+}
+
+/// A file that exists but cannot be read yet (a cloud placeholder, invalid
+/// UTF-8) keeps its last known index row instead of vanishing from the list.
+#[test]
+fn cold_start_keeps_rows_for_unreadable_files() {
+    let d = tempfile::tempdir().unwrap();
+    let idx = d.path().join("index.sqlite");
+    let rel;
+    {
+        let mut c = Core::open(d.path(), &idx).unwrap();
+        rel = c
+            .create(Some("visible while syncing".into()), None)
+            .unwrap()
+            .rel_path;
+    }
+
+    // The sync client has not downloaded the file yet: it exists, but the
+    // bytes cannot be read as a note.
+    std::fs::write(d.path().join(&rel), b"\xff\xfe\x00").unwrap();
+
+    let c = Core::open(d.path(), &idx).unwrap();
+    let listed = c.list();
+    assert_eq!(listed.len(), 1, "an unreadable file must not look deleted");
+    assert_eq!(listed[0].body, "visible while syncing");
+    assert_eq!(c.health().skipped.len(), 1);
+}
+
+/// If the whole notes directory cannot be listed, the index must survive; an
+/// empty scan would present "all notes deleted".
+#[test]
+fn unreadable_notes_directory_keeps_the_index() {
+    let d = tempfile::tempdir().unwrap();
+    let idx = d.path().join("index.sqlite");
+    {
+        let mut c = Core::open(d.path(), &idx).unwrap();
+        c.create(Some("keep me".into()), None).unwrap();
+    }
+
+    let notes = d.path().join("notes");
+    std::fs::rename(&notes, d.path().join("notes-backup")).unwrap();
+    std::fs::write(&notes, b"not a directory").unwrap();
+
+    let c = Core::open(d.path(), &idx).unwrap();
+    assert_eq!(c.list().len(), 1, "the last known index must survive");
+    assert!(c.health().scan_error.is_some());
+}
+
+/// A missing notes folder is normally an empty library, but with rows in the
+/// index it means the data folder is temporarily unavailable (an unmounted
+/// cloud drive). Those rows must not be erased.
+#[test]
+fn missing_notes_directory_with_index_rows_keeps_the_index() {
+    let d = tempfile::tempdir().unwrap();
+    let idx = d.path().join("index.sqlite");
+    {
+        let mut c = Core::open(d.path(), &idx).unwrap();
+        c.create(Some("keep me too".into()), None).unwrap();
+    }
+    std::fs::remove_dir_all(d.path().join("notes")).unwrap();
+
+    let c = Core::open(d.path(), &idx).unwrap();
+    assert_eq!(c.list().len(), 1);
+    assert!(c.health().scan_error.is_some());
+}
+
 #[test]
 fn deleting_one_of_a_duplicate_pair_clears_the_group() {
     let d = tempfile::tempdir().unwrap();

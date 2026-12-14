@@ -48,6 +48,8 @@ const dict = {
     indexBrokenHint: { zh: "便签文件本身没有损坏，只是索引坏了。重建索引会把它们重新整理一遍，正文不会改动。", en: "Your note files are intact; only the index is damaged. Rebuilding reorganises it from the files and does not change any content." },
     rebuildIndex: { zh: "重建索引", en: "Rebuild index" },
     rebuilding: { zh: "重建中…", en: "Rebuilding…" },
+    scanErrorTitle: { zh: "便签目录暂时读不出来", en: "The notes folder cannot be read right now" },
+    scanErrorHint: { zh: "列表显示的是上次缓存，文件并没有被删除。请检查目录是否被占用、或网盘是否已挂载到本机，然后点「重试」。", en: "The list shows the last cached state; nothing was deleted. Check whether the folder is locked or the cloud drive is mounted, then press Retry." },
   },
   noteCard: {
     emptyNote: { zh: "（空便签）", en: "(empty note)" },

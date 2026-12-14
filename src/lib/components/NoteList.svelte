@@ -51,6 +51,8 @@
   let rebuilding = $state(false);
   /** The index cache itself could not be read. */
   const indexError = $derived(store.health?.indexError ?? null);
+  /** The notes directory itself could not be listed this round. */
+  const scanError = $derived(store.health?.scanError ?? null);
 
   // --- windowing state -----------------------------------------------------
   /** Measured card heights, keyed by note path (heights change with content). */
@@ -217,6 +219,22 @@
             disabled={rebuilding}
           >
             {rebuilding ? t("noteList.rebuilding") : t("noteList.rebuildIndex")}
+          </button>
+        </div>
+      </div>
+    {/if}
+    {#if scanError}
+      <div class="health" role="alert">
+        <p class="health-title">{t("noteList.scanErrorTitle")}</p>
+        <p class="health-body">{t("noteList.scanErrorHint")}</p>
+        <div class="health-actions">
+          <button
+            type="button"
+            class="health-btn"
+            onclick={() => void retryHealth()}
+            disabled={retryingHealth}
+          >
+            {retryingHealth ? t("noteList.retrying") : t("noteList.retry")}
           </button>
         </div>
       </div>

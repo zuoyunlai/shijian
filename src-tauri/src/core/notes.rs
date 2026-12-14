@@ -32,9 +32,13 @@ impl Core {
             acked: HashSet::new(),
             self_writes: HashMap::new(),
         };
-        if core.index.list(1).is_empty() {
-            core.rebuild_index();
-        }
+        // Reconcile with the files on every start, not only when the index is
+        // empty. Another device (or any external editor) can add, edit or
+        // delete notes while this app is closed; trusting a populated index
+        // showed stale bodies and silently invisible new notes. Files that
+        // exist but cannot be read yet (cloud placeholders) keep their last
+        // known row, so a sync in progress never looks like data loss.
+        core.rebuild_index();
         Ok(core)
     }
 
@@ -66,7 +70,11 @@ impl Core {
         // Vectors belong to the old root's paths; the new index keeps the old
         // rows until the rebuild, so drop them explicitly first.
         self.index.clear_vectors();
-        self.rebuild_index();
+        // A deliberate root switch must not carry rows (or placeholder rows)
+        // from the previous data directory. Clearing first also covers the
+        // case where the new directory cannot be scanned right now.
+        self.index.clear();
+        self.rebuild_index_full();
         Ok(())
     }
 

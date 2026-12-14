@@ -544,6 +544,12 @@ export interface ScanHealth {
    * index is a rebuildable cache, so the fix is to rebuild it.
    */
   indexError?: string | null;
+  /**
+   * Set when the notes directory itself cannot be listed right now
+   * (permissions, an unmounted cloud drive). The list then shows the last
+   * known index; it must not be mistaken for "all notes deleted".
+   */
+  scanError?: string | null;
 }
 
 export function scanHealth(): Promise<ScanHealth> {

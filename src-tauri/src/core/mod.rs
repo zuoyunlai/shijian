@@ -202,6 +202,10 @@ pub struct ScanHealthDto {
     /// Set when the SQLite index cannot be read. The notes are on disk and
     /// fine; the index is a rebuildable cache, so the fix is to rebuild it.
     pub index_error: Option<String>,
+    /// Set when `notes/` itself cannot be listed right now (permissions, a
+    /// cloud mount that disappeared). The list then shows the last known
+    /// index; it must not be mistaken for "all notes deleted".
+    pub scan_error: Option<String>,
 }
 
 /// File store plus SQLite index, kept consistent by this service.
