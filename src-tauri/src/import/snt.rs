@@ -20,7 +20,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Local, TimeZone, Utc};
+
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
@@ -168,13 +168,16 @@ fn ticks_to_rfc3339(ticks: i64) -> Option<String> {
         return None;
     }
     let secs = ticks / TICKS_PER_SEC - TICKS_EPOCH_OFFSET_SECS;
-    let nanos = ((ticks % TICKS_PER_SEC) * 100) as u32;
-    let utc: DateTime<Utc> = Utc.timestamp_opt(secs, nanos).single()?;
-    Some(utc.with_timezone(&Local).to_rfc3339())
+    // 100 ns ticks; the stored format keeps milliseconds.
+    let nanos_part = (ticks % TICKS_PER_SEC) * 100;
+    let millis = secs
+        .checked_mul(1_000)?
+        .checked_add(nanos_part / 1_000_000)?;
+    crate::core::time::rfc3339_from_millis(millis)
 }
 
 fn now_rfc3339() -> String {
-    Local::now().to_rfc3339()
+    crate::core::time::now_rfc3339()
 }
 
 /// The notes the source app stores with a colour, mapped to the palette.

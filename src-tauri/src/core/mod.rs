@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use chrono::{DateTime, Local};
+
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -25,6 +25,7 @@ mod content;
 mod indexing;
 mod notes;
 mod search;
+pub mod time;
 mod trash;
 mod vault_ops;
 
@@ -225,7 +226,7 @@ impl From<TrashEntry> for TrashEntryDto {
         let preview = entry.note.as_ref().and_then(trash_preview);
         TrashEntryDto {
             trash_name: entry.trash_name,
-            deleted_at: DateTime::<Local>::from(entry.deleted_at).to_rfc3339(),
+            deleted_at: time::rfc3339_from_system_time(entry.deleted_at),
             preview,
             note: entry.note,
         }
@@ -271,7 +272,7 @@ fn effective_category_for<'a>(note: &'a Note, plain_body: &'a str) -> &'a str {
 }
 
 fn now_rfc3339() -> String {
-    Local::now().to_rfc3339()
+    time::now_rfc3339()
 }
 
 /// Moves a broken index database aside so a fresh one can be created.

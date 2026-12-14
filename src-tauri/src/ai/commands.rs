@@ -976,7 +976,7 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
     };
 
     let api_key = key_secret(&key);
-    let updated = chrono::Local::now().to_rfc3339();
+    let updated = crate::core::time::now_rfc3339();
     let mut indexed = 0usize;
     let mut failed = 0usize;
     let mut first_error: Option<String> = None;
@@ -1055,7 +1055,7 @@ pub async fn semantic_update(
     };
 
     let api_key = key_secret(&key);
-    let updated = chrono::Local::now().to_rfc3339();
+    let updated = crate::core::time::now_rfc3339();
     let mut indexed = 0usize;
     let mut failed = 0usize;
 
