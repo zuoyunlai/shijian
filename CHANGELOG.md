@@ -4,7 +4,9 @@ All notable changes to 拾笺 (Shijian) are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.7.0] — 2026-12-14
+
+安全、数据可靠性与体验的系统性修订。
 
 ### 修复
 
@@ -14,7 +16,7 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **外发同意可持久化**：新增 `ai_accept_notice` 专用命令；聊天、翻译、AI 判断、语义索引的
   确认不再经 `save_settings` 被丢弃，新服务商/新用户确认一次后重启仍然有效。
 - **编辑器外部冲突**：冲突期间暂停自动保存；“采用外部版本/保留本地/另存副本”都会显式写盘，
-  不再出现提示条还在、外部版本已被覆盖的情况。
+  不再出现提示条还在、外部版本已被覆盖的情况；自己的自动保存也不会再被误判为外部修改。
 - **恢复密钥闭环**：解锁框与设置页支持“使用恢复密钥”；恢复密钥可以作为当前密码重设主密码；
   已解锁的保险箱可以新增/更换恢复密钥；输入忽略大小写、空格与连字符；复制走敏感剪贴板。
 - **明文残留**：加密/删除/锁箱后 checkpoint 索引 WAL，`index.sqlite-wal` 不再留下便签明文。
@@ -26,6 +28,17 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   重复内容选择“仍然保留”会写入便签元数据，重启后不再重复提示；
   托盘 tooltip 跟随语言；退出时保存失败会取消退出；HTTP 响应边读边限长；
   恢复密钥文案、下载文件名与联网服务商说明更新。
+
+### 改进
+
+- **AI 长会话**：发送给模型的历史消息按最近 40 条 / 24,000 字符裁剪（最新一条始终保留），
+  界面中的完整对话记录不变。
+- **索引位置**：`index.sqlite` 从 Roaming 配置目录迁到 LocalAppData 缓存目录，
+  旧索引在首次启动时自动迁移/清理。
+- **内存与错误信息**：主密码、恢复密钥与 API Key 在命令边界用 `Zeroizing` 包裹；
+  AI 服务商错误正文中的 `sk-`/Bearer/token 片段会被脱敏。
+- **待办扫描**：4 空格缩进代码块中的 `- [ ]` 不再被当作真实待办；嵌套列表中的任务仍正常识别。
+- **状态读取**：`ai_status` 只解密一次 `ai.json.enc` 而不是每个角色各解一次。
 
 ## [0.6.1] — 2026-12-14
 
