@@ -5,6 +5,7 @@
   import { copySensitive } from "#lib/ipc.ts";
   import { t } from "#lib/i18n.svelte.ts";
   import {
+    acceptAiNotice,
     activeAiNotePath,
     applySummary,
     applyTodos,
@@ -21,7 +22,6 @@
     requestUnlock,
     saveAnswerAsCard,
     saveResultAsCard,
-    saveSettings,
     setAiContext,
     setAiExtend,
     setAiWeb,
@@ -291,17 +291,8 @@
   }
 
   async function confirmNotice(): Promise<void> {
-    if (!store.settings?.ai || !noticeFingerprintValue) return;
     const action = pendingAction;
-    const acks = store.settings.ai.noticeAcks;
-    const nextAcks = acks.includes(noticeFingerprintValue)
-      ? acks
-      : [...acks, noticeFingerprintValue];
-    const ok = await saveSettings({
-      ...store.settings,
-      ai: { ...store.settings.ai, noticeAcks: nextAcks },
-    });
-    if (!ok) return;
+    if (!(await acceptAiNotice("chat"))) return;
     pendingAction = null;
     await action?.();
   }

@@ -19,7 +19,12 @@
     EmbeddingTest,
     SemanticStatus,
   } from "#lib/ipc.ts";
-  import { refreshAiStatus, saveSettings, store } from "#lib/stores.svelte.ts";
+  import {
+    acceptAiNotice,
+    refreshAiStatus,
+    saveSettings,
+    store,
+  } from "#lib/stores.svelte.ts";
   import { t } from "#lib/i18n.svelte.ts";
   import { onMount } from "svelte";
 
@@ -491,24 +496,19 @@
 
   /**
    * Both the rebuild and the auto-update opt-in send note text, so they share
-   * one confirmation bar. Confirming records the provider ack first.
+   * one confirmation bar. The backend records the consent for the current
+   * embedding endpoint before either action runs.
    */
   async function confirmPending(): Promise<void> {
     if (confirming) return;
     const action = pendingConfirm;
-    if (!action || !store.settings) return;
+    if (!action) return;
     pendingConfirm = null;
     // Without a fresh status the consent text cannot state the note count.
     if (!semanticLoaded) return;
     confirming = true;
     try {
-      const fingerprint = embeddingFingerprint;
-      const acknowledged = await persistAi((ai) =>
-        ai.noticeAcks.includes(fingerprint)
-          ? ai
-          : { ...ai, noticeAcks: [...ai.noticeAcks, fingerprint] },
-      );
-      if (!acknowledged) return;
+      if (!(await acceptAiNotice("embedding"))) return;
       if (action === "autoUpdate") {
         autoUpdate = true;
         if (!(await persist({ semanticAutoUpdate: true }))) autoUpdate = false;

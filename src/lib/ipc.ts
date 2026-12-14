@@ -638,6 +638,16 @@ export function aiStatus(): Promise<AiStatus> {
 }
 
 /**
+ * Record outbound consent for one role's current provider and base URL.
+ *
+ * The backend computes the fingerprint itself; this call is the only writer of
+ * `notice_acks`, and `save_settings` deliberately ignores that field.
+ */
+export function aiAcceptNotice(role: AiRole): Promise<AiStatus> {
+  return invoke<AiStatus>("ai_accept_notice", { role });
+}
+
+/**
  * Save the API key for one role's current provider/base URL. `remember` needs
  * a configured, unlocked vault; otherwise the key lives in memory only.
  */

@@ -383,6 +383,19 @@ pub fn get_settings(state: State<'_, AppState>) -> AppSettings {
     crate::lock(&state.settings).clone()
 }
 
+/// Merge a full settings payload into the authoritative state.
+///
+/// `data_dir` and the outbound notice acks are owned by dedicated commands
+/// (`init_data_dir` and `ai_accept_notice`): the settings form must not be able
+/// to rewrite either, even accidentally.
+fn merge_settings_payload(old: &AppSettings, incoming: AppSettings) -> AppSettings {
+    let mut merged = incoming;
+    merged.data_dir = old.data_dir.clone();
+    merged.ai.notice_acks = old.ai.notice_acks.clone();
+    merged.ai.notice_ack_for = old.ai.notice_ack_for.clone();
+    merged
+}
+
 #[tauri::command]
 pub fn save_settings(
     app: tauri::AppHandle,
@@ -457,12 +470,9 @@ pub fn save_settings(
 
     // A field-by-field merge: the frontend sends the whole settings object, so
     // a stale copy could silently rewrite `data_dir` or the outbound notice
-    // acks. Those two are owned by dedicated commands and are never taken from
-    // this payload.
-    let mut merged = settings.clone();
-    merged.data_dir = old.data_dir.clone();
-    merged.ai.notice_acks = old.ai.notice_acks.clone();
-    merged.ai.notice_ack_for = old.ai.notice_ack_for.clone();
+    // acks. Those two are owned by dedicated commands (`init_data_dir` and
+    // `ai_accept_notice`) and are never taken from this payload.
+    let merged = merge_settings_payload(&old, settings.clone());
 
     if let Err(err) = settings::save(&settings::settings_path(), &merged) {
         for key in &registered {
@@ -754,5 +764,34 @@ mod tests {
             scan_data_dir(missing.to_string_lossy().into_owned()).note_count,
             0
         );
+    }
+
+    #[test]
+    fn saving_settings_cannot_rewrite_notice_acks_or_data_dir() {
+        let accepted =
+            crate::settings::notice_fingerprint("deepseek", "https://api.deepseek.com/v1");
+        let old = AppSettings {
+            data_dir: Some("D:/old".into()),
+            ai: settings::AiSettings {
+                notice_acks: vec![accepted.clone()],
+                notice_ack_for: Some(accepted.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let incoming = AppSettings {
+            data_dir: Some("D:/new".into()),
+            ai: settings::AiSettings {
+                notice_acks: vec!["forged|https://evil.example".into()],
+                notice_ack_for: None,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let merged = merge_settings_payload(&old, incoming);
+        assert_eq!(merged.data_dir.as_deref(), Some("D:/old"));
+        assert_eq!(merged.ai.notice_acks, vec![accepted.clone()]);
+        assert_eq!(merged.ai.notice_ack_for, Some(accepted));
     }
 }

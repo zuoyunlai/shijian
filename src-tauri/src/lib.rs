@@ -623,6 +623,7 @@ pub fn run() {
             commands::init_data_dir,
             commands::finish_quit,
             ai::commands::ai_status,
+            ai::commands::ai_accept_notice,
             ai::commands::ai_set_key,
             ai::commands::ai_clear_key,
             ai::commands::ai_test,

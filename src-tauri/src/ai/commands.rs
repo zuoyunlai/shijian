@@ -305,6 +305,57 @@ pub fn ai_status(state: State<'_, AppState>) -> AiStatus {
     status(&state)
 }
 
+/// Appends `fingerprint` unless it is already present. Returns whether the
+/// list changed.
+fn record_notice_ack(ai: &mut AiSettings, fingerprint: &str) -> bool {
+    if ai.notice_acks.iter().any(|ack| ack == fingerprint) {
+        return false;
+    }
+    ai.notice_acks.push(fingerprint.to_owned());
+    true
+}
+
+/// Records the user's outbound consent for one role's **current** endpoint.
+///
+/// The fingerprint is computed here from the configured provider and base URL,
+/// never taken from the caller: a frontend bug or injected script must not be
+/// able to pre-ack a destination the user never saw. `save_settings` therefore
+/// keeps refusing to write `notice_acks`; this command is the only writer.
+#[tauri::command]
+pub fn ai_accept_notice(
+    state: State<'_, AppState>,
+    role: Option<String>,
+) -> Result<AiStatus, String> {
+    let role = parse_role(role)?;
+    let kind = match role.as_str() {
+        "embedding" => AiRoleKind::Embedding,
+        "fast" => AiRoleKind::Fast,
+        _ => AiRoleKind::Chat,
+    };
+    let ai = current_settings(&state);
+    let cfg = ai.role(kind).ok_or_else(|| MODEL_HINT.to_string())?;
+    let fingerprint = crate::settings::notice_fingerprint(&cfg.provider, &cfg.base_url);
+
+    let mut next = crate::lock(&state.settings).clone();
+    if !record_notice_ack(&mut next.ai, &fingerprint) {
+        return Ok(status(&state));
+    }
+    // Same guard as `save_settings`: a settings file that could not be read at
+    // startup must not be overwritten with defaults.
+    if state
+        .settings_read_failed
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return Err(
+            "设置文件这次没能读出来（可能被杀毒软件或云盘占用），为避免覆盖原有配置，暂不保存。请重启应用后再改。".into(),
+        );
+    }
+    crate::settings::save(&crate::settings::settings_path(), &next)
+        .map_err(|err| format!("保存外发同意失败：{err}"))?;
+    *crate::lock(&state.settings) = next;
+    Ok(status(&state))
+}
+
 /// The non-chat role inherits the chat connection when `use_chat` is on.
 fn role_uses_chat(ai: &AiSettings, role: &str) -> bool {
     match role {
@@ -1252,6 +1303,17 @@ mod tests {
         assert!(note_send_gate(&rec(true, "note"), true).is_err());
         assert!(note_send_gate(&rec(false, "secret"), true).is_err());
         assert!(note_send_gate(&rec(false, "note"), false).is_ok());
+    }
+
+    #[test]
+    fn recording_a_notice_ack_is_idempotent_and_endpoint_scoped() {
+        let mut ai = AiSettings::default();
+        let deepseek =
+            crate::settings::notice_fingerprint("deepseek", "https://api.deepseek.com/v1/");
+        assert!(record_notice_ack(&mut ai, &deepseek));
+        assert!(!record_notice_ack(&mut ai, &deepseek), "already recorded");
+        assert!(ai.notice_accepted("deepseek", "https://api.deepseek.com/v1"));
+        assert!(!ai.notice_accepted("openai", "https://api.openai.com/v1"));
     }
 
     #[test]

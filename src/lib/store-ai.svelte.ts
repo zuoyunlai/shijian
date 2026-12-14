@@ -12,13 +12,12 @@ import {
   appendTodos,
   canApplyResult,
   noticeAccepted,
-  noticeFingerprint,
   resultMarkdown,
   shouldAutoClassify,
   shouldAutoEncrypt,
 } from "./ai";
 import type { ChatMessage, ClassifyReply, NoteRecord } from "./ipc";
-import { flushEditor, refreshNotes, saveNote, saveSettings } from "./stores.svelte";
+import { flushEditor, refreshNotes, saveNote } from "./stores.svelte";
 import { encryptNoteRecord } from "./store-vault.svelte";
 
 let aiSeq = 0;
@@ -41,6 +40,31 @@ export async function refreshAiStatus(): Promise<void> {
   } catch (error) {
     store.error = describeError(error);
   }
+}
+
+/**
+ * Record outbound consent for `role`'s current endpoint.
+ *
+ * The backend computes the fingerprint from its own settings and persists it;
+ * re-read settings afterwards so no component keeps an ack list that differs
+ * from what was actually stored.
+ */
+export async function acceptAiNotice(
+  role: "chat" | "embedding" | "fast",
+): Promise<boolean> {
+  try {
+    store.ai.status = await ipc.aiAcceptNotice(role);
+  } catch (error) {
+    store.error = describeError(error);
+    return false;
+  }
+  try {
+    store.settings = await ipc.getSettings();
+  } catch {
+    // The consent is saved; a failed read only leaves the local mirror stale
+    // until the next settings load.
+  }
+  return true;
 }
 
 /**
@@ -514,36 +538,11 @@ export async function classifyNote(relPath: string): Promise<void> {
   await runClassify(relPath);
 }
 
-/** The connection the fast role actually talks to (it inherits by default). */
-function fastConnection(ai: import("./ipc").AiSettings): {
-  provider: string;
-  baseUrl: string;
-} {
-  if (ai.fast.useChat) {
-    return { provider: ai.provider, baseUrl: ai.baseUrl };
-  }
-  return {
-    provider: ai.fast.provider || ai.provider,
-    baseUrl: ai.fast.baseUrl || ai.baseUrl,
-  };
-}
-
 /** Accept the outbound notice for the fast role, then retry the judgement. */
 export async function confirmClassifyNotice(): Promise<void> {
   const current = store.ai.classSuggestion;
-  if (!current?.needsNotice || !store.settings) return;
-  const ai = store.settings.ai;
-  const { provider, baseUrl } = fastConnection(ai);
-  const fingerprint = noticeFingerprint(provider, baseUrl);
-  const noticeAcks = ai.noticeAcks.includes(fingerprint)
-    ? ai.noticeAcks
-    : [...ai.noticeAcks, fingerprint];
-  const ok = await saveSettings({
-    ...store.settings,
-    ai: { ...ai, noticeAcks },
-  });
-  if (!ok) return;
-  await refreshAiStatus();
+  if (!current?.needsNotice) return;
+  if (!(await acceptAiNotice("fast"))) return;
   await runClassify(current.relPath);
 }
 
@@ -701,17 +700,8 @@ export async function translateNote(
  */
 export async function confirmTranslationNotice(): Promise<void> {
   const current = store.ai.translate;
-  if (!current || !store.settings?.ai) return;
-  const ai = store.settings.ai;
-  const fingerprint = noticeFingerprint(ai.provider, ai.baseUrl);
-  const nextAcks = ai.noticeAcks.includes(fingerprint)
-    ? ai.noticeAcks
-    : [...ai.noticeAcks, fingerprint];
-  const ok = await saveSettings({
-    ...store.settings,
-    ai: { ...ai, noticeAcks: nextAcks },
-  });
-  if (!ok) return;
+  if (!current) return;
+  if (!(await acceptAiNotice("chat"))) return;
   await translateNote(current.relPath, current.target || undefined);
 }
 
