@@ -4,6 +4,34 @@ All notable changes to 拾笺 (Shijian) are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] — 2026-12-14
+
+依赖与框架全量升级到当前最新。两项破坏性变更：SvelteKit 3 迁移、时间库换为 jiff。
+
+### 升级
+
+- **SvelteKit 3 + adapter-static 4**：配置从 `svelte.config.js` 搬进 Vite 插件，
+  模块导入改为 Node 子路径 `#lib`（98 处），`tsconfig` 改为继承 `$app/tsconfig`。
+  对使用者无感——界面、数据目录、便签格式都不变。
+- **时间库 chrono → jiff**：时间戳统一由 `core/time.rs` 产出，固定 24 字符格式
+  `YYYY-MM-DDTHH:MM:SS.mmmZ`。原有 `chrono` 已被上游标记「停止维护」，此项消除该通告。
+- **其余**：`base64` 0.23、`sha2` 0.11、`notify` 9、`windows` 0.101、`aes-gcm` 0.11、
+  `ulid` 3、`argon2` 0.6；`rand` 移除，加密随机数改为直接调用 `getrandom`；
+  `serde_yaml_ng` 换成 `serde_norway`（消除 `unsafe-libyaml` 停止维护通告）。
+- **发布流水线**：`actions/checkout`、`setup-node`、`upload-artifact`、`download-artifact`
+  全部升到当前主版本。
+
+### 修复
+
+- 开发版与已安装版同时运行时，dev 实例会被单实例插件转交后退出（设计行为，非缺陷）。
+
+### 说明
+
+- **TypeScript 7 未采用**：`svelte-check` 要求 TypeScript ≥ 7.1，而 7.1 尚未发布；
+  故停留在 6.0.3（当前可用的最新）。
+- 安全审计剩余 3 条通告（`zbus_names`/`zvariant`/`zvariant_derive`）来自 Tauri 上游依赖链，
+  仅 Linux 构建涉及，需要 Tauri 3 正式版才能消除。
+- 此前便签里的时间戳是旧格式，新写入的一律是上述固定格式；同秒内的先后排序可能不完全一致。
 ## [0.5.2] — 2026-12-14
 
 自动更新的第一个「能被更新」的版本：装好 0.5.1 之后，这一版应当由应用自己发现并升级。
