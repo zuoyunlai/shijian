@@ -13,13 +13,14 @@
     "windows": [
       {
         "title": "拾笺",
-        "width": 12,
+        "width": 14,
         "height": 160,
         "visible": false,
         "decorations": false,
         "skipTaskbar": true,
         "alwaysOnTop": true,
         "resizable": false,
+        "dragDropEnabled": false,
         "shadow": true
       }
     ],

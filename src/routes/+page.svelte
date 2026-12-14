@@ -31,7 +31,7 @@
     store,
     syncPanelState,
   } from "#lib/stores.svelte.ts";
-  import { clipboardExcerpt, finishQuit } from "#lib/ipc.ts";
+  import { clipboardExcerpt, finishQuit, cancelQuit } from "#lib/ipc.ts";
   import { applyAppearance } from "#lib/theme.ts";
   import { t, setLocale } from "#lib/i18n.svelte.ts";
 
@@ -131,8 +131,12 @@
         void collapsePanel();
       }),
       // Tray requested quit: flush any open editor before exiting the process.
+      // A failed save cancels the quit so the user can retry instead of
+      // losing the edit on the way out.
       listen("quit-requested", () => {
-        void flushEditor().finally(() => void finishQuit());
+        void flushEditor().then((ok) =>
+          ok ? finishQuit() : cancelQuit(),
+        );
       }),
       // The data folder changed outside this app (sync, another editor): reload
       // the list, keeping an active search fresh.

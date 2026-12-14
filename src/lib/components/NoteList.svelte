@@ -53,6 +53,8 @@
   const indexError = $derived(store.health?.indexError ?? null);
   /** The notes directory itself could not be listed this round. */
   const scanError = $derived(store.health?.scanError ?? null);
+  /** Readable encrypted files that the current vault key cannot open. */
+  const undecryptable = $derived(store.health?.undecryptable ?? 0);
 
   // --- windowing state -----------------------------------------------------
   /** Measured card heights, keyed by note path (heights change with content). */
@@ -260,6 +262,12 @@
             {t("noteList.dismiss")}
           </button>
         </div>
+      </div>
+    {/if}
+    {#if undecryptable > 0}
+      <div class="health" role="alert">
+        <p class="health-title">{t("noteList.undecryptableTitle", undecryptable)}</p>
+        <p class="health-body">{t("noteList.undecryptableHint")}</p>
       </div>
     {/if}
     {#if store.notes.length === 0}

@@ -319,8 +319,10 @@ impl NoteStore {
 
         if let Some(note) = &note
             && let Some(attachments) = self.attachments_dir(&note.id)
-            && !self.has_note_with_id(&note.id, &source)
+            // Check the cheap filesystem fact first: most notes have no
+            // attachments, and `has_note_with_id` parses every note file.
             && attachments.is_dir()
+            && !self.has_note_with_id(&note.id, &source)
         {
             let desired = format!("{}-{}", note.id, timestamp_suffix());
             let destination = unique_target(&trash_dir, OsStr::new(&desired));
@@ -438,6 +440,10 @@ impl NoteStore {
 
         if let Some(note) = note
             && is_safe_id(&note.id)
+            // Another trashed copy with the same id may still be restorable and
+            // can own the same attachment directory; purging this one must not
+            // destroy that copy's images.
+            && !self.other_trashed_note_has_id(&note.id, trash_name)
         {
             for attachments in self.trashed_attachment_dirs(&note.id) {
                 let _ = std::fs::remove_dir_all(attachments);
@@ -513,24 +519,26 @@ impl NoteStore {
     /// Copying encrypted notes into a directory whose `vault.json` holds a
     /// different master key produces ciphertext that can never be decrypted
     /// again, with no warning. The migration refuses that case instead.
-    pub fn has_foreign_vault(&self, target: &Path) -> bool {
+    pub fn has_foreign_vault(&self, target: &Path) -> Result<bool, StoreError> {
         let source = vault::file::find_configs(&self.root);
         let destination = vault::file::find_configs(target);
         if source.is_empty() || destination.is_empty() {
-            return false;
+            return Ok(false);
         }
-        // Same bytes = same vault (a copy of the same configuration).
-        let mut source_keys: Vec<Vec<u8>> = source
-            .iter()
-            .filter_map(|path| std::fs::read(path).ok())
-            .collect();
-        let mut destination_keys: Vec<Vec<u8>> = destination
-            .iter()
-            .filter_map(|path| std::fs::read(path).ok())
-            .collect();
+        // A config that cannot be read right now must not be treated as "no
+        // config": that would let ciphertext be copied next to another vault's
+        // key and make it permanently unreadable.
+        let mut source_keys: Vec<Vec<u8>> = Vec::with_capacity(source.len());
+        for path in &source {
+            source_keys.push(std::fs::read(path)?);
+        }
+        let mut destination_keys: Vec<Vec<u8>> = Vec::with_capacity(destination.len());
+        for path in &destination {
+            destination_keys.push(std::fs::read(path)?);
+        }
         source_keys.sort();
         destination_keys.sort();
-        source_keys != destination_keys
+        Ok(source_keys != destination_keys)
     }
 
     fn has_note_with_id(&self, id: &str, excluded: &Path) -> bool {
@@ -540,6 +548,30 @@ impl NoteStore {
         entries.flatten().any(|entry| {
             let path = entry.path();
             if path == excluded || path.extension() != Some(OsStr::new("md")) {
+                return false;
+            }
+            std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| parse(&raw).ok())
+                .is_some_and(|note| note.id == id)
+        })
+    }
+
+    /// Whether another file in `.trash` still carries `id`.
+    fn other_trashed_note_has_id(&self, id: &str, excluded: &str) -> bool {
+        let Ok(entries) = std::fs::read_dir(self.trash_dir()) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            if !path.is_file() {
+                return false;
+            }
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if name == excluded {
                 return false;
             }
             std::fs::read_to_string(&path)
@@ -862,6 +894,41 @@ mod tests {
         assert!(dir.path().join("attachments/01J1").exists()); // 仍有同 id 文件，附件不动
         s.delete_to_trash("notes/01J1.md").unwrap();
         assert!(!dir.path().join("attachments/01J1").exists()); // 最后一个才移走
+    }
+
+    #[test]
+    fn purge_keeps_attachments_while_another_trashed_copy_shares_the_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(dir.path().to_path_buf());
+        let n = Note {
+            id: "01J1".into(),
+            created: "t".into(),
+            updated: "t".into(),
+            ..Default::default()
+        };
+        s.save("notes/A.md", &n).unwrap();
+        s.save("notes/B.md", &n).unwrap();
+        std::fs::create_dir_all(dir.path().join("attachments/01J1")).unwrap();
+        std::fs::write(dir.path().join("attachments/01J1/a.png"), b"x").unwrap();
+
+        s.delete_to_trash("notes/A.md").unwrap();
+        s.delete_to_trash("notes/B.md").unwrap();
+
+        let has_dir = || {
+            std::fs::read_dir(dir.path().join(".trash"))
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.path().is_dir())
+        };
+        assert!(has_dir());
+
+        // Purging one copy must leave the attachment directory for the other
+        // trashed copy, which is still restorable.
+        s.purge_entry("A.md").unwrap();
+        assert!(has_dir(), "the other trashed copy still owns the images");
+
+        s.purge_entry("B.md").unwrap();
+        assert!(!has_dir(), "the last copy takes the images with it");
     }
 
     #[test]

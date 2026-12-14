@@ -52,6 +52,11 @@ impl Core {
         }
 
         let (loaded, skipped) = self.store.load_all();
+        let acked_from_disk: HashSet<String> = loaded
+            .iter()
+            .filter(|file| file.note.duplicate_ack)
+            .map(|file| file.rel_path.clone())
+            .collect();
         let mut loaded_paths: HashSet<String> = HashSet::with_capacity(loaded.len());
         let mut rows: Vec<(String, Note, String, String, String)> = loaded
             .into_iter()
@@ -105,6 +110,11 @@ impl Core {
         // One transaction for the whole rebuild: thousands of per-note
         // commits froze the panel for seconds under the global lock.
         self.index.rebuild_all(&rows);
+        // The old table content (including plaintext rows of notes deleted
+        // while the app was closed) is gone from the main database; flush it
+        // out of the WAL as well.
+        self.index.checkpoint_truncate();
+        self.acked.extend(acked_from_disk);
         // Notes that vanished or became encrypted must not leave vectors behind.
         self.index.prune_vectors();
         // The unlocked search cache must match what is on disk.
@@ -129,6 +139,7 @@ impl Core {
                 skipped: Vec::new(),
                 index_error: self.index.try_list(1).err().map(|err| err.to_string()),
                 scan_error: Some("便签目录暂时无法读取（可能被占用，或网盘尚未挂载到本机）".into()),
+                undecryptable: 0,
             };
         }
         if !self.store.notes_dir_exists() && !self.index.list(1).is_empty() {
@@ -138,9 +149,24 @@ impl Core {
                 skipped: Vec::new(),
                 index_error: self.index.try_list(1).err().map(|err| err.to_string()),
                 scan_error: Some("便签目录不存在（可能尚未挂载或被移动）；列表显示上次缓存".into()),
+                undecryptable: 0,
             };
         }
         let (loaded, skipped) = self.store.load_all();
+        // A readable file can still fail to decrypt (corrupt ciphertext, a
+        // mismatched vault). It used to disappear from the list silently.
+        let undecryptable = if self.vault.is_unlocked() {
+            loaded
+                .iter()
+                .filter(|file| {
+                    file.note.encrypted
+                        && !self.decrypted.contains_key(&file.rel_path)
+                        && self.decrypt_note_body(&file.note).is_err()
+                })
+                .count()
+        } else {
+            0
+        };
         ScanHealthDto {
             total: loaded.len() + skipped.len(),
             readable: loaded.len(),
@@ -155,6 +181,7 @@ impl Core {
             // "rebuild me", not "the user's notes are gone".
             index_error: self.index.try_list(1).err().map(|err| err.to_string()),
             scan_error: None,
+            undecryptable,
         }
     }
 
@@ -197,7 +224,7 @@ impl Core {
     }
 
     pub(super) fn upsert(&mut self, rel: &str, note: &Note) {
-        if note.encrypted {
+        let ok = if note.encrypted {
             // R11: ciphertext bodies never reach SQLite. The metadata stays
             // searchable (titles, source); Task 7 adds the unlocked in-memory
             // index that lets search cover decrypted bodies. A per-note
@@ -206,12 +233,18 @@ impl Core {
             let mut masked = note.clone();
             masked.body.clear();
             let sentinel = format!("encrypted:{rel}");
-            self.index.upsert(rel, &masked, "secret", "", &sentinel);
+            self.index.upsert(rel, &masked, "secret", "", &sentinel)
         } else {
             let category = effective_category(note);
             let norm_body = normalize_body(&note.body);
             let hash = content_hash(&note.body);
-            self.index.upsert(rel, note, category, &norm_body, &hash);
+            self.index.upsert(rel, note, category, &norm_body, &hash)
+        };
+        if !ok {
+            // The note file is already written (the file is the truth), so a
+            // rebuild is both safe and the only way to stop serving a stale
+            // row until the next external change.
+            self.rebuild_index();
         }
     }
 

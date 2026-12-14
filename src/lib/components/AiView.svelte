@@ -144,7 +144,7 @@
       if (!(anchor instanceof HTMLAnchorElement)) return;
       event.preventDefault();
       const href = anchor.getAttribute("href") ?? "";
-      if (/^https?:\/\//i.test(href)) {
+      if (/^(https?:|mailto:)/i.test(href)) {
         void openUrl(href).catch((error) =>
           console.error("打开链接失败", error),
         );

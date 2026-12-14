@@ -118,6 +118,18 @@ pub fn generate_recovery_key() -> String {
     out
 }
 
+/// Normalizes a typed recovery key: uppercase letters and digits only.
+///
+/// The generated key is grouped with hyphens and uppercase, but users type it
+/// from paper with spaces, lowercase letters or no hyphens at all; deriving
+/// from the raw input made a correct key fail as "wrong password".
+pub fn normalize_recovery_key(raw: &str) -> String {
+    raw.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_uppercase())
+        .collect()
+}
+
 /// A 12-byte GCM nonce.
 ///
 /// `Nonce` is a 12-byte array wrapper; `From<[u8; 12]>` is the supported

@@ -217,8 +217,19 @@
   const clipHotkeyValid = $derived(isValidHotkey(clipHotkey));
   /** Both hotkeys must differ, otherwise the second registration is refused. */
   const hotkeysDistinct = $derived(
-    hotkey.trim().toLowerCase() !== clipHotkey.trim().toLowerCase(),
+    normalizeHotkey(hotkey) !== normalizeHotkey(clipHotkey),
   );
+
+  /** Fold macOS modifier names the way the backend does before comparing. */
+  function normalizeHotkey(value: string): string {
+    return value
+      .split("+")
+      .map((part) => part.trim().toLowerCase())
+      .map((part) =>
+        part === "cmd" || part === "command" || part === "meta" ? "super" : part,
+      )
+      .join("+");
+  }
 
   function isValidHotkey(value: string): boolean {
     const parts = value.split("+").map((part) => part.trim());
@@ -228,7 +239,11 @@
     let hasModifier = false;
     let hasKey = false;
     for (const part of parts) {
-      if (["ctrl", "alt", "shift", "super"].includes(part.toLowerCase())) {
+      if (
+        ["ctrl", "alt", "shift", "super", "cmd", "command", "meta"].includes(
+          part.toLowerCase(),
+        )
+      ) {
         hasModifier = true;
       } else {
         hasKey = true;

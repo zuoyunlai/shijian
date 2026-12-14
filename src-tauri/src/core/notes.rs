@@ -93,6 +93,31 @@ impl Core {
         body: Option<String>,
         source: Option<CapturedSource>,
     ) -> Result<NoteRecord> {
+        self.create_with_encryption(body, source, false)
+    }
+
+    /// Creates a note whose body is encrypted **before the first write**.
+    ///
+    /// `create` followed by `encrypt_note` leaves a plaintext `.md` on disk for
+    /// a moment (and permanently if the process dies between the two steps).
+    /// Cards derived from an encrypted note use this path instead.
+    pub fn create_encrypted(
+        &mut self,
+        body: Option<String>,
+        source: Option<CapturedSource>,
+    ) -> Result<NoteRecord> {
+        self.create_with_encryption(body, source, true)
+    }
+
+    fn create_with_encryption(
+        &mut self,
+        body: Option<String>,
+        source: Option<CapturedSource>,
+        encrypted: bool,
+    ) -> Result<NoteRecord> {
+        if encrypted && !self.vault.is_unlocked() {
+            anyhow::bail!("保险箱已锁定");
+        }
         let id = ulid::Ulid::generate().to_string();
         let now = now_rfc3339();
         let (source_title, source_app) = match source {
@@ -102,15 +127,32 @@ impl Core {
             ),
             None => (None, None),
         };
-        let note = Note {
+        let plaintext = body.unwrap_or_default();
+        let mut note = Note {
             id: id.clone(),
             created: now.clone(),
             updated: now,
-            body: body.unwrap_or_default(),
+            body: String::new(),
             source_title,
             source_app,
             ..Default::default()
         };
+        if encrypted {
+            let (nonce, ciphertext) = self
+                .vault
+                .encrypt_text(&note_aad_v2(&id), &plaintext)
+                .map_err(|err| anyhow::anyhow!("加密便签失败：{err}"))?;
+            note.encrypted = true;
+            note.secret = true;
+            note.crypto = Some(NoteCrypto {
+                alg: NOTE_CRYPTO_ALG.into(),
+                nonce,
+                aad_version: Some(NOTE_AAD_V2),
+            });
+            note.body = ciphertext;
+        } else {
+            note.body = plaintext;
+        }
         let rel_path = self.store.new_note_path(&id);
         self.store
             .save(&rel_path, &note)
@@ -118,7 +160,10 @@ impl Core {
         let written = self.store.abs_path(&rel_path);
         self.record_write(written);
         self.upsert(&rel_path, &note);
-        Ok(NoteRecord::new(rel_path, note))
+        if encrypted {
+            self.cache_decrypted(&rel_path, &note);
+        }
+        self.record(rel_path, note)
     }
 
     /// Atomically duplicates a note. When the source note is encrypted, the
@@ -150,6 +195,7 @@ impl Core {
             encrypted: source.encrypted,
             crypto: None,
             import_key: None,
+            duplicate_ack: false,
             body: String::new(),
         };
 

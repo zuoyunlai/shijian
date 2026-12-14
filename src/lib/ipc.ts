@@ -24,6 +24,8 @@ export interface Note {
   categoryOverride?: string | null;
   /** User-marked excerpt from another source. */
   excerpt?: boolean;
+  /** The user chose "keep anyway" for a duplicate-content prompt. */
+  duplicateAck?: boolean;
   /** `true` when the body is encrypted with the vault key. */
   encrypted?: boolean;
   /** AEAD parameters for an encrypted body; absent on plain notes. */
@@ -329,6 +331,17 @@ export function createNote(body?: string): Promise<NoteRecord> {
   return invoke<NoteRecord>("create_note", { body });
 }
 
+/**
+ * Creates a note whose body is encrypted before its first write.
+ *
+ * Used when AI output is derived from an encrypted note: creating a plaintext
+ * card and encrypting it afterwards leaves a window where the body is on disk
+ * in the clear.
+ */
+export function createEncryptedNote(body?: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("create_encrypted_note", { body });
+}
+
 /** Atomically duplicates a note (keeps encrypted notes encrypted on disk). */
 export function duplicateNote(relPath: string): Promise<NoteRecord> {
   return invoke<NoteRecord>("duplicate_note", { relPath });
@@ -443,6 +456,15 @@ export function vaultGenerateRecoveryKey(): Promise<string> {
   return invoke<string>("vault_generate_recovery_key");
 }
 
+/**
+ * Adds or replaces the recovery key on the currently unlocked vault.
+ *
+ * The key is normalized by the backend (case, spaces and hyphens are ignored).
+ */
+export function vaultAddRecoveryKey(recoveryKey: string): Promise<void> {
+  return invoke<void>("vault_add_recovery_key", { recoveryKey });
+}
+
 export function vaultUnlock(password: string): Promise<void> {
   return invoke<void>("vault_unlock", { password });
 }
@@ -550,6 +572,11 @@ export interface ScanHealth {
    * known index; it must not be mistaken for "all notes deleted".
    */
   scanError?: string | null;
+  /**
+   * Encrypted files that are readable but fail to decrypt with the current
+   * vault key. Counted only while the vault is unlocked.
+   */
+  undecryptable?: number;
 }
 
 export function scanHealth(): Promise<ScanHealth> {
@@ -564,6 +591,14 @@ export function rebuildIndex(): Promise<ScanHealth> {
 /** Tell the backend it is safe to exit after flushing unsaved editor edits. */
 export function finishQuit(): Promise<void> {
   return invoke<void>("finish_quit");
+}
+
+/**
+ * Tell the backend **not** to exit after a tray quit: the editor save failed
+ * and the user should get a chance to retry instead of losing edits.
+ */
+export function cancelQuit(): Promise<void> {
+  return invoke<void>("cancel_quit");
 }
 /** What importing from the Windows Sticky Notes app would do. Writes nothing. */
 export interface SntProbe {

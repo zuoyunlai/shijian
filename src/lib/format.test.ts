@@ -15,4 +15,7 @@ describe("format", () => {
     expect(previewText("hello ![图片](x.png) world", 20)).toBe("hello world");
     expect(previewText("abcdef", 4)).toBe("abcd…");
   });
+  it("preview truncates by code point, not UTF-16 unit", () => {
+    expect(previewText("😀😀😀", 2)).toBe("😀😀…");
+  });
 });

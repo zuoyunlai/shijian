@@ -33,7 +33,7 @@ const PATTERNS: Array<[string, string]> = [
   ["请先确认语义索引的外发提示", "error.noticeRequired"],
   ["该便签已加密", "error.encryptedNote"],
   ["该便签被标记为密钥", "error.secretNote"],
-  ["保险箱已锁定，无法将 AI 结果保存为加密卡片", "error.secretNote"],
+  ["保险箱已锁定，无法将 AI 结果保存为加密卡片", "error.vaultLocked"],
   ["主密码至少需要", "error.passwordTooShort"],
   ["热键格式无效", "error.badHotkey"],
   ["数据目录不能为空", "error.emptyDataDir"],

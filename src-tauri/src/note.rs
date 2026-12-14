@@ -34,6 +34,10 @@ pub struct Note {
     /// User-marked excerpt from another source; shown as a badge and filterable.
     #[serde(default, skip_serializing_if = "is_false")]
     pub excerpt: bool,
+    /// The user chose "keep anyway" for a duplicate-content prompt. Persisted
+    /// so the same pair does not ask again after a restart.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub duplicate_ack: bool,
     /// Whether the body is encrypted with the vault key.
     #[serde(default, skip_serializing_if = "is_false")]
     pub encrypted: bool,

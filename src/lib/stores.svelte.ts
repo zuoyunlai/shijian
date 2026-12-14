@@ -2,6 +2,7 @@
 // Every existing import keeps working through the barrel in that file.
 
 import * as ipc from "./ipc";
+import { resetAttachmentsRoot } from "./editor";
 import { SvelteSet } from "svelte/reactivity";
 import { filterNotes, pinnedFirst, survivingDuplicateFlags } from "./filter";
 import type { CategoryFilter } from "./filter";
@@ -385,12 +386,7 @@ export async function loadSettings(): Promise<void> {
     if (!store.settings.locale?.trim()) {
       const detected = detectLocale();
       setLocale(detected);
-      void ipc
-        .saveSettings({ ...store.settings, locale: detected })
-        .then(() => {
-          store.settings = { ...store.settings!, locale: detected };
-        })
-        .catch(() => {});
+      void saveSettings({ ...store.settings, locale: detected });
     }
   } catch (error) {
     store.error = describeError(error);
@@ -403,13 +399,8 @@ export async function setAppearance(
   palette: PaletteId,
 ): Promise<void> {
   if (!store.settings) return;
-  store.settings = { ...store.settings, theme, palette };
   applyAppearance(theme, palette);
-  try {
-    await ipc.saveSettings(store.settings);
-  } catch (error) {
-    store.error = describeError(error);
-  }
+  await saveSettings({ ...store.settings, theme, palette });
 }
 
 /** Whether the first-run wizard should replace the normal note view. */
@@ -444,6 +435,7 @@ export async function switchDataDir(
     store.duplicateBanner = null;
     store.unlockPrompt = null;
     resetAi();
+    resetAttachmentsRoot();
     // The new directory has its own vault (possibly configured), and the
     // backend starts it locked.
     await refreshVaultStatus();
@@ -459,17 +451,30 @@ export function closeSettings(): void {
   store.screen = "notes";
 }
 
+// Settings writes are serialized and mirrored optimistically. Two components
+// (appearance, AI, vault, language) save independently; without this, one
+// full-object write could start from a snapshot taken before the other's field
+// was applied and silently undo it.
+let settingsSaveChain: Promise<boolean> = Promise.resolve(true);
+
 /** Persist the settings form; the backend validates the hotkey and applies it. */
 export async function saveSettings(settings: AppSettings): Promise<boolean> {
   store.error = null;
-  try {
-    await ipc.saveSettings(settings);
-    store.settings = settings;
-    return true;
-  } catch (error) {
-    store.error = describeError(error);
-    return false;
-  }
+  // Publish immediately so a second caller's `{ ...store.settings, … }` sees
+  // the fields this call is about to persist.
+  store.settings = settings;
+  const run = settingsSaveChain.then(async () => {
+    if (!store.settings) return false;
+    try {
+      await ipc.saveSettings(store.settings);
+      return true;
+    } catch (error) {
+      store.error = describeError(error);
+      return false;
+    }
+  });
+  settingsSaveChain = run;
+  return run;
 }
 
 export async function openNote(relPath: string): Promise<void> {

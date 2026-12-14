@@ -13,6 +13,9 @@ impl Core {
     pub fn lock(&mut self) {
         self.vault.lock();
         self.decrypted.clear();
+        // Any plaintext still sitting in the index WAL belongs to a row that
+        // is now inaccessible; flush it out of the WAL as well.
+        self.index.checkpoint_truncate();
     }
 
     /// Encrypts one note's body with the vault key. The file keeps its `.md`
@@ -50,6 +53,10 @@ impl Core {
         let written = self.store.abs_path(rel);
         self.record_write(written);
         self.upsert(rel, &note);
+        // The old index row held the plaintext body; secure_delete zeroes the
+        // main database page, but the WAL can keep the same bytes until a
+        // checkpoint.
+        self.index.checkpoint_truncate();
         // Encrypted bodies must never be sent to the embedding endpoint, so any
         // vector from the note's plaintext era is now invalid.
         self.index.remove_vector(rel);

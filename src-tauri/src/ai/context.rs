@@ -43,7 +43,7 @@ pub fn build_context(core: &Core, rel_paths: &[String], allow_encrypted: bool) -
             bundle.skipped_locked += 1;
             continue;
         }
-        if !rec.encrypted && (rec.note.secret || rec.category == "secret") {
+        if super::is_blocked_secret(&rec) {
             bundle.skipped_secret += 1;
             continue;
         }

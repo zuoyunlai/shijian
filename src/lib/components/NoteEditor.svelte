@@ -44,6 +44,8 @@
   let saving = $state(false);
   let saveFailed = $state(false);
   let externalBody = $state<string | null>(null);
+  /** True while an explicit conflict choice is being written to disk. */
+  let resolvingExternal = $state(false);
   let pendingPasteCount = 0;
   let insertingTranslation = $state(false);
   let flushedOnExit = false;
@@ -185,7 +187,7 @@
     if (!anchor) return;
     event.preventDefault();
     const href = anchor.getAttribute("href") ?? "";
-    if (/^https?:\/\//i.test(href)) {
+    if (/^(https?:|mailto:)/i.test(href)) {
       void openUrl(href).catch((error) => console.error("打开链接失败", error));
     }
   }
@@ -202,6 +204,9 @@
   // clean; when the user has unsaved local edits, surface a conflict bar
   // instead of silently clobbering either side.
   $effect(() => {
+    // A conflict choice is being persisted; do not treat our own body change
+    // as another external update.
+    if (resolvingExternal) return;
     const incoming = record.body;
     if (incoming === saved) return;
     const hasPendingSource =
@@ -216,30 +221,54 @@
         void buildPreviewHtml().then((html) => (previewHtml = html));
       }
     } else {
+      // Stop the debounced autosave: writing the local body now would destroy
+      // the external version before the user has chosen what to do with it.
+      clearTimer();
       externalBody = incoming;
     }
   });
 
-  function acceptExternal(): void {
+  /**
+   * Adopt the external version. It is written to disk explicitly: a local
+   * autosave may already have won the race while the conflict bar was showing.
+   */
+  async function acceptExternal(): Promise<void> {
     if (externalBody === null) return;
     clearTimer();
-    body = externalBody;
-    saved = externalBody;
-    externalBody = null;
-    saveFailed = false;
+    const incoming = externalBody;
+    resolvingExternal = true;
+    try {
+      body = incoming;
+      // Treat the adopted version as the known-saved one so the external
+      // watcher effect does not immediately re-open the conflict; `flush(true)`
+      // still writes it, even though the bodies are equal.
+      saved = incoming;
+      externalBody = null;
+      saveFailed = false;
+      await flush(true);
+    } finally {
+      resolvingExternal = false;
+    }
     if (previewing) {
       void buildPreviewHtml().then((html) => (previewHtml = html));
     }
   }
 
   async function keepLocalOverExternal(): Promise<void> {
-    externalBody = null;
-    await flush();
+    resolvingExternal = true;
+    try {
+      externalBody = null;
+      // Force a write even when the buffer matches the last saved body: "keep
+      // mine" means the local version must replace the external one on disk.
+      await flush(true);
+    } finally {
+      resolvingExternal = false;
+    }
   }
 
   async function saveLocalAsCopy(): Promise<void> {
     const draft = body;
-    acceptExternal();
+    await acceptExternal();
     await createNote(draft);
   }
 
@@ -258,14 +287,19 @@
     return true;
   }
 
-  function flush(): Promise<boolean> {
+  function flush(force = false): Promise<boolean> {
     clearTimer();
+    // An unresolved external change owns the note until the user picks a side;
+    // writing anything now would silently discard the external version.
+    if (!force && externalBody !== null) return Promise.resolve(false);
     // Snapshot before queueing so later edits schedule their own save.
     const pendingBody = body;
     const pendingTitle = pendingSource.title;
     const pendingUrl = pendingSource.url;
     const pendingApp = pendingSource.app;
     if (
+      !force &&
+      !saveFailed &&
       pendingBody === saved &&
       pendingTitle === undefined &&
       pendingUrl === undefined &&
@@ -310,7 +344,7 @@
   }
 
   $effect(() => {
-    if (body === saved) return;
+    if (body === saved || externalBody !== null) return;
     clearTimer();
     timer = setTimeout(() => {
       timer = null;
@@ -607,7 +641,7 @@
   {#if externalBody !== null}
     <div class="ai-bar conflict-bar" role="alert">
       <span class="ai-text">{t("noteEditor.externalChanged")}</span>
-      <button type="button" class="ai-action" onclick={acceptExternal}>
+      <button type="button" class="ai-action" onclick={() => void acceptExternal()}>
         {t("noteEditor.useExternal")}
       </button>
       <button type="button" class="ai-action" onclick={() => void keepLocalOverExternal()}>

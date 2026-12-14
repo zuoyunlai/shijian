@@ -81,27 +81,52 @@ const ipc = readFileSync(join(root, "src/lib/ipc.ts"), "utf8");
 const noteRs = readFileSync(join(root, "src-tauri/src/note.rs"), "utf8");
 // `core` is a directory module; the DTOs live in its `mod.rs`.
 const coreRs = readFileSync(join(root, "src-tauri/src/core/mod.rs"), "utf8");
+const aiCommands = readFileSync(
+  join(root, "src-tauri/src/ai/commands.rs"),
+  "utf8",
+);
+const settingsRs = readFileSync(join(root, "src-tauri/src/settings.rs"), "utf8");
+const sntRs = readFileSync(join(root, "src-tauri/src/import/snt.rs"), "utf8");
+const commandsRs = readFileSync(join(root, "src-tauri/src/commands.rs"), "utf8");
+const libRs = readFileSync(join(root, "src-tauri/src/lib.rs"), "utf8");
 
 const pairs = [
-  { name: "Note", ts: tsFields(ipc, "Note"), rust: rustFields(noteRs, "Note") },
-  {
-    name: "NoteRecord",
-    ts: tsFields(ipc, "NoteRecord"),
-    rust: rustFields(coreRs, "NoteRecord"),
-  },
-  {
-    name: "VaultStatus",
-    ts: tsFields(ipc, "VaultStatus"),
-    rust: rustFields(coreRs, "VaultStatus"),
-  },
+  { name: "Note", source: noteRs },
+  { name: "NoteRecord", source: coreRs },
+  { name: "VaultStatus", source: coreRs },
+  { name: "SaveResult", source: coreRs },
+  { name: "DuplicateInfo", source: coreRs },
+  { name: "ScanResult", source: coreRs },
+  { name: "NotePatch", source: coreRs },
+  { name: "TrashEntry", source: coreRs, rustName: "TrashEntryDto" },
+  { name: "ScanHealth", source: coreRs, rustName: "ScanHealthDto" },
+  { name: "AppSettings", source: settingsRs },
+  { name: "AiSettings", source: settingsRs },
+  { name: "AiRoleSettings", source: settingsRs },
+  { name: "AiStatus", source: aiCommands },
+  { name: "AiReply", source: aiCommands },
+  { name: "OrganizeReply", source: aiCommands },
+  { name: "TodosReply", source: aiCommands },
+  { name: "ClassifyReply", source: aiCommands },
+  { name: "TranslateReply", source: aiCommands },
+  { name: "EmbeddingTest", source: aiCommands },
+  { name: "SemanticStatus", source: aiCommands },
+  { name: "SemanticResult", source: aiCommands },
+  { name: "SemanticHit", source: aiCommands },
+  { name: "SntProbe", source: sntRs },
+  { name: "SntFailure", source: sntRs },
+  { name: "SntImportReport", source: sntRs },
+  { name: "ClipboardExcerpt", source: commandsRs },
 ];
 
 let failures = 0;
 for (const pair of pairs) {
+  const ts = tsFields(ipc, pair.name);
+  const rust = rustFields(pair.source, pair.rustName ?? pair.name);
   // The frontend reads every field the backend sends; a field it declares
   // that the backend never sends is a lie in the type.
-  const missingInTs = pair.rust.filter((field) => !pair.ts.includes(field));
-  const extraInTs = pair.ts.filter((field) => !pair.rust.includes(field));
+  const missingInTs = rust.filter((field) => !ts.includes(field));
+  const extraInTs = ts.filter((field) => !rust.includes(field));
   if (missingInTs.length > 0 || extraInTs.length > 0) {
     failures++;
     console.error(`${pair.name} 契约不一致：`);
@@ -112,8 +137,27 @@ for (const pair of pairs) {
       console.error(`  前端声明了、后端不发送：${extraInTs.join(", ")}`);
     }
   } else {
-    console.log(`${pair.name}: ${pair.rust.length} 个字段一致`);
+    console.log(`${pair.name}: ${rust.length} 个字段一致`);
   }
+}
+
+// Every command the frontend invokes must exist in the Tauri handler list.
+const invoked = new Set(
+  [...ipc.matchAll(/invoke(?:<[^>]*>)?\(\s*"([a-z0-9_]+)"/g)].map(
+    (match) => match[1],
+  ),
+);
+const registered = new Set(
+  [...libRs.matchAll(/(?:ai::commands|commands|window)::([a-z0-9_]+)/g)].map(
+    (match) => match[1],
+  ),
+);
+const unregistered = [...invoked].filter((name) => !registered.has(name)).sort();
+if (unregistered.length > 0) {
+  failures++;
+  console.error(`前端调用了未注册的命令：${unregistered.join(", ")}`);
+} else {
+  console.log(`IPC 命令: ${invoked.size} 个全部已注册`);
 }
 
 if (failures > 0) process.exit(1);

@@ -180,10 +180,19 @@ export function describeError(error: unknown): string {
   return describeBackendError(String(error));
 }
 
+/** Parsed timestamp cache: list sorting used to re-parse every comparison. */
+const updatedMs = new Map<string, number>();
+
+function msOf(value: string): number {
+  const cached = updatedMs.get(value);
+  if (cached !== undefined) return cached;
+  const parsed = Date.parse(value);
+  updatedMs.set(value, parsed);
+  return parsed;
+}
+
 export function sortByUpdated(notes: NoteRecord[]): NoteRecord[] {
-  return notes.sort(
-    (a, b) => Date.parse(b.note.updated) - Date.parse(a.note.updated),
-  );
+  return notes.sort((a, b) => msOf(b.note.updated) - msOf(a.note.updated));
 }
 
 /**

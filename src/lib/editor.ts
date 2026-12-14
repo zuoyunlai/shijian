@@ -85,7 +85,24 @@ export function attachPasteHandler(
 }
 
 /** Absolute directory holding note attachments (mirrors the backend default). */
-export async function attachmentsRoot(): Promise<string> {
+let attachmentsRootPromise: Promise<string> | null = null;
+
+/** Forget the cached data directory (called when the directory changes). */
+export function resetAttachmentsRoot(): void {
+  attachmentsRootPromise = null;
+}
+
+export function attachmentsRoot(): Promise<string> {
+  // Every image-only card used to call `get_settings` over IPC on mount; one
+  // cached read per data directory is enough.
+  attachmentsRootPromise ??= loadAttachmentsRoot().catch((error) => {
+    attachmentsRootPromise = null;
+    throw error;
+  });
+  return attachmentsRootPromise;
+}
+
+async function loadAttachmentsRoot(): Promise<string> {
   const settings = await getSettings();
   const configured = settings.dataDir?.trim();
   if (configured) return configured;

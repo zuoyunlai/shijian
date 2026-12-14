@@ -129,5 +129,22 @@ impl Core {
     /// Marks a duplicate as deliberately kept: further saves stay silent.
     pub fn ack(&mut self, rel: &str) {
         self.acked.insert(rel.to_owned());
+        // Persist the acknowledgement in the note's front matter so a restart
+        // does not ask about the same pair again. The body is untouched.
+        let Ok(mut note) = self.store.load(rel) else {
+            return;
+        };
+        if note.duplicate_ack {
+            return;
+        }
+        note.duplicate_ack = true;
+        match self.store.save(rel, &note) {
+            Ok(()) => {
+                let written = self.store.abs_path(rel);
+                self.record_write(written);
+                self.upsert(rel, &note);
+            }
+            Err(err) => eprintln!("保存重复确认失败 {rel}: {err}"),
+        }
     }
 }

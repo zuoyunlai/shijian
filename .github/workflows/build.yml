@@ -64,6 +64,7 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: node scripts/check-version.mjs
       - run: node scripts/check-i18n.mjs
+      - run: node scripts/check-contract.mjs
       # Dependency advisories: this app runs on the user’s own machine, so an
       # upstream vulnerability reaches them directly.
       #

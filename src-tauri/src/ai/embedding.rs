@@ -47,7 +47,13 @@ pub fn parse_reply(body: &str) -> Result<Vec<Vec<f32>>, AiError> {
             .ok_or_else(invalid)?;
         let vector = embedding
             .iter()
-            .map(|value| value.as_f64().map(|value| value as f32).ok_or_else(invalid))
+            .map(|value| {
+                value
+                    .as_f64()
+                    .map(|value| value as f32)
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(invalid)
+            })
             .collect::<Result<Vec<f32>, AiError>>()?;
         items.push((index, vector));
     }
@@ -146,6 +152,12 @@ mod tests {
         ));
         assert!(matches!(
             parse_reply(r#"{"data":[{"index":0}]}"#),
+            Err(AiError::Parse(_))
+        ));
+        // A value that overflows f32 becomes infinite; it must not reach
+        // cosine scoring as NaN.
+        assert!(matches!(
+            parse_reply(r#"{"data":[{"index":0,"embedding":[1e40]}]}"#),
             Err(AiError::Parse(_))
         ));
     }

@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::crypto::{
-    KdfParams, VaultError, derive_kek, random_key, random_salt, unwrap_key, wrap_key,
+    KdfParams, VaultError, derive_kek, normalize_recovery_key, random_key, random_salt, unwrap_key,
+    wrap_key,
 };
 
 /// 数据目录根下的保险箱配置文件名。
@@ -84,7 +85,8 @@ fn wrap_with_recovery_key(
     params: &KdfParams,
 ) -> Result<RecoveryWrap, VaultError> {
     let salt = random_salt();
-    let kek = derive_kek(recovery_key, &salt, params)?;
+    let normalized = normalize_recovery_key(recovery_key);
+    let kek = derive_kek(&normalized, &salt, params)?;
     let (nonce, wrapped) = wrap_key(&kek, vmk)?;
     Ok(RecoveryWrap {
         salt: STANDARD.encode(salt),
@@ -148,7 +150,7 @@ pub fn unwrap_vmk_with_recovery(
             if wrapped.len() != WRAPPED_KEY_LEN {
                 return Err(VaultError::Corrupt);
             }
-            let kek = derive_kek(candidate, &salt, &file.kdf_params)?;
+            let kek = derive_kek(&normalize_recovery_key(candidate), &salt, &file.kdf_params)?;
             unwrap_key(&kek, &nonce, &wrapped)
         }
         Err(err) => Err(err),
@@ -157,13 +159,24 @@ pub fn unwrap_vmk_with_recovery(
 
 /// 修改密码：解出 VMK，用新 salt 与新 KEK 重新包裹后原子写回。
 ///
-/// VMK 保持不变，因此已有密文无需重新加密。
+/// VMK 保持不变，因此已有密文无需重新加密。`old` 也可以是恢复密钥：忘记
+/// 主密码的用户用它打开保险箱后，应当能立即设置一个新的主密码。
 pub fn change_password(path: &Path, old: &str, new: &str) -> Result<(), VaultError> {
     let file = load(path)?;
-    let vmk = unwrap_vmk(&file, old)?;
+    let vmk = unwrap_vmk_with_recovery(&file, old)?;
     // The recovery key wraps the VMK independently of the master password, so
     // changing the password must carry it over untouched.
     seal(path, new, &vmk, KdfParams::default(), file.recovery)
+}
+
+/// Wraps the currently unlocked VMK under a new recovery key.
+///
+/// Used to add a recovery key to an existing vault, or to rotate it. The
+/// caller must already hold the VMK; `Vault` chooses the configuration file.
+pub fn add_recovery_key(path: &Path, vmk: &[u8; 32], recovery_key: &str) -> Result<(), VaultError> {
+    let mut file = load(path)?;
+    file.recovery = Some(wrap_with_recovery_key(recovery_key, vmk, &file.kdf_params)?);
+    store(path, &file)
 }
 
 /// Every `vault*.json` in `dir`, newest first. Sync-conflict copies from cloud
@@ -283,6 +296,63 @@ mod tests {
         assert!(unwrap_vmk(&f2, "pass1").is_err());
         let k2 = unwrap_vmk(&f2, "pass2").unwrap();
         assert_eq!(k1.as_ref(), k2.as_ref()); // VMK 不变，便签无需重加密
+    }
+
+    const RECOVERY: &str = "ABCDEF-GHJKMNPQ-RSTUVW-234567";
+
+    #[test]
+    fn recovery_key_accepts_lowercase_and_missing_hyphens() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(VAULT_FILE);
+        create_with_recovery(&p, "master", RECOVERY).unwrap();
+        let file = load(&p).unwrap();
+
+        // The user types the key from paper; case, spaces and grouping do not
+        // change which key it is.
+        let typed = "abcdef ghjkmnpq rstuvw 234567";
+        let vmk = unwrap_vmk_with_recovery(&file, typed).unwrap();
+        assert_eq!(vmk.as_ref(), unwrap_vmk(&file, "master").unwrap().as_ref());
+        assert!(matches!(
+            unwrap_vmk_with_recovery(&file, "WRONG-KEY-0000"),
+            Err(VaultError::WrongPassword)
+        ));
+    }
+
+    #[test]
+    fn recovery_key_can_reset_the_master_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(VAULT_FILE);
+        create_with_recovery(&p, "forgotten", RECOVERY).unwrap();
+
+        // The recovery key is accepted as the "old" password.
+        change_password(&p, RECOVERY, "new-master").unwrap();
+        let file = load(&p).unwrap();
+        let vmk = unwrap_vmk(&file, "new-master").unwrap();
+        assert!(unwrap_vmk(&file, "forgotten").is_err());
+        // The recovery key still wraps the same VMK after the reset.
+        assert_eq!(
+            unwrap_vmk_with_recovery(&file, RECOVERY).unwrap().as_ref(),
+            vmk.as_ref()
+        );
+    }
+
+    #[test]
+    fn a_recovery_key_can_be_added_to_an_existing_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(VAULT_FILE);
+        create(&p, "master").unwrap();
+        let before = load(&p).unwrap();
+        let vmk = unwrap_vmk(&before, "master").unwrap();
+        assert!(before.recovery.is_none());
+
+        add_recovery_key(&p, &vmk, RECOVERY).unwrap();
+        let after = load(&p).unwrap();
+        assert!(after.recovery.is_some());
+        assert!(unwrap_vmk(&after, "master").is_ok());
+        assert_eq!(
+            unwrap_vmk_with_recovery(&after, RECOVERY).unwrap().as_ref(),
+            vmk.as_ref()
+        );
     }
 
     #[test]

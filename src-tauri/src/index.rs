@@ -120,8 +120,8 @@ impl Index {
     }
 
     /// Inserts or replaces one note and its FTS row in a single transaction.
-    /// Failures are logged and ignored: the index is rebuildable from the note
-    /// files, and no note content depends on it (the file is written first).
+    /// Returns `false` when the write failed (it is logged): callers can then
+    /// rebuild the index from the files rather than staying silently stale.
     pub fn upsert(
         &self,
         rel: &str,
@@ -129,9 +129,13 @@ impl Index {
         category: &str,
         norm_body: &str,
         content_hash: &str,
-    ) {
-        if let Err(e) = self.try_upsert(rel, note, category, norm_body, content_hash) {
-            eprintln!("索引写入失败: {e}");
+    ) -> bool {
+        match self.try_upsert(rel, note, category, norm_body, content_hash) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("索引写入失败: {e}");
+                false
+            }
         }
     }
 
@@ -180,11 +184,15 @@ impl Index {
         tx.commit()
     }
 
-    /// Removes one note and its FTS row. Failures are logged and ignored (the
-    /// index can be rebuilt from disk).
-    pub fn remove(&self, rel: &str) {
-        if let Err(e) = self.try_remove(rel) {
-            eprintln!("索引写入失败: {e}");
+    /// Removes one note and its FTS row. Returns `false` when the write
+    /// failed; the caller can rebuild from disk.
+    pub fn remove(&self, rel: &str) -> bool {
+        match self.try_remove(rel) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("索引写入失败: {e}");
+                false
+            }
         }
     }
 
@@ -263,6 +271,49 @@ impl Index {
         tx.execute("DELETE FROM notes_fts", [])?;
         tx.execute("DELETE FROM notes", [])?;
         tx.commit()
+    }
+
+    /// Flushes the WAL into the main database and truncates it.
+    ///
+    /// `secure_delete` only overwrites pages in the main database; a note body
+    /// that was just encrypted can still sit in `index.sqlite-wal` until a
+    /// checkpoint. Every transition that removes plaintext from the index
+    /// (encrypt, delete, lock) calls this.
+    pub fn checkpoint_truncate(&self) {
+        if let Err(err) = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+            eprintln!("索引 WAL 清理失败: {err}");
+        }
+    }
+
+    /// Number of note rows that can take part in semantic indexing.
+    ///
+    /// The status screen used to build a `Vec<(String, String)>` of every note
+    /// body (up to 6,000 chars each) just to read its length. This is the same
+    /// filter as `semantic::indexable`, done as a count.
+    pub fn count_indexable(&self) -> usize {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM notes \
+                 WHERE encrypted = 0 AND secret = 0 AND category <> 'secret' \
+                   AND trim(body) <> ''",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as usize
+    }
+
+    /// Drops vectors belonging to any model other than `model_key`.
+    ///
+    /// Changing the embedding model used to leave every old vector in the
+    /// table forever; the new model never reads them, but they still carry
+    /// note embeddings on disk.
+    pub fn prune_vectors_except(&self, model_key: &str) {
+        if let Err(err) = self.conn.execute(
+            "DELETE FROM note_vectors WHERE model_key <> ?1",
+            params![model_key],
+        ) {
+            eprintln!("旧模型向量清理失败: {err}");
+        }
     }
 
     /// Stores (or replaces) one note's embedding for `model_key`. Failures are
@@ -637,6 +688,41 @@ mod tests {
         assert_eq!(m1[0].0, "notes/a.md");
         assert_eq!(m1[0].1, vec![1.0, 0.0]);
         assert_eq!(idx.vector_count("m1"), 1);
+    }
+
+    #[test]
+    fn count_indexable_matches_the_semantic_filter() {
+        let idx = Index::open_in_memory().unwrap();
+        let plain = mk("notes/p.md", "01P", "t", "plain body");
+        idx.upsert("notes/p.md", &plain, "note", "plain body", "h1");
+        let mut enc = mk("notes/e.md", "01E", "t", "");
+        enc.encrypted = true;
+        idx.upsert("notes/e.md", &enc, "secret", "", "sentinel");
+        idx.upsert(
+            "notes/secret.md",
+            &mk("notes/secret.md", "01S", "t", "token"),
+            "secret",
+            "token",
+            "h2",
+        );
+        idx.upsert(
+            "notes/blank.md",
+            &mk("notes/blank.md", "01B", "t", ""),
+            "note",
+            "",
+            "h3",
+        );
+        assert_eq!(idx.count_indexable(), 1);
+    }
+
+    #[test]
+    fn prune_vectors_except_keeps_only_the_current_model() {
+        let idx = Index::open_in_memory().unwrap();
+        idx.put_vector("notes/a.md", "old-model", &[1.0], "t");
+        idx.put_vector("notes/b.md", "new-model", &[2.0], "t");
+        idx.prune_vectors_except("new-model");
+        assert_eq!(idx.vector_count("old-model"), 0);
+        assert_eq!(idx.vector_count("new-model"), 1);
     }
 
     #[test]

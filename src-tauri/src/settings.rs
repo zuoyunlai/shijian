@@ -234,7 +234,9 @@ impl Default for AppSettings {
             always_on_top: true,
             theme: "system".into(),
             palette: "ink".into(),
-            locale: "zh".into(),
+            // Empty means "not chosen yet": the frontend follows the system
+            // language on first load instead of always starting in Chinese.
+            locale: String::new(),
             auto_lock_minutes: 5,
             trash_purge_days: 0,
             clipboard_clear: true,
@@ -271,18 +273,49 @@ pub fn try_load(path: &Path) -> Result<AppSettings, LoadError> {
     match read_optional(path) {
         Ok(None) => Ok(AppSettings::default()),
         Ok(Some(text)) => match serde_json::from_str(&text) {
-            Ok(settings) => Ok(settings),
+            Ok(mut settings) => {
+                normalize_locale(&mut settings);
+                Ok(settings)
+            }
             Err(_) => {
                 // A corrupt file is not recoverable in place; keeping a copy and
                 // starting from defaults is the only way forward, and the user
                 // can inspect the `.bak`.
+                //
+                // Recover `dataDir` when the JSON is still structurally valid:
+                // losing it would silently point the app at the default folder
+                // and make an intact library look empty.
+                let recovered_data_dir = serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("dataDir")
+                            .or_else(|| value.get("data_dir"))
+                            .and_then(|value| value.as_str())
+                            .map(str::to_owned)
+                    });
                 let mut backup = path.as_os_str().to_owned();
                 backup.push(".bak");
                 let _ = std::fs::rename(path, PathBuf::from(backup));
-                Ok(AppSettings::default())
+                let defaults = AppSettings {
+                    data_dir: recovered_data_dir,
+                    // Let the first load follow the system language again.
+                    locale: String::new(),
+                    ..Default::default()
+                };
+                Ok(defaults)
             }
         },
         Err(err) => Err(err),
+    }
+}
+
+/// Keep only the locales the UI actually ships. Anything else (a hand-edited
+/// or future value) falls back to "not chosen yet", so the next load detects
+/// the system language instead of rendering every label blank.
+fn normalize_locale(settings: &mut AppSettings) {
+    if settings.locale != "zh" && settings.locale != "en" {
+        settings.locale.clear();
     }
 }
 
@@ -436,6 +469,10 @@ mod tests {
         assert!(s.capture_source);
         assert_eq!(s.auto_lock_minutes, 5);
         assert!(s.clipboard_clear);
+        assert!(
+            s.locale.is_empty(),
+            "first run must follow the system language"
+        );
     }
 
     #[test]
@@ -446,6 +483,34 @@ mod tests {
         let s = try_load(&p).unwrap();
         assert_eq!(s.hotkey, "Ctrl+Alt+N");
         assert!(dir.path().join("settings.json.bak").exists());
+    }
+
+    #[test]
+    fn a_corrupt_file_still_keeps_the_data_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        // Structurally valid JSON, but `autoLockMinutes` has the wrong type:
+        // AppSettings fails, the data directory is still recoverable.
+        std::fs::write(
+            &p,
+            br#"{"dataDir":"D:/notes","autoLockMinutes":"not a number"}"#,
+        )
+        .unwrap();
+        let s = try_load(&p).unwrap();
+        assert_eq!(s.data_dir.as_deref(), Some("D:/notes"));
+        assert!(s.locale.is_empty(), "fall back to system detection");
+    }
+
+    #[test]
+    fn an_unknown_locale_is_cleared_instead_of_blanking_the_ui() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        let s = AppSettings {
+            locale: "fr".into(),
+            ..Default::default()
+        };
+        save(&p, &s).unwrap();
+        assert!(try_load(&p).unwrap().locale.is_empty());
     }
 
     /// A file we cannot read *right now* must not be reported as "defaults",

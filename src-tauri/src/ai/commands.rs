@@ -415,7 +415,7 @@ pub fn ai_set_key(
     let ai_key = AiKey {
         provider,
         base_url: normalize_base_url(&base_url),
-        api_key: secret.to_string(),
+        api_key: zeroize::Zeroizing::new(secret.to_string()),
     };
 
     if remember {
@@ -426,7 +426,9 @@ pub fn ai_set_key(
         }
         config::save_stored(&root, &core.vault, &role, &ai_key).map_err(|err| err.to_string())?;
         drop(core);
-        // The key now lives on disk; the session copy is crate::lock(&redundant.state.ai_session).remove(&role);
+        // The key now lives on disk; drop any older session copy so requests
+        // immediately use the newly saved key.
+        crate::lock(&state.ai_session).remove(&role);
     } else {
         crate::lock(&state.ai_session).insert(role, ai_key);
     }
@@ -606,7 +608,7 @@ pub fn note_send_gate(record: &NoteRecord, allow_encrypted: bool) -> Result<(), 
     if record.encrypted && !allow_encrypted {
         return Err("该便签已加密；如需发送，请在设置中允许 AI 处理加密便签".into());
     }
-    if !record.encrypted && (record.note.secret || record.category == "secret") {
+    if !record.encrypted && super::is_blocked_secret(record) {
         return Err(
             "该便签被标记为密钥，默认不会发往 AI；如需使用，请先取消密钥标记或改为其它分类".into(),
         );
@@ -1007,7 +1009,7 @@ pub fn semantic_status(state: State<'_, AppState>) -> SemanticStatus {
         configured: cfg.is_some(),
         model_key,
         indexed,
-        total: semantic::indexable(&core).len(),
+        total: core.index.count_indexable(),
     }
 }
 
@@ -1022,6 +1024,9 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
         // `all` counts every indexed note so `skipped` covers encrypted and
         // empty-body notes the candidate filter dropped.
         let all = core.index.list(crate::core::LIST_LIMIT).len();
+        // Switching models used to leave the old model's vectors in the table
+        // forever; they are unreadable by the new model but still on disk.
+        core.index.prune_vectors_except(&model_key);
         core.index.prune_vectors();
         (cfg, key, model_key, candidates, all)
     };
@@ -1095,7 +1100,10 @@ pub async fn semantic_update(
                 skipped += 1;
                 continue;
             }
-            if note.secret || crate::core::effective_category(&note) == "secret" {
+            if note.secret
+                || crate::core::effective_category(&note) == "secret"
+                || crate::classify::classify(&note.body) == crate::classify::Category::Secret
+            {
                 core.index.remove_vector(rel);
                 skipped += 1;
                 continue;
@@ -1302,7 +1310,18 @@ mod tests {
         };
         assert!(note_send_gate(&rec(true, "note"), true).is_err());
         assert!(note_send_gate(&rec(false, "secret"), true).is_err());
-        assert!(note_send_gate(&rec(false, "note"), false).is_ok());
+        // A category override to "note" must not turn the content gate off.
+        assert!(note_send_gate(&rec(false, "note"), false).is_err());
+
+        let plain = NoteRecord {
+            rel_path: "notes/plain.md".into(),
+            note: crate::note::Note::default(),
+            body: "an ordinary note".into(),
+            category: "note".into(),
+            encrypted: false,
+            locked: false,
+        };
+        assert!(note_send_gate(&plain, false).is_ok());
     }
 
     #[test]

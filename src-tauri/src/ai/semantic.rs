@@ -24,8 +24,7 @@ pub fn indexable(core: &Core) -> Vec<(String, String)> {
         .into_iter()
         .filter(|indexed| {
             !indexed.note.encrypted
-                && !indexed.note.secret
-                && indexed.category != "secret"
+                && !super::is_blocked_secret_indexed(indexed)
                 && !indexed.note.body.trim().is_empty()
         })
         .map(|indexed| {
@@ -124,12 +123,28 @@ mod tests {
             },
         )
         .unwrap();
+        // A category override must not make a token note indexable.
+        let overridden = core
+            .create(
+                Some("ghp_zyxwvutsrqponmlkjihgfedcba0987654321".into()),
+                None,
+            )
+            .unwrap();
+        core.save(
+            &overridden.rel_path,
+            crate::core::NotePatch {
+                category_override: Some("note".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
         let notes = indexable(&core);
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].0, plain.rel_path);
         assert!(!notes.iter().any(|(rel, _)| *rel == token.rel_path));
         assert!(!notes.iter().any(|(rel, _)| *rel == marked.rel_path));
+        assert!(!notes.iter().any(|(rel, _)| *rel == overridden.rel_path));
     }
 
     #[test]

@@ -13,6 +13,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 use crate::vault::Vault;
 use crate::vault::crypto::VaultError;
@@ -32,7 +33,7 @@ const CHAT_ROLE: &str = "chat";
 pub struct AiKey {
     pub provider: String,
     pub base_url: String,
-    pub api_key: String,
+    pub api_key: Zeroizing<String>,
 }
 
 impl AiKey {
@@ -80,7 +81,7 @@ impl PlainKey {
         AiKey {
             provider: self.provider,
             base_url: self.base_url,
-            api_key: self.api_key,
+            api_key: Zeroizing::new(self.api_key),
         }
     }
 }
@@ -90,7 +91,7 @@ impl From<&AiKey> for PlainKey {
         Self {
             provider: key.provider.clone(),
             base_url: key.base_url.clone(),
-            api_key: key.api_key.clone(),
+            api_key: key.api_key.as_str().to_owned(),
         }
     }
 }
@@ -184,8 +185,12 @@ fn write_roles(
             .map(|(role, key)| (role.clone(), PlainKey::from(key)))
             .collect(),
     };
-    let json = serde_json::to_vec(&plain).map_err(|err| AiKeyError::Io(io::Error::other(err)))?;
-    let (nonce, ciphertext) = vault.encrypt_bytes(AAD, &json).map_err(map_vault_error)?;
+    let json = Zeroizing::new(
+        serde_json::to_vec(&plain).map_err(|err| AiKeyError::Io(io::Error::other(err)))?,
+    );
+    let (nonce, ciphertext) = vault
+        .encrypt_bytes(AAD, json.as_slice())
+        .map_err(map_vault_error)?;
     let envelope = AicFile {
         version: VERSION,
         nonce,
@@ -216,7 +221,7 @@ mod tests {
         AiKey {
             provider: provider.into(),
             base_url: base.into(),
-            api_key: secret.into(),
+            api_key: Zeroizing::new(secret.into()),
         }
     }
 
@@ -236,7 +241,7 @@ mod tests {
         assert!(!raw.contains("sk-test-secret"));
         assert!(!raw.contains("apiKey"));
         let back = load_role(dir.path(), &vault, "chat").unwrap().unwrap();
-        assert_eq!(back.api_key, "sk-test-secret");
+        assert_eq!(back.api_key.as_str(), "sk-test-secret");
     }
 
     #[test]
@@ -347,7 +352,7 @@ mod tests {
         )
         .unwrap();
         let back = load_role(dir.path(), &vault, "chat").unwrap().unwrap();
-        assert_eq!(back.api_key, "second");
+        assert_eq!(back.api_key.as_str(), "second");
     }
 
     #[test]
@@ -372,7 +377,7 @@ mod tests {
         )
         .unwrap();
         let chat = load_role(dir.path(), &vault, "chat").unwrap().unwrap();
-        assert_eq!(chat.api_key, "sk-old");
+        assert_eq!(chat.api_key.as_str(), "sk-old");
         assert!(
             load_role(dir.path(), &vault, "embedding")
                 .unwrap()
@@ -406,14 +411,16 @@ mod tests {
             load_role(dir.path(), &vault, "chat")
                 .unwrap()
                 .unwrap()
-                .api_key,
+                .api_key
+                .as_str(),
             "sk-chat"
         );
         assert_eq!(
             load_role(dir.path(), &vault, "embedding")
                 .unwrap()
                 .unwrap()
-                .api_key,
+                .api_key
+                .as_str(),
             "sk-embed"
         );
     }
@@ -443,7 +450,8 @@ mod tests {
             load_role(dir.path(), &vault, "chat")
                 .unwrap()
                 .unwrap()
-                .api_key,
+                .api_key
+                .as_str(),
             "sk-chat"
         );
     }

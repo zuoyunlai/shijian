@@ -43,9 +43,10 @@ pub fn client() -> Result<&'static reqwest::Client, AiError> {
 
 /// Reads the body as text, refusing anything past [`MAX_BODY_BYTES`].
 ///
-/// The cap is checked through `content-length` first (cheap) and again while
-/// streaming (a provider may omit the header).
-pub async fn read_body(response: reqwest::Response) -> Result<String, AiError> {
+/// The cap is checked through `content-length` first (cheap) and again on every
+/// streamed chunk: `Response::bytes` would buffer the whole body before the
+/// caller ever gets to check its size.
+pub async fn read_body(mut response: reqwest::Response) -> Result<String, AiError> {
     if let Some(length) = response.content_length()
         && length > MAX_BODY_BYTES as u64
     {
@@ -53,19 +54,24 @@ pub async fn read_body(response: reqwest::Response) -> Result<String, AiError> {
             "响应过大（{length} 字节，上限 {MAX_BODY_BYTES}）"
         )));
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| AiError::Io(err.to_string()))?;
-    if bytes.len() > MAX_BODY_BYTES {
-        return Err(AiError::Parse(format!(
-            "响应过大（{} 字节，上限 {MAX_BODY_BYTES}）",
-            bytes.len()
-        )));
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len() + chunk.len() > MAX_BODY_BYTES {
+                    return Err(AiError::Parse(format!(
+                        "响应过大（超过 {MAX_BODY_BYTES} 字节）"
+                    )));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(err) => return Err(AiError::Io(err.to_string())),
+        }
     }
     // Providers are expected to answer in UTF-8; a body that is not is not a
     // reply we can read, and must not panic the command.
-    String::from_utf8(bytes.to_vec()).map_err(|_| AiError::Parse("响应不是 UTF-8 文本".into()))
+    String::from_utf8(bytes).map_err(|_| AiError::Parse("响应不是 UTF-8 文本".into()))
 }
 
 /// Applies a per-request deadline to a request builder.

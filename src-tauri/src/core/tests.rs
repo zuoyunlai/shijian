@@ -365,6 +365,43 @@ fn create_records_captured_source() {
 }
 
 #[test]
+fn duplicate_ack_survives_a_restart() {
+    let d = tempfile::tempdir().unwrap();
+    let idx = d.path().join("index.sqlite");
+    let rel;
+    {
+        let mut c = Core::open(d.path(), &idx).unwrap();
+        c.create(Some("same body".into()), None).unwrap();
+        let b = c.create(Some("same body".into()), None).unwrap();
+        let saved = c
+            .save(
+                &b.rel_path,
+                NotePatch {
+                    body: Some("same body".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(saved.duplicate.is_some());
+        c.ack(&b.rel_path);
+        rel = b.rel_path;
+    }
+
+    // The acknowledgement lives in the front matter, not only in memory.
+    let mut c = Core::open(d.path(), &idx).unwrap();
+    let saved = c
+        .save(
+            &rel,
+            NotePatch {
+                body: Some("same body".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(saved.duplicate.is_none());
+}
+
+#[test]
 fn duplicate_prompt_once_then_ack_silences() {
     let d = tempfile::tempdir().unwrap();
     let mut c = core(d.path());
@@ -918,6 +955,73 @@ fn switching_root_locks_the_vault_for_the_new_directory() {
     );
 }
 
+#[test]
+fn unreadable_ciphertext_is_reported_instead_of_vanishing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("pw").unwrap();
+    let rec = c.create(Some("secret body".into()), None).unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+
+    // Corrupt the ciphertext (valid base64, wrong GCM tag) behind Core's back.
+    let mut note = c.store.load(&rec.rel_path).unwrap();
+    note.body = "AAAAAAAAAAAAAAAA".into();
+    c.store.save(&rec.rel_path, &note).unwrap();
+    c.rebuild_index();
+    c.unlock("pw").unwrap();
+
+    assert!(c.list().is_empty(), "an undecryptable row cannot be shown");
+    assert_eq!(c.health().undecryptable, 1);
+}
+
+#[test]
+fn creating_an_encrypted_note_never_writes_plaintext() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("pw").unwrap();
+    let secret = "AI_RESULT_SECRET_1234567890abcdef";
+    let rec = c.create_encrypted(Some(secret.into()), None).unwrap();
+
+    assert!(rec.encrypted);
+    assert_eq!(rec.body, secret, "the caller still sees plaintext");
+    let stored = c.store.load(&rec.rel_path).unwrap();
+    assert!(stored.encrypted);
+    assert!(!stored.body.contains(secret));
+    let raw = std::fs::read(d.path().join(&rec.rel_path)).unwrap();
+    assert!(
+        !raw.windows(secret.len()).any(|w| w == secret.as_bytes()),
+        "the first write must already be ciphertext"
+    );
+    // The index masks the body too.
+    let body_sql = "SELECT body FROM notes WHERE path=?1";
+    let conn = rusqlite::Connection::open(d.path().join("index.sqlite")).unwrap();
+    let indexed: String = conn
+        .query_row(body_sql, [&rec.rel_path], |row| row.get(0))
+        .unwrap();
+    assert_eq!(indexed, "");
+}
+
+#[test]
+fn encrypting_a_note_leaves_no_plaintext_in_index_files() {
+    let d = tempfile::tempdir().unwrap();
+    let idx = d.path().join("index.sqlite");
+    let mut c = Core::open(d.path(), &idx).unwrap();
+    let secret = "WAL_SECRET_TOKEN_1234567890abcdef";
+    let rec = c.create(Some(secret.into()), None).unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+
+    for suffix in ["", "-wal", "-shm"] {
+        let path = d.path().join(format!("index.sqlite{suffix}"));
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        assert!(
+            !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
+            "plaintext survived in {}",
+            path.display()
+        );
+    }
+}
+
 /// R11: encrypted bodies never reach SQLite, not even after a rebuild.
 #[test]
 fn encrypted_body_never_reaches_sqlite() {
@@ -1269,7 +1373,7 @@ fn forged_ai_config_note_cannot_decrypt_ai_keys() {
         &crate::ai::config::AiKey {
             provider: "deepseek".into(),
             base_url: "https://api.deepseek.com/v1".into(),
-            api_key: "sk-super-secret-key".into(),
+            api_key: zeroize::Zeroizing::new("sk-super-secret-key".into()),
         },
     )
     .unwrap();

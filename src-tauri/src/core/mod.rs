@@ -206,6 +206,10 @@ pub struct ScanHealthDto {
     /// cloud mount that disappeared). The list then shows the last known
     /// index; it must not be mistaken for "all notes deleted".
     pub scan_error: Option<String>,
+    /// Encrypted files that are readable but fail to decrypt with the current
+    /// vault key (corrupt ciphertext or a mismatched vault). Counted only
+    /// while the vault is unlocked.
+    pub undecryptable: usize,
 }
 
 /// File store plus SQLite index, kept consistent by this service.

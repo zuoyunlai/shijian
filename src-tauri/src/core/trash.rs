@@ -16,9 +16,14 @@ impl Core {
         }
         let written = self.store.abs_path(rel);
         self.record_write(written);
-        self.index.remove(rel);
+        if !self.index.remove(rel) {
+            self.rebuild_index();
+        }
         self.acked.remove(rel);
         self.decrypted.remove(rel);
+        // The index row (and possibly its plaintext body) is gone; do not
+        // leave it recoverable from the WAL.
+        self.index.checkpoint_truncate();
         Ok(())
     }
 
@@ -65,9 +70,12 @@ impl Core {
         }
         let written = self.store.abs_path(rel);
         self.record_write(written);
-        self.index.remove(rel);
+        if !self.index.remove(rel) {
+            self.rebuild_index();
+        }
         self.acked.remove(rel);
         self.decrypted.remove(rel);
+        self.index.checkpoint_truncate();
         Ok(true)
     }
 

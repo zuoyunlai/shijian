@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 
 use tauri::{Emitter, Manager, State};
-use tauri_plugin_dialog::DialogExt;
 
 use crate::AppState;
 use crate::core::{
@@ -42,36 +41,66 @@ fn start_auto_lock_if_collapsed(state: &AppState) {
 }
 
 #[tauri::command]
-pub fn list_notes(state: State<'_, AppState>) -> Vec<NoteRecord> {
-    crate::lock(&state.core).list()
+pub async fn list_notes(app: tauri::AppHandle) -> Vec<NoteRecord> {
+    // Reading/decrypting every row on the UI thread froze the panel on large
+    // vaults; the worker thread takes the same lock.
+    run_blocking(app, |state| crate::lock(&state.core).list()).await
+}
+
+/// Foreground source for a brand-new note, when capture is enabled.
+fn captured_source(state: &AppState) -> Option<crate::core::CapturedSource> {
+    if !crate::lock(&state.settings).capture_source {
+        return None;
+    }
+    crate::capture::recent_context(std::time::Duration::from_secs(300)).map(|context| {
+        crate::core::CapturedSource {
+            title: context.title,
+            app: context.app,
+        }
+    })
 }
 
 #[tauri::command]
-pub fn create_note(state: State<'_, AppState>, body: Option<String>) -> Result<NoteRecord, String> {
+pub async fn create_note(
+    app: tauri::AppHandle,
+    body: Option<String>,
+) -> Result<NoteRecord, String> {
     // Capture the source before the note exists so the foreground window that
     // was active a moment ago (the browser) still comes back as fresh.
-    let source = if crate::lock(&state.settings).capture_source {
-        crate::capture::recent_context(std::time::Duration::from_secs(300)).map(|context| {
-            crate::core::CapturedSource {
-                title: context.title,
-                app: context.app,
-            }
-        })
-    } else {
-        None
-    };
-    crate::lock(&state.core)
-        .create(body, source)
-        .map_err(to_message)
+    run_blocking(app, move |state| {
+        let source = captured_source(state);
+        crate::lock(&state.core)
+            .create(body, source)
+            .map_err(to_message)
+    })
+    .await
+}
+
+/// Creates a note whose body is encrypted before it first touches disk.
+#[tauri::command]
+pub async fn create_encrypted_note(
+    app: tauri::AppHandle,
+    body: Option<String>,
+) -> Result<NoteRecord, String> {
+    run_blocking(app, move |state| {
+        let source = captured_source(state);
+        crate::lock(&state.core)
+            .create_encrypted(body, source)
+            .map_err(to_message)
+    })
+    .await
 }
 
 /// Atomically duplicates one note (preserving encryption without ever writing
 /// a plaintext copy to disk).
 #[tauri::command]
-pub fn duplicate_note(state: State<'_, AppState>, rel_path: String) -> Result<NoteRecord, String> {
-    crate::lock(&state.core)
-        .duplicate(&rel_path)
-        .map_err(to_message)
+pub async fn duplicate_note(app: tauri::AppHandle, rel_path: String) -> Result<NoteRecord, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .duplicate(&rel_path)
+            .map_err(to_message)
+    })
+    .await
 }
 /// The `SourceURL:` of the current clipboard's `HTML Format` payload, if any.
 /// Returns `None` when source capture is disabled.
@@ -109,28 +138,29 @@ pub fn clipboard_excerpt(state: State<'_, AppState>) -> Option<ClipboardExcerpt>
 }
 
 #[tauri::command]
-pub fn get_note(state: State<'_, AppState>, rel_path: String) -> Result<NoteRecord, String> {
-    crate::lock(&state.core).get(&rel_path).map_err(to_message)
-}
-
-#[tauri::command]
-pub fn save_note(
-    state: State<'_, AppState>,
+pub async fn save_note(
+    app: tauri::AppHandle,
     rel_path: String,
     patch: NotePatch,
 ) -> Result<SaveResult, String> {
-    crate::lock(&state.core)
-        .save(&rel_path, patch)
-        .map_err(to_message)
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .save(&rel_path, patch)
+            .map_err(to_message)
+    })
+    .await
 }
 
 /// Moves a blank, source-free note to the trash so abandoned hotkey-created
 /// notes do not accumulate. Returns `false` when the note still has content.
 #[tauri::command]
-pub fn discard_empty_note(state: State<'_, AppState>, rel_path: String) -> Result<bool, String> {
-    crate::lock(&state.core)
-        .discard_empty(&rel_path)
-        .map_err(to_message)
+pub async fn discard_empty_note(app: tauri::AppHandle, rel_path: String) -> Result<bool, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .discard_empty(&rel_path)
+            .map_err(to_message)
+    })
+    .await
 }
 
 /// Moves every blank note to the trash; returns how many went.
@@ -138,68 +168,89 @@ pub fn discard_empty_note(state: State<'_, AppState>, rel_path: String) -> Resul
 /// Goes through the trash on purpose: a bulk sweep is exactly the place where a
 /// wrong rule would be unrecoverable.
 #[tauri::command]
-pub fn purge_empty_notes(state: State<'_, AppState>) -> Result<usize, String> {
-    crate::lock(&state.core).purge_empty().map_err(to_message)
+pub async fn purge_empty_notes(app: tauri::AppHandle) -> Result<usize, String> {
+    run_blocking(app, |state| {
+        crate::lock(&state.core).purge_empty().map_err(to_message)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn save_pasted_image(
-    state: State<'_, AppState>,
+pub async fn save_pasted_image(
+    app: tauri::AppHandle,
     rel_path: String,
     data: Vec<u8>,
     ext: String,
 ) -> Result<String, String> {
-    crate::lock(&state.core)
-        .save_image(&rel_path, data, &ext)
-        .map_err(to_message)
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .save_image(&rel_path, data, &ext)
+            .map_err(to_message)
+    })
+    .await
 }
 
 /// 附件的 base64 `data:` URL。加密便签的附件在内存中解密，不落盘。
 #[tauri::command]
-pub fn attachment_data_url(
-    state: State<'_, AppState>,
+pub async fn attachment_data_url(
+    app: tauri::AppHandle,
     rel_path: String,
     name: String,
 ) -> Result<String, String> {
-    crate::lock(&state.core)
-        .attachment_data_url(&rel_path, &name)
-        .map_err(to_message)
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .attachment_data_url(&rel_path, &name)
+            .map_err(to_message)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn ack_duplicate(state: State<'_, AppState>, rel_path: String) {
-    crate::lock(&state.core).ack(&rel_path);
+pub async fn ack_duplicate(app: tauri::AppHandle, rel_path: String) {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core).ack(&rel_path);
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn delete_note(state: State<'_, AppState>, rel_path: String) -> Result<(), String> {
-    crate::lock(&state.core)
-        .delete(&rel_path)
-        .map_err(to_message)
+pub async fn delete_note(app: tauri::AppHandle, rel_path: String) -> Result<(), String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .delete(&rel_path)
+            .map_err(to_message)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn list_trash(state: State<'_, AppState>) -> Vec<TrashEntryDto> {
-    crate::lock(&state.core).list_trash()
+pub async fn list_trash(app: tauri::AppHandle) -> Vec<TrashEntryDto> {
+    run_blocking(app, |state| crate::lock(&state.core).list_trash()).await
 }
 
 #[tauri::command]
-pub fn restore_note(state: State<'_, AppState>, trash_name: String) -> Result<NoteRecord, String> {
-    crate::lock(&state.core)
-        .restore(&trash_name)
-        .map_err(to_message)
+pub async fn restore_note(app: tauri::AppHandle, trash_name: String) -> Result<NoteRecord, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .restore(&trash_name)
+            .map_err(to_message)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn purge_trash_entry(state: State<'_, AppState>, trash_name: String) -> Result<(), String> {
-    crate::lock(&state.core)
-        .purge_entry(&trash_name)
-        .map_err(to_message)
+pub async fn purge_trash_entry(app: tauri::AppHandle, trash_name: String) -> Result<(), String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .purge_entry(&trash_name)
+            .map_err(to_message)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn search_notes(state: State<'_, AppState>, query: String) -> Vec<NoteRecord> {
-    crate::lock(&state.core).search(&query)
+pub async fn search_notes(app: tauri::AppHandle, query: String) -> Vec<NoteRecord> {
+    run_blocking(app, move |state| crate::lock(&state.core).search(&query)).await
 }
 
 /// 保险箱状态：是否存在密码、是否已解锁。
@@ -216,6 +267,28 @@ pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {
 #[tauri::command]
 pub fn vault_generate_recovery_key() -> String {
     crate::vault::crypto::generate_recovery_key()
+}
+
+/// Adds or replaces the recovery key on the currently unlocked vault.
+///
+/// Argon2id runs again, so this goes through `run_blocking` like the other
+/// password operations.
+#[tauri::command]
+pub async fn vault_add_recovery_key(
+    app: tauri::AppHandle,
+    recovery_key: String,
+) -> Result<(), String> {
+    let key = recovery_key.trim().to_owned();
+    if key.is_empty() {
+        return Err("恢复密钥不能为空".into());
+    }
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .vault
+            .add_recovery_key(&key)
+            .map_err(vault_message)
+    })
+    .await
 }
 
 /// 首次设置主密码：创建 `vault.json` 并立即解锁。///
@@ -266,7 +339,8 @@ pub async fn vault_unlock(app: tauri::AppHandle, password: String) -> Result<(),
 #[tauri::command]
 pub fn vault_lock(state: State<'_, AppState>) {
     crate::lock(&state.core).lock();
-    // Locking the vault must also drop every role's in-memory crate::lock(&key.state.ai_session).clear();
+    // Locking the vault must also drop every role's in-memory key.
+    crate::lock(&state.ai_session).clear();
 }
 
 /// 修改主密码：只重新包裹 VMK，不重加密任何便签。
@@ -290,17 +364,23 @@ pub async fn vault_change_password(
 }
 
 #[tauri::command]
-pub fn encrypt_note(state: State<'_, AppState>, rel_path: String) -> Result<NoteRecord, String> {
-    crate::lock(&state.core)
-        .encrypt_note(&rel_path)
-        .map_err(to_message)
+pub async fn encrypt_note(app: tauri::AppHandle, rel_path: String) -> Result<NoteRecord, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .encrypt_note(&rel_path)
+            .map_err(to_message)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn decrypt_note(state: State<'_, AppState>, rel_path: String) -> Result<NoteRecord, String> {
-    crate::lock(&state.core)
-        .decrypt_note(&rel_path)
-        .map_err(to_message)
+pub async fn decrypt_note(app: tauri::AppHandle, rel_path: String) -> Result<NoteRecord, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .decrypt_note(&rel_path)
+            .map_err(to_message)
+    })
+    .await
 }
 
 /// 批量加密密钥类便签（需解锁）。
@@ -374,8 +454,8 @@ fn write_clipboard(app: &tauri::AppHandle, text: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn duplicate_groups(state: State<'_, AppState>) -> Vec<DuplicateGroup> {
-    crate::lock(&state.core).duplicates()
+pub async fn duplicate_groups(app: tauri::AppHandle) -> Vec<DuplicateGroup> {
+    run_blocking(app, |state| crate::lock(&state.core).duplicates()).await
 }
 
 #[tauri::command]
@@ -473,6 +553,16 @@ pub fn save_settings(
     // acks. Those two are owned by dedicated commands (`init_data_dir` and
     // `ai_accept_notice`) and are never taken from this payload.
     let merged = merge_settings_payload(&old, settings.clone());
+    // The renderer only knows two locales; a stale or crafted value must not
+    // reach settings.json and then blank every label on the next start.
+    let mut merged = merged;
+    if !merged.locale.is_empty() && merged.locale != "zh" && merged.locale != "en" {
+        merged.locale = if old.locale == "zh" || old.locale == "en" {
+            old.locale.clone()
+        } else {
+            "zh".into()
+        };
+    }
 
     if let Err(err) = settings::save(&settings::settings_path(), &merged) {
         for key in &registered {
@@ -493,8 +583,8 @@ pub fn save_settings(
     crate::capture::set_capture_enabled(settings.capture_source);
 
     // The tray speaks the user's language: rebuild it when that changed.
-    if settings.locale != old.locale {
-        crate::refresh_tray(&app, settings.autostart, &settings.locale);
+    if merged.locale != old.locale {
+        crate::refresh_tray(&app, merged.autostart, &merged.locale);
     }
 
     let edge_changed = settings.edge != old.edge;
@@ -514,24 +604,6 @@ pub fn save_settings(
     Ok(())
 }
 
-/// Opens the native folder picker. `None` when the user cancels.
-///
-/// Async so Tauri runs it off the main thread: the dialog plugin's blocking
-/// picker must not be called on the main thread.
-#[tauri::command]
-pub async fn pick_directory(app: tauri::AppHandle, locale: Option<String>) -> Option<String> {
-    let title = match locale.as_deref() {
-        Some("en") => "Choose data directory",
-        _ => "选择数据目录",
-    };
-    app.dialog()
-        .file()
-        .set_title(title)
-        .blocking_pick_folder()
-        .and_then(|path| path.into_path().ok())
-        .map(|path| path.to_string_lossy().into_owned())
-}
-
 /// The suggested first-run data directory: `文档/StickyNotes`.
 #[tauri::command]
 pub fn default_data_dir() -> Option<String> {
@@ -539,9 +611,14 @@ pub fn default_data_dir() -> Option<String> {
 }
 
 /// Counts `notes/*.md` under `path` without parsing them.
+///
+/// Runs off the UI thread: the folder may be a network/cloud path where a
+/// directory listing takes seconds.
 #[tauri::command]
-pub fn scan_data_dir(path: String) -> ScanResult {
-    crate::core::scan(std::path::Path::new(&path))
+pub async fn scan_data_dir(path: String) -> ScanResult {
+    tauri::async_runtime::spawn_blocking(move || crate::core::scan(std::path::Path::new(&path)))
+        .await
+        .unwrap_or(ScanResult { note_count: 0 })
 }
 
 /// Re-reads every note file and reports the ones that could not be read.
@@ -550,8 +627,10 @@ pub fn scan_data_dir(path: String) -> ScanResult {
 /// store skips them instead of failing, so without this the panel would show a
 /// short list and the user would reasonably conclude their notes were deleted.
 #[tauri::command]
-pub fn scan_health(state: State<'_, AppState>) -> ScanHealthDto {
-    crate::lock(&state.core).health()
+pub async fn scan_health(app: tauri::AppHandle) -> ScanHealthDto {
+    // Re-reads every note file; a big library on a cloud drive would freeze
+    // the panel if this ran on the UI thread.
+    run_blocking(app, |state| crate::lock(&state.core).health()).await
 }
 
 /// Rebuilds the SQLite index from the note files.
@@ -624,6 +703,14 @@ pub async fn init_data_dir(
     if raw.is_empty() {
         return Err("数据目录不能为空".into());
     }
+    if state
+        .settings_read_failed
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return Err(
+            "设置文件这次没能读出来（可能被杀毒软件或云盘占用），为避免覆盖原有配置，暂不切换目录。请重启应用后再试。".into(),
+        );
+    }
     let target = PathBuf::from(raw);
     std::fs::create_dir_all(&target).map_err(|err| format!("创建数据目录失败：{err}"))?;
 
@@ -639,15 +726,18 @@ pub async fn init_data_dir(
             let target_for_copy = target.clone();
             let foreign = run_blocking(app.clone(), move |state| {
                 let core = crate::lock(&state.core);
-                if core.store.has_foreign_vault(&target_for_copy) {
+                match core.store.has_foreign_vault(&target_for_copy) {
                     // Copying ciphertext into a directory with another master
                     // key would make those notes permanently unreadable.
-                    Ok(true)
-                } else {
-                    core.store
+                    Ok(true) => Ok(true),
+                    Ok(false) => core
+                        .store
                         .copy_store_to(&target_for_copy)
                         .map(|_| false)
-                        .map_err(|err| format!("迁移便签失败：{err}"))
+                        .map_err(|err| format!("迁移便签失败：{err}")),
+                    // An unreadable vault config is not evidence that there is
+                    // no conflict; refuse rather than risk bricking ciphertext.
+                    Err(err) => Err(format!("检查目标保险箱失败：{err}")),
                 }
             })
             .await?;
@@ -677,7 +767,8 @@ pub async fn init_data_dir(
     *crate::lock(&state.settings) = next;
     *crate::lock(&state.root) = target.clone();
     // A new data root brings a fresh, locked Vault; every role's key belonged
-    // to the previous root (and vault), so none may survive the crate::lock(&switch.state.ai_session).clear();
+    // to the previous root (and vault), so none may survive the switch.
+    crate::lock(&state.ai_session).clear();
 
     // `attachments/...` under the new root must be readable by the asset
     // protocol, and nothing outside `attachments/` should be exposed.
@@ -700,6 +791,15 @@ pub async fn init_data_dir(
     let _ = app.emit("notes-changed", ());
 
     Ok(crate::core::scan(&target))
+}
+
+/// Called by the frontend when the editor could not be flushed on quit: keep
+/// the process alive so the user can retry the save instead of losing edits.
+#[tauri::command]
+pub fn cancel_quit(state: State<'_, AppState>) {
+    state
+        .quit_cancelled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Called by the frontend once unsaved editor edits have flushed after a tray
@@ -751,7 +851,9 @@ mod tests {
         std::fs::write(dir.path().join("notes/b.md"), "x").unwrap();
         std::fs::write(dir.path().join("notes/c.txt"), "x").unwrap();
         std::fs::write(dir.path().join("notes/broken.md"), b"\xff").unwrap();
-        let result = scan_data_dir(dir.path().to_string_lossy().into_owned());
+        let result = tauri::async_runtime::block_on(scan_data_dir(
+            dir.path().to_string_lossy().into_owned(),
+        ));
         // Counts files, not parseable notes: the broken file still counts.
         assert_eq!(result.note_count, 3);
     }
@@ -760,10 +862,9 @@ mod tests {
     fn scan_data_dir_missing_directory_is_zero() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("not-there");
-        assert_eq!(
-            scan_data_dir(missing.to_string_lossy().into_owned()).note_count,
-            0
-        );
+        let result =
+            tauri::async_runtime::block_on(scan_data_dir(missing.to_string_lossy().into_owned()));
+        assert_eq!(result.note_count, 0);
     }
 
     #[test]

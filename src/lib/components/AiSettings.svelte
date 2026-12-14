@@ -25,6 +25,7 @@
     saveSettings,
     store,
   } from "#lib/stores.svelte.ts";
+  import { openUrl } from "@tauri-apps/plugin-opener";
   import { t } from "#lib/i18n.svelte.ts";
   import { onMount } from "svelte";
 
@@ -61,6 +62,7 @@
   };
 
   const vaultConfigured = $derived(store.vaultStatus?.configured === true);
+  const vaultUnlocked = $derived(store.vaultStatus?.unlocked === true);
 
   let initialized = $state(false);
   let enabled = $state(false);
@@ -214,9 +216,14 @@
   });
 
   // A late-arriving vault status still sets the default while the user has not
-  // touched the switch.
+  // touched the switch. Remembering needs an *unlocked* vault: a locked one
+  // cannot receive the encrypted key, so the switch is off and disabled.
   $effect(() => {
-    if (!rememberTouched) remember = vaultConfigured;
+    if (!vaultUnlocked) {
+      remember = false;
+    } else if (!rememberTouched) {
+      remember = true;
+    }
   });
 
   onMount(() => {
@@ -392,8 +399,11 @@
     keyError = null;
     savingKey = true;
     try {
-      // Remembering needs a configured vault; the switch is disabled otherwise.
-      const status = await aiSetKey("chat", key.trim(), remember && vaultConfigured);
+      // The endpoint fields are persisted by a queued save; bind the key to
+      // the endpoint the user is actually looking at.
+      await persistChain;
+      // Remembering needs an unlocked vault; the switch is disabled otherwise.
+      const status = await aiSetKey("chat", key.trim(), remember && vaultUnlocked);
       store.ai.status = status;
       key = "";
       keyMessage = t("aiSettings.saved");
@@ -434,7 +444,7 @@
       const status = await aiSetKey(
         role,
         draft.trim(),
-        remember && vaultConfigured,
+        remember && vaultUnlocked,
       );
       store.ai.status = status;
       ui.key = "";
@@ -470,6 +480,8 @@
     testError = null;
     testing = true;
     try {
+      // Test the endpoint currently shown, not the one still queued to save.
+      await persistChain;
       const reply = await aiTest();
       testReply = reply;
     } catch (error) {
@@ -608,7 +620,7 @@
   </select>
   <!-- 这几家官方端点都不提供向量接口；用户若在这里找不到模型，说明原因。 -->
   {#if provider === "deepseek" || provider === "zhipu" || provider === "kimi"}
-    <span class="hint">{t("aiSettings.providerNoEmbedding")}</span>
+    <span class="hint">{t("aiSettings.providerNoEmbedding", providerLabel(provider))}</span>
   {/if}
 
   <label class="label" for="ai-base-url">{t("aiSettings.baseUrl")}</label>
@@ -639,14 +651,16 @@
   <label class="label" for="ai-key">{t("aiSettings.apiKey")}</label>
   <!-- Where to get a key: the single biggest wall for a first-time user. -->
   {#if PROVIDER_KEY_LINKS[provider]}
-    <a
+    <button
+      type="button"
       class="hint key-link"
-      href={PROVIDER_KEY_LINKS[provider]}
-      target="_blank"
-      rel="noopener noreferrer"
+      onclick={() => {
+        const url = PROVIDER_KEY_LINKS[provider];
+        if (url) void openUrl(url).catch((error) => console.error("打开链接失败", error));
+      }}
     >
       {t("aiSettings.getKey")}
-    </a>
+    </button>
   {/if}
   <input
     id="ai-key"
@@ -695,11 +709,11 @@
   {/if}
   <!-- Whether the key survives a restart, said in the open: a saved key that
        lives only in memory is a trap for anyone who restarts the app. -->
-  <label class="toggle" class:disabled={!vaultConfigured}>
+  <label class="toggle" class:disabled={!vaultUnlocked}>
     <input
       type="checkbox"
       checked={remember}
-      disabled={!vaultConfigured}
+      disabled={!vaultUnlocked}
       onchange={(event) => {
         rememberTouched = true;
         remember = event.currentTarget.checked;
@@ -712,8 +726,14 @@
       ? t("aiSettings.rememberStored")
       : t("aiSettings.rememberSession")}
   </span>
-  {#if !vaultConfigured}
-    <span class="hint warn">{t("aiSettings.vaultRequired")}</span>
+  {#if !vaultUnlocked}
+    <span class="hint warn">
+      {t(
+        vaultConfigured
+          ? "aiSettings.vaultLockedRequired"
+          : "aiSettings.vaultRequired",
+      )}
+    </span>
   {/if}
 
   {#if keyMessage}
@@ -1159,6 +1179,20 @@
   .hint.reply {
     overflow-wrap: anywhere;
     word-break: break-word;
+  }
+
+  /* A link-styled button: `target="_blank"` is denied by the webview, so the
+     URL has to be handed to the OS explicitly. */
+  .key-link {
+    align-self: flex-start;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--primary);
+    font: inherit;
+    text-align: start;
+    text-decoration: underline;
+    cursor: pointer;
   }
 
   /* The privacy notice: a block in the accent tint, edged with the palette

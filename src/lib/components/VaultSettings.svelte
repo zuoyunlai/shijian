@@ -10,7 +10,7 @@
     store,
     unlockVault,
   } from "#lib/stores.svelte.ts";
-  import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+  import { copySensitive, vaultAddRecoveryKey } from "#lib/ipc.ts";
   import { assessPassword, isAcceptablePassword } from "#lib/password.ts";
   import { t } from "#lib/i18n.svelte.ts";
 
@@ -29,7 +29,10 @@
 
   let password = $state("");
   let confirmPassword = $state("");
+  /** The unlock field is currently taking a recovery key instead. */
+  let useRecovery = $state(false);
   let busy = $state(false);
+  let recoveryBusy = $state(false);
   let message = $state<string | null>(null);
   let error = $state<string | null>(null);
 
@@ -87,10 +90,34 @@
     }
   }
 
+  /** Adds or replaces the recovery key on the already unlocked vault. */
+  async function installRecoveryKey(): Promise<void> {
+    resetMessages();
+    recoveryBusy = true;
+    try {
+      const key = await generateRecoveryKey();
+      if (!key) {
+        error = store.error;
+        return;
+      }
+      await vaultAddRecoveryKey(key);
+      recoveryKey = key;
+      recoverySaved = false;
+      message = t("vault.recoveryInstalled");
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      recoveryBusy = false;
+    }
+  }
+
   async function copyRecoveryKey(): Promise<void> {
     if (!recoveryKey) return;
     try {
-      await writeText(recoveryKey);
+      // A recovery key opens the vault, so it must not land in Win+V or the
+      // cloud clipboard. `copySensitive` also clears it after the configured
+      // delay when the clipboard still holds it.
+      await copySensitive(recoveryKey);
       recoverySaved = true;
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -105,6 +132,7 @@
     busy = false;
     if (ok) {
       password = "";
+      useRecovery = false;
     } else {
       error = store.error ?? t("vault.unlockFailed");
     }
@@ -273,8 +301,10 @@
       class="input"
       type="password"
       bind:value={password}
-      placeholder={t("vault.password")}
-      aria-label={t("vault.password")}
+      placeholder={useRecovery
+        ? t("vault.recoveryKeyPlaceholder")
+        : t("vault.password")}
+      aria-label={useRecovery ? t("vault.recoveryTitle") : t("vault.password")}
       autocomplete="current-password"
       onkeydown={(event) => {
         if (event.key === "Enter") {
@@ -283,6 +313,13 @@
         }
       }}
     />
+    <label class="toggle">
+      <input type="checkbox" bind:checked={useRecovery} />
+      <span>{t("vault.useRecovery")}</span>
+    </label>
+    {#if useRecovery}
+      <span class="hint">{t("vault.unlockRecoveryHint")}</span>
+    {/if}
     <button
       type="button"
       class="primary"
@@ -320,6 +357,7 @@
           aria-label={t("vault.oldPassword")}
           autocomplete="current-password"
         />
+        <span class="hint">{t("vault.oldPasswordRecoveryHint")}</span>
         <input
           class="input"
           type="password"
@@ -362,6 +400,41 @@
         </div>
       </div>
     {/if}
+
+    <div class="recovery">
+      <button
+        type="button"
+        class="secondary"
+        disabled={busy || recoveryBusy}
+        onclick={() => void installRecoveryKey()}
+      >
+        {recoveryBusy ? t("vault.setting") : t("vault.recoveryReplace")}
+      </button>
+      {#if recoveryKey === null}
+        <span class="hint">{t("vault.recoveryHint")}</span>
+      {:else}
+        <span class="label">{t("vault.recoveryTitle")}</span>
+        <code class="recovery-key">{recoveryKey}</code>
+        <div class="row">
+          <button
+            type="button"
+            class="secondary"
+            disabled={busy || recoveryBusy}
+            onclick={() => void copyRecoveryKey()}
+          >
+            {recoverySaved ? t("vault.recoveryCopied") : t("vault.recoveryCopy")}
+          </button>
+          <label class="toggle">
+            <input
+              type="checkbox"
+              checked={recoverySaved}
+              onchange={(event) => (recoverySaved = event.currentTarget.checked)}
+            />
+            <span>{t("vault.recoverySaved")}</span>
+          </label>
+        </div>
+      {/if}
+    </div>
 
     <span class="label batch-label">{t("vault.batch")}</span>
     <div class="row">
@@ -427,8 +500,12 @@
     onchange={(event) =>
       void setAutoLock(Number(event.currentTarget.value))}
   >
-    {#each [1, 5, 15] as minutes (minutes)}
-      <option value={minutes}>{t("vault.minutes", minutes)}</option>
+    {#each [0, 1, 5, 15] as minutes (minutes)}
+      <option value={minutes}>
+        {minutes === 0
+          ? t("vault.autoLockNever")
+          : t("vault.minutes", minutes)}
+      </option>
     {/each}
   </select>
   <span class="hint">{t("vault.autoLockHint")}</span>

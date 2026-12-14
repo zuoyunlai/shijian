@@ -10,7 +10,9 @@ pub fn should_auto_lock(
     now: Instant,
     minutes: u32,
 ) -> bool {
-    if !unlocked {
+    // 0 means "never"; without this, the threshold was zero and a
+    // hand-edited setting locked the vault within one timer tick.
+    if !unlocked || minutes == 0 {
         return false;
     }
     let Some(start) = collapsed_at else {
@@ -61,6 +63,13 @@ mod tests {
             Some(t0),
             t0 + Duration::from_secs(300),
             5
+        ));
+        // 0 disables auto-lock entirely.
+        assert!(!should_auto_lock(
+            true,
+            Some(t0),
+            t0 + Duration::from_secs(86_400),
+            0
         ));
     }
 

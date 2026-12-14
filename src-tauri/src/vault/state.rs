@@ -21,12 +21,20 @@ const WRAP_ALG: &str = "aes-256-gcm";
 pub struct Vault {
     root: PathBuf,
     key: Option<Zeroizing<[u8; 32]>>,
+    /// The configuration file the current VMK came from. Recovery-key changes
+    /// target this file only: a sync-conflict copy may belong to another vault
+    /// and must not receive a recovery wrap for this VMK.
+    active_config: Option<PathBuf>,
 }
 
 impl Vault {
     /// 指向 `root`，初始为锁定态，不读取任何文件。
     pub fn new(root: PathBuf) -> Vault {
-        Vault { root, key: None }
+        Vault {
+            root,
+            key: None,
+            active_config: None,
+        }
     }
 
     /// 在 `root/vault.json` 创建保险箱并立即解锁。
@@ -94,6 +102,7 @@ impl Vault {
             match file::unwrap_vmk_with_recovery(&file, password) {
                 Ok(vmk) => {
                     self.key = Some(vmk);
+                    self.active_config = Some(path);
                     return Ok(());
                 }
                 Err(VaultError::WrongPassword) => saw_wrong_password = true,
@@ -113,6 +122,7 @@ impl Vault {
     /// 丢弃内存中的 VMK（[`Zeroizing`] 在 drop 时清零）。
     pub fn lock(&mut self) {
         self.key = None;
+        self.active_config = None;
     }
 
     /// 重包裹 VMK 换用新密码。VMK 不变，已解锁状态保持有效。
@@ -136,6 +146,21 @@ impl Vault {
             }
         }
         if changed > 0 { Ok(()) } else { Err(last) }
+    }
+
+    /// Adds (or replaces) a recovery key on the configuration file that opened
+    /// this vault. Requires an unlocked vault, because the VMK must be wrapped.
+    ///
+    /// Only the active file is touched: `vault*.json` conflict copies can belong
+    /// to a different vault, and wrapping the current VMK into one of those
+    /// would make its notes unreachable.
+    pub fn add_recovery_key(&mut self, recovery_key: &str) -> Result<(), VaultError> {
+        let vmk = *self.key()?;
+        let path = self
+            .active_config
+            .clone()
+            .ok_or(VaultError::NotConfigured)?;
+        file::add_recovery_key(&path, &vmk, recovery_key)
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -213,6 +238,7 @@ impl Vault {
         check_supported(&file)?;
         let vmk = file::unwrap_vmk(&file, password)?;
         self.key = Some(vmk);
+        self.active_config = Some(path.to_path_buf());
         Ok(())
     }
 }
@@ -240,6 +266,17 @@ mod tests {
     fn set_mtime(path: &std::path::Path, time: std::time::SystemTime) -> std::io::Result<()> {
         let file = std::fs::File::options().write(true).open(path)?;
         file.set_times(std::fs::FileTimes::new().set_modified(time))
+    }
+
+    #[test]
+    fn a_recovery_key_can_be_added_and_used_to_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::new(dir.path().to_path_buf());
+        v.configure("pw").unwrap();
+        v.add_recovery_key("ABCDEF-GHJKMNPQ-RSTUVW-234567").unwrap();
+        v.lock();
+        v.unlock("abcdefghjkmnpqrstuvw234567").unwrap();
+        assert!(v.is_unlocked());
     }
 
     #[test]

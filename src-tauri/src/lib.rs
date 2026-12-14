@@ -93,6 +93,9 @@ pub struct AppState {
     /// Saving defaults over it would destroy the real configuration, so writes
     /// are refused until a restart reads it successfully.
     pub settings_read_failed: AtomicBool,
+    /// A tray quit is waiting for the editor to flush. The frontend sets this
+    /// when saving fails, so the timeout thread must not exit and lose edits.
+    pub quit_cancelled: AtomicBool,
 }
 
 /// Handle to the tray's checkable autostart item so settings changes made from
@@ -253,6 +256,15 @@ pub(crate) fn set_autostart_checked(app: &AppHandle, checked: bool) {
 /// Flip the autostart setting from the tray menu and persist it.
 fn toggle_autostart_from_tray(app: &AppHandle) {
     let state = app.state::<AppState>();
+    if state.settings_read_failed.load(Ordering::SeqCst) {
+        // The in-memory settings are defaults; saving them would destroy the
+        // real file the startup read could not open. Put the menu check mark
+        // back where the stored state says it is.
+        let stored = crate::lock(&state.settings).autostart;
+        set_autostart_checked(app, stored);
+        eprintln!("设置文件未能读取，暂不保存开机启动设置");
+        return;
+    }
     let mut current = crate::lock(&state.settings).clone();
     let enabled = !current.autostart;
 
@@ -328,13 +340,21 @@ fn create_tray(app: &AppHandle, autostart: bool, locale: &str) -> tauri::Result<
             MENU_SETTINGS => show_and_emit(app, "open-settings-requested"),
             MENU_AUTOSTART => toggle_autostart_from_tray(app),
             MENU_QUIT => {
-                // Give the frontend a brief window to flush unsaved editor
-                // changes before exiting; fall back to exiting after 1.5s if
-                // the webview is unresponsive.
+                // Give the frontend time to flush unsaved editor changes before
+                // exiting. If the save fails it calls `cancel_quit`, and the
+                // timeout thread leaves the app running so nothing is lost.
+                app.state::<AppState>()
+                    .quit_cancelled
+                    .store(false, Ordering::SeqCst);
                 let _ = app.emit("quit-requested", ());
                 let handle = app.clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    if let Some(state) = handle.try_state::<AppState>()
+                        && state.quit_cancelled.load(Ordering::SeqCst)
+                    {
+                        return;
+                    }
                     handle.exit(0);
                 });
             }
@@ -377,11 +397,12 @@ pub(crate) fn refresh_tray(app: &AppHandle, autostart: bool, locale: &str) {
     app.manage(TrayMenu {
         autostart: autostart_item,
     });
-    // The tray icon itself stays; only its menu is swapped.
-    if let Some(tray) = app.tray_by_id(TRAY_ID)
-        && let Err(err) = tray.set_menu(Some(menu))
-    {
-        eprintln!("更新托盘菜单失败：{err}");
+    // The tray icon itself stays; only its menu and tooltip are swapped.
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        if let Err(err) = tray.set_menu(Some(menu)) {
+            eprintln!("更新托盘菜单失败：{err}");
+        }
+        let _ = tray.set_tooltip(Some(tray_strings(locale).tooltip));
     }
 }
 
@@ -541,6 +562,7 @@ pub fn run() {
                 collapsed_at: Mutex::new(None),
                 ai_session: Mutex::new(HashMap::new()),
                 settings_read_failed: AtomicBool::new(settings_read_failed),
+                quit_cancelled: AtomicBool::new(false),
             });
 
             // External edits (another device syncing the folder, an outside
@@ -584,8 +606,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::list_notes,
             commands::create_note,
+            commands::create_encrypted_note,
             commands::duplicate_note,
-            commands::get_note,
             commands::save_note,
             commands::discard_empty_note,
             commands::purge_empty_notes,
@@ -601,6 +623,7 @@ pub fn run() {
             commands::vault_status,
             commands::vault_set_password,
             commands::vault_generate_recovery_key,
+            commands::vault_add_recovery_key,
             commands::vault_unlock,
             commands::vault_lock,
             commands::vault_change_password,
@@ -613,7 +636,6 @@ pub fn run() {
             commands::save_settings,
             commands::clipboard_source,
             commands::clipboard_excerpt,
-            commands::pick_directory,
             commands::default_data_dir,
             commands::scan_data_dir,
             commands::scan_health,
@@ -622,6 +644,7 @@ pub fn run() {
             commands::snt_import,
             commands::init_data_dir,
             commands::finish_quit,
+            commands::cancel_quit,
             ai::commands::ai_status,
             ai::commands::ai_accept_notice,
             ai::commands::ai_set_key,

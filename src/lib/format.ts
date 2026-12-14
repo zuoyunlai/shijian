@@ -35,8 +35,11 @@ export function formatCardTime(iso: string, now: Date): string {
  */
 export function previewText(body: string, maxLen: number): string {
   const text = body.replace(IMAGE_MARKER, " ").replace(/\s+/g, " ").trim();
-  if (text.length <= maxLen) return text;
-  return `${text.slice(0, Math.max(0, maxLen))}…`;
+  // Count code points, not UTF-16 units: `slice` could split an emoji pair and
+  // leave a replacement character at the end of the preview.
+  const chars = Array.from(text);
+  if (chars.length <= maxLen) return text;
+  return `${chars.slice(0, Math.max(0, maxLen)).join("")}…`;
 }
 
 /** File name of the first `attachments/...` image referenced by `body`. */

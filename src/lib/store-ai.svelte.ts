@@ -423,7 +423,12 @@ async function saveAsCard(text: string): Promise<NoteRecord | null> {
   }
   let created: NoteRecord | null = null;
   try {
-    created = await ipc.createNote(body);
+    // Encrypt before the first write when the source note is encrypted: a
+    // plaintext card followed by `encryptNote` leaves a window where the body
+    // sits on disk (and may be picked up by a sync client).
+    created = mirrorEncryption
+      ? await ipc.createEncryptedNote(body)
+      : await ipc.createNote(body);
     const saved = await saveNote(created.relPath, {
       sourceTitle: "AI 助手",
       sourceApp: "shijian",
@@ -432,23 +437,6 @@ async function saveAsCard(text: string): Promise<NoteRecord | null> {
       // `saveNote` reports its own error and returns `null`; treat it as a
       // failure so the created card is purged instead of left behind.
       throw new Error(store.error ?? "保存卡片失败");
-    }
-    if (mirrorEncryption) {
-      try {
-        await ipc.encryptNote(created.relPath);
-      } catch (error) {
-        const message = describeError(error);
-        try {
-          await purgeNewCard(created.relPath, created.note.id);
-          await refreshNotes();
-        } catch (cleanupError) {
-          // Report both: the card may still exist as plaintext on disk.
-          store.error = `${message}；明文卡片清理失败：${describeError(cleanupError)}`;
-          return null;
-        }
-        store.error = message;
-        return null;
-      }
     }
     await refreshNotes();
     return saved.record;

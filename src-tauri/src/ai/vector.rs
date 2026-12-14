@@ -35,7 +35,10 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     if norm_a == 0.0 || norm_b == 0.0 {
         return 0.0;
     }
-    dot / (norm_a.sqrt() * norm_b.sqrt())
+    let score = dot / (norm_a.sqrt() * norm_b.sqrt());
+    // Very large but finite components can overflow the squared sums; a NaN
+    // score would otherwise sort into the result list.
+    if score.is_finite() { score } else { 0.0 }
 }
 
 #[cfg(test)]
@@ -62,5 +65,7 @@ mod tests {
         assert_eq!(cosine(&[1.0, 0.0], &[1.0, 0.0, 0.0]), 0.0);
         assert_eq!(cosine(&[0.0, 0.0], &[1.0, 1.0]), 0.0);
         assert_eq!(cosine(&[], &[]), 0.0);
+        // Squaring the largest finite f32 overflows; the result must not be NaN.
+        assert_eq!(cosine(&[f32::MAX, f32::MAX], &[f32::MAX, f32::MAX]), 0.0);
     }
 }

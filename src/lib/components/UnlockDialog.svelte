@@ -8,6 +8,7 @@
   import { t } from "#lib/i18n.svelte.ts";
 
   let password = $state("");
+  let useRecovery = $state(false);
   let busy = $state(false);
   let error = $state<string | null>(null);
   let input: HTMLInputElement | undefined = $state();
@@ -30,6 +31,7 @@
     }
     const onSuccess = store.unlockPrompt?.onSuccess;
     password = "";
+    useRecovery = false;
     closeUnlockPrompt();
     onSuccess?.();
   }
@@ -37,6 +39,7 @@
   function dismiss(): void {
     if (busy) return;
     password = "";
+    useRecovery = false;
     error = null;
     closeUnlockPrompt();
   }
@@ -61,17 +64,25 @@
     >
       <form class="form" onsubmit={(event) => void submit(event)}>
         <h3>{t("vault.unlockTitle")}</h3>
-        <p class="hint">{t("vault.unlockHint")}</p>
+        <p class="hint">
+          {useRecovery ? t("vault.unlockRecoveryHint") : t("vault.unlockHint")}
+        </p>
         <input
           class="input"
           type="password"
           bind:this={input}
           bind:value={password}
-          placeholder={t("vault.password")}
-          aria-label={t("vault.password")}
+          placeholder={useRecovery
+            ? t("vault.recoveryKeyPlaceholder")
+            : t("vault.password")}
+          aria-label={useRecovery ? t("vault.recoveryTitle") : t("vault.password")}
           autocomplete="current-password"
           oninput={() => (error = null)}
         />
+        <label class="toggle">
+          <input type="checkbox" bind:checked={useRecovery} />
+          <span>{t("vault.useRecovery")}</span>
+        </label>
         {#if error}
           <p class="error" role="alert">{error}</p>
         {/if}
@@ -157,6 +168,22 @@
     margin: 0;
     color: var(--destructive);
     font-size: var(--text-sm);
+  }
+
+  .toggle {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    color: var(--muted-foreground);
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+
+  .toggle input {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    accent-color: var(--primary);
   }
 
   .actions {

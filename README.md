@@ -13,10 +13,13 @@
 
 | 平台 | 安装包 |
 |------|--------|
-| Windows 10/11（x64） | `shijian_0.5.0_x64-setup.exe` |
-| macOS（Intel 与 Apple Silicon 通用） | `shijian_0.5.0_universal.dmg` |
-| Linux（amd64） | `shijian_0.5.0_amd64.deb` / `shijian_0.5.0_amd64.AppImage` |
+| Windows 10/11（x64） | `shijian_<版本>_x64-setup.exe` |
+| macOS（Intel 与 Apple Silicon 通用） | `shijian_<版本>_universal.dmg` |
+| Linux（amd64） | `shijian_<版本>_amd64.deb` / `shijian_<版本>_amd64.AppImage` |
 
+> 文件名中的版本号随发布变化，以 Releases 页面实际列出的文件为准。
+
+- Windows 安装包未做代码签名，SmartScreen 可能提示“未知发布者”：点「更多信息」→「仍要运行」
 - macOS 安装包未签名，首次打开需右键 → 打开
 - Linux 建议 X11 会话（Wayland 下贴边与全局热键受限）
 
@@ -34,7 +37,12 @@
 - **剪贴板**：复制便签内容 30 秒后，若剪贴板内容未被改动则自动清空（可在设置中关闭）。
 - **批量迁移**：设置 → 保险箱 可把现有「密钥」类便签（分类或标记为密钥）及其附件一键
   加密，也可全部解密回明文。
-- **主密码无法找回**：忘记密码将永久无法解密这些便签，请离线备份密码。
+- **恢复密钥**：设置主密码时强烈建议同时生成一次性恢复密钥。忘记主密码时，在解锁框
+  勾选「使用恢复密钥」并粘贴它即可解锁；解锁后可直接在「修改主密码」里设置新主密码
+  （当前主密码一栏填恢复密钥）。已存在的保险箱也可以在解锁后生成/更换恢复密钥。
+  恢复密钥请离线保存，界面只显示一次。
+- **主密码仍可能永久丢失**：没有恢复密钥、又忘记主密码时，加密便签与 `ai.json.enc`
+  都无法解密。
 
 安全取舍：便签元数据（来源标题、时间、颜色）仍为明文；网盘冲突产生的多个
 `vault*.json` 会自动选用最新的可解锁文件并在设置页提示。**启用保险箱后，请不要再用
@@ -64,13 +72,13 @@ v0.1.x 旧版本编辑该目录**——旧版本保存时会丢掉加密字段�
 | 服务商 | 怎么配 | 说明 |
 |---|---|---|
 | **DeepSeek** | 选 DeepSeek 即可 | 搜索由服务商执行，不额外计费，只算 token；答案带可点击来源 |
-| **智谱 GLM** | 服务商选「自定义」，baseUrl 填 `https://open.bigmodel.cn/api/paas/v4` | 按次计费（约 0.01–0.05 元/次）；来源以 `[来源：ref_1]` 形式写在正文里，暂不能变成链接 |
-| **阿里 Qwen** | 服务商选「自定义」，baseUrl 填 `https://dashscope.aliyuncs.com/compatible-mode/v1`，模型名以 `qwen` 开头 | 按次计费；同上，来源为正文标记 |
-| **Kimi** | 服务商选「自定义」，baseUrl 填 `https://api.moonshot.cn/v1` | 由拾笺先调它的搜索接口再问答，按次计费；答案带可点击来源 |
+| **智谱 GLM** | 服务商选「智谱 GLM」即可（默认 baseUrl `https://open.bigmodel.cn/api/paas/v4`） | 按次计费（约 0.01–0.05 元/次）；来源以 `[来源：ref_1]` 形式写在正文里，暂不能变成链接 |
+| **阿里 Qwen** | 服务商选「阿里 百炼」，模型名以 `qwen` 开头（默认 baseUrl `https://dashscope.aliyuncs.com/compatible-mode/v1`） | 按次计费；同上，来源为正文标记 |
+| **Kimi** | 服务商选「月之暗面 Kimi」即可（默认 baseUrl `https://api.moonshot.cn/v1`） | 由拾笺先调它的搜索接口再问答，按次计费；答案带可点击来源 |
 | **OpenAI** | 服务商选 OpenAI，**模型名必须是 `gpt-5-search-api`** | 搜索由服务商执行，按搜索计费；答案带可点击来源。普通模型（如 `gpt-6.3-astra`）不支持这条路 |
-| **GPT / Claude** | 服务商选「自定义」，baseUrl 填 `https://openrouter.ai/api/v1`，**模型名后加 `:online`**（如 `openai/gpt-5.2:online`） | 搜索由网关完成，按搜索传递计费；拾笺读不到搜索次数，界面不显示「搜索 N 次」 |
+| **GPT / Claude** | 服务商选「自定义」，baseUrl 填 `https://openrouter.ai/api/v1`，**模型名后加 `:online`**（如 `openai/gpt-5.2:online`） | 搜索由网关完成，按搜索传递计费；拾笺读不到搜索次数，界面不显示「搜索 N 次」。`:online` 也会把附带的便签内容交给网关检索，带私密内容时请先切到「不附带」 |
 
-其他服务商（SiliconFlow / OpenAI 原生 / Ollama 等）的联网开关会显示为**禁用**并说明原因——
+其他服务商（SiliconFlow / Ollama 等）的联网开关会显示为**禁用**并说明原因——
 它们要么没有服务端搜索，要么需要在另一条协议上才能用，本版尚未支持。
 
 联网搜索是**模型自己判断要不要搜**的：问「解释一下向量检索」这类问题时它不会联网，

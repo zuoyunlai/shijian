@@ -13,6 +13,9 @@ use super::client::AiError;
 const SEARCH_PATH: &str = "/tools/search_pro";
 /// 搜索接口自己的超时；Kimi 允许 1–60 秒，正文类结果更慢，给足。
 const SEARCH_TIMEOUT_SECS: u64 = 45;
+/// Error bodies are trimmed like the chat client's: a provider page must not
+/// be copied into the UI whole.
+const ERROR_BODY_CHARS: usize = 300;
 /// 交给模型的来源条数上限。
 const MAX_SOURCES: usize = 5;
 /// 每条来源塞进上下文的摘要长度上限，防止一条长 snippet 吃掉整个上下文。
@@ -140,7 +143,10 @@ pub async fn search(
     let status = response.status();
     let body = super::http::read_body(response).await?;
     if !status.is_success() {
-        return Err(AiError::Http(status.as_u16(), body));
+        return Err(AiError::Http(
+            status.as_u16(),
+            body.chars().take(ERROR_BODY_CHARS).collect(),
+        ));
     }
     parse_reply(&body)
 }
