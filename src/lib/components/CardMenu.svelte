@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { NoteRecord } from "$lib/ipc";
-  import { colorFor } from "$lib/colors";
+  import type { NoteRecord } from "#lib/ipc.ts";
+  import { colorFor } from "#lib/colors.ts";
   import {
     classifyNote,
     decryptNoteRecord,
@@ -12,9 +12,9 @@
     saveNote,
     store,
     translateNote,
-  } from "$lib/stores.svelte";
+  } from "#lib/stores.svelte.ts";
   import ColorPalette from "./ColorPalette.svelte";
-  import { t } from "$lib/i18n.svelte";
+  import { t } from "#lib/i18n.svelte.ts";
 
   let { record }: { record: NoteRecord } = $props();
 

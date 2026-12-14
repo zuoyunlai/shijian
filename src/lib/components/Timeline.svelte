@@ -1,10 +1,10 @@
 <script lang="ts">
-  import type { NoteRecord } from "$lib/ipc";
-  import { bucketByDay } from "$lib/timeline";
-  import { formatCardTime, previewText } from "$lib/format";
-  import { colorFor } from "$lib/colors";
-  import { store } from "$lib/stores.svelte";
-  import { t } from "$lib/i18n.svelte";
+  import type { NoteRecord } from "#lib/ipc.ts";
+  import { bucketByDay } from "#lib/timeline.ts";
+  import { formatCardTime, previewText } from "#lib/format.ts";
+  import { colorFor } from "#lib/colors.ts";
+  import { store } from "#lib/stores.svelte.ts";
+  import { t } from "#lib/i18n.svelte.ts";
 
   let {
     notes,

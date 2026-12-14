@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { NOTE_COLORS, colorLabel } from "$lib/colors";
-  import { t } from "$lib/i18n.svelte";
+  import { NOTE_COLORS, colorLabel } from "#lib/colors.ts";
+  import { t } from "#lib/i18n.svelte.ts";
 
   let {
     current = null,

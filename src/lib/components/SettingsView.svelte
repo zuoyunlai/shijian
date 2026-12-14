@@ -6,8 +6,8 @@
   import AiSettings from "./AiSettings.svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-  import { pickDirectory, scanDataDir } from "$lib/ipc";
-  import type { Edge, PaletteId, ScanResult, ThemeMode } from "$lib/ipc";
+  import { pickDirectory, scanDataDir } from "#lib/ipc.ts";
+  import type { Edge, PaletteId, ScanResult, ThemeMode } from "#lib/ipc.ts";
   import {
     closeSettings,
     purgeEmptyNotes,
@@ -15,16 +15,16 @@
     setAppearance,
     store,
     switchDataDir,
-  } from "$lib/stores.svelte";
-  import { PALETTES, paletteAccent, THEME_MODES, paletteLabel, themeModeLabel } from "$lib/theme";
-  import { t, locale, setLocale, type Locale } from "$lib/i18n.svelte";
+  } from "#lib/stores.svelte.ts";
+  import { PALETTES, paletteAccent, THEME_MODES, paletteLabel, themeModeLabel } from "#lib/theme.ts";
+  import { t, locale, setLocale, type Locale } from "#lib/i18n.svelte.ts";
   import {
     checkForUpdate,
     installPendingUpdate,
     installNote,
     updateStatusText,
     type UpdateStatus,
-  } from "$lib/updates";
+  } from "#lib/updates.ts";
 
   const dataDir = $derived(
     store.settings

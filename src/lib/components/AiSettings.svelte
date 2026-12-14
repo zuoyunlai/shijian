@@ -3,7 +3,7 @@
     defaultAiSettingsFor,
     defaultEmbeddingModelFor,
     noticeFingerprint,
-  } from "$lib/ai";
+  } from "#lib/ai.ts";
   import {
     aiClearKey,
     aiSetKey,
@@ -11,16 +11,16 @@
     aiTestEmbedding,
     semanticReindex,
     semanticStatus,
-  } from "$lib/ipc";
+  } from "#lib/ipc.ts";
   import type {
     AiProvider,
     AiRoleSettings,
     AiSettings,
     EmbeddingTest,
     SemanticStatus,
-  } from "$lib/ipc";
-  import { refreshAiStatus, saveSettings, store } from "$lib/stores.svelte";
-  import { t } from "$lib/i18n.svelte";
+  } from "#lib/ipc.ts";
+  import { refreshAiStatus, saveSettings, store } from "#lib/stores.svelte.ts";
+  import { t } from "#lib/i18n.svelte.ts";
   import { onMount } from "svelte";
 
   const PROVIDERS: AiProvider[] = [

@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { ackDuplicate, openNote, store } from "$lib/stores.svelte";
-  import { formatCardTime } from "$lib/format";
-  import { t } from "$lib/i18n.svelte";
+  import { ackDuplicate, openNote, store } from "#lib/stores.svelte.ts";
+  import { formatCardTime } from "#lib/format.ts";
+  import { t } from "#lib/i18n.svelte.ts";
 
   let acking = $state(false);
 

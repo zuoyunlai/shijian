@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { listTrash, purgeTrashEntry, restoreNote } from "$lib/ipc";
-  import type { TrashEntry } from "$lib/ipc";
-  import { refreshNotes } from "$lib/stores.svelte";
-  import { formatCardTime } from "$lib/format";
-  import { t } from "$lib/i18n.svelte";
+  import { listTrash, purgeTrashEntry, restoreNote } from "#lib/ipc.ts";
+  import type { TrashEntry } from "#lib/ipc.ts";
+  import { refreshNotes } from "#lib/stores.svelte.ts";
+  import { formatCardTime } from "#lib/format.ts";
+  import { t } from "#lib/i18n.svelte.ts";
 
   let { onback }: { onback: () => void } = $props();
 

@@ -1,9 +1,9 @@
 <script lang="ts">
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { canApplyResult, noticeFingerprint } from "$lib/ai";
-  import { renderAssistantMarkdown } from "$lib/editor";
-  import { copySensitive } from "$lib/ipc";
-  import { t } from "$lib/i18n.svelte";
+  import { canApplyResult, noticeFingerprint } from "#lib/ai.ts";
+  import { renderAssistantMarkdown } from "#lib/editor.ts";
+  import { copySensitive } from "#lib/ipc.ts";
+  import { t } from "#lib/i18n.svelte.ts";
   import {
     activeAiNotePath,
     applySummary,
@@ -27,7 +27,7 @@
     setAiWeb,
     store,
     type AiContextKind,
-  } from "$lib/stores.svelte";
+  } from "#lib/stores.svelte.ts";
 
   let input = $state("");
   let messagesEl = $state<HTMLDivElement | null>(null);

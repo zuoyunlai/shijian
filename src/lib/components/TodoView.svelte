@@ -1,10 +1,10 @@
 <script lang="ts">
-  import type { NoteRecord } from "$lib/ipc";
-  import { collectOpenTodos, toggleTask } from "$lib/todos";
-  import type { TodoItem } from "$lib/todos";
-  import { saveNote } from "$lib/stores.svelte";
-  import { formatCardTime } from "$lib/format";
-  import { t } from "$lib/i18n.svelte";
+  import type { NoteRecord } from "#lib/ipc.ts";
+  import { collectOpenTodos, toggleTask } from "#lib/todos.ts";
+  import type { TodoItem } from "#lib/todos.ts";
+  import { saveNote } from "#lib/stores.svelte.ts";
+  import { formatCardTime } from "#lib/format.ts";
+  import { t } from "#lib/i18n.svelte.ts";
 
   let {
     notes,

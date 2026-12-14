@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { search, store } from "$lib/stores.svelte";
-  import { t } from "$lib/i18n.svelte";
+  import { search, store } from "#lib/stores.svelte.ts";
+  import { t } from "#lib/i18n.svelte.ts";
 
   const DEBOUNCE_MS = 300;
 

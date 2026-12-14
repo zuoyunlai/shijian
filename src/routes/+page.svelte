@@ -2,15 +2,15 @@
   import { listen } from "@tauri-apps/api/event";
   import { readText } from "@tauri-apps/plugin-clipboard-manager";
   import { onMount } from "svelte";
-  import Handle from "$lib/components/Handle.svelte";
-  import Header from "$lib/components/Header.svelte";
-  import AiView from "$lib/components/AiView.svelte";
-  import DuplicateBanner from "$lib/components/DuplicateBanner.svelte";
-  import NoteList from "$lib/components/NoteList.svelte";
-  import NoteEditor from "$lib/components/NoteEditor.svelte";
-  import OnboardingView from "$lib/components/OnboardingView.svelte";
-  import SettingsView from "$lib/components/SettingsView.svelte";
-  import UnlockDialog from "$lib/components/UnlockDialog.svelte";
+  import Handle from "#lib/components/Handle.svelte";
+  import Header from "#lib/components/Header.svelte";
+  import AiView from "#lib/components/AiView.svelte";
+  import DuplicateBanner from "#lib/components/DuplicateBanner.svelte";
+  import NoteList from "#lib/components/NoteList.svelte";
+  import NoteEditor from "#lib/components/NoteEditor.svelte";
+  import OnboardingView from "#lib/components/OnboardingView.svelte";
+  import SettingsView from "#lib/components/SettingsView.svelte";
+  import UnlockDialog from "#lib/components/UnlockDialog.svelte";
   import {
     classifyCapture,
     collapsePanel,
@@ -30,10 +30,10 @@
     saveNote,
     store,
     syncPanelState,
-  } from "$lib/stores.svelte";
-  import { clipboardExcerpt, finishQuit } from "$lib/ipc";
-  import { applyAppearance } from "$lib/theme";
-  import { t, setLocale } from "$lib/i18n.svelte";
+  } from "#lib/stores.svelte.ts";
+  import { clipboardExcerpt, finishQuit } from "#lib/ipc.ts";
+  import { applyAppearance } from "#lib/theme.ts";
+  import { t, setLocale } from "#lib/i18n.svelte.ts";
 
   const editing = $derived(editingNote());
   /** First run (or settings reset): show the data-directory wizard. */

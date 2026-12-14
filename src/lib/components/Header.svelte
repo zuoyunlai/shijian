@@ -7,9 +7,9 @@
     openSettings,
     requestUnlock,
     store,
-  } from "$lib/stores.svelte";
+  } from "#lib/stores.svelte.ts";
   import SearchBar from "./SearchBar.svelte";
-  import { t } from "$lib/i18n.svelte";
+  import { t } from "#lib/i18n.svelte.ts";
 
   /**
    * Whether the assistant is switched on at all. When it is not, the entry is

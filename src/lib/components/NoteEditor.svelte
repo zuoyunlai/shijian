@@ -18,20 +18,20 @@
     saveNote,
     store,
     translateNote,
-  } from "$lib/stores.svelte";
-  import { clipboardSource, attachmentDataUrl } from "$lib/ipc";
-  import type { NotePatch, NoteRecord } from "$lib/ipc";
-  import { canInsertTranslation, classSuggestionActions } from "$lib/ai";
+  } from "#lib/stores.svelte.ts";
+  import { clipboardSource, attachmentDataUrl } from "#lib/ipc.ts";
+  import type { NotePatch, NoteRecord } from "#lib/ipc.ts";
+  import { canInsertTranslation, classSuggestionActions } from "#lib/ai.ts";
   import {
     attachPasteHandler,
     attachmentImageRefs,
     attachmentsRoot,
     renderMarkdown,
     renderMarkdownWith,
-  } from "$lib/editor";
-  import { enableTaskCheckboxes, toggleTask, toggleTaskLines } from "$lib/todos";
-  import { formatCardTime } from "$lib/format";
-  import { t } from "$lib/i18n.svelte";
+  } from "#lib/editor.ts";
+  import { enableTaskCheckboxes, toggleTask, toggleTaskLines } from "#lib/todos.ts";
+  import { formatCardTime } from "#lib/format.ts";
+  import { t } from "#lib/i18n.svelte.ts";
 
   let { record }: { record: NoteRecord } = $props();
 

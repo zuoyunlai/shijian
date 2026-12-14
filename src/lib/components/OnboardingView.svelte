@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { defaultDataDir, pickDirectory, scanDataDir } from "$lib/ipc";
-  import type { ScanResult } from "$lib/ipc";
-  import { switchDataDir, store } from "$lib/stores.svelte";
-  import { t } from "$lib/i18n.svelte";
+  import { defaultDataDir, pickDirectory, scanDataDir } from "#lib/ipc.ts";
+  import type { ScanResult } from "#lib/ipc.ts";
+  import { switchDataDir, store } from "#lib/stores.svelte.ts";
+  import { t } from "#lib/i18n.svelte.ts";
 
   /** `文档/StickyNotes`, resolved by the backend; `null` when unavailable. */
   let defaultPath = $state<string | null>(null);

@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
-  import { duplicateGroups } from "$lib/ipc";
-  import type { DuplicateGroup, IndexedNote, Note } from "$lib/ipc";
-  import { deleteNote } from "$lib/stores.svelte";
-  import { groupKindLabel } from "$lib/dup";
-  import { formatCardTime } from "$lib/format";
-  import { t } from "$lib/i18n.svelte";
+  import { duplicateGroups } from "#lib/ipc.ts";
+  import type { DuplicateGroup, IndexedNote, Note } from "#lib/ipc.ts";
+  import { deleteNote } from "#lib/stores.svelte.ts";
+  import { groupKindLabel } from "#lib/dup.ts";
+  import { formatCardTime } from "#lib/format.ts";
+  import { t } from "#lib/i18n.svelte.ts";
 
   let { onback }: { onback: () => void } = $props();
 

@@ -9,10 +9,10 @@
     search,
     store,
     visibleNotes,
-  } from "$lib/stores.svelte";
-  import type { CategoryFilter } from "$lib/stores.svelte";
-  import { t } from "$lib/i18n.svelte";
-  import { heightsFor, offsetsFor, rangeFor } from "$lib/virtual";
+  } from "#lib/stores.svelte.ts";
+  import type { CategoryFilter } from "#lib/stores.svelte.ts";
+  import { t } from "#lib/i18n.svelte.ts";
+  import { heightsFor, offsetsFor, rangeFor } from "#lib/virtual.ts";
 
   /**
    * Above this many cards the list renders a window instead of everything.

@@ -3,11 +3,9 @@
 # The app ships on the user's own machine, so an upstream advisory reaches
 # them directly; a weekly bump keeps the fix small.
 #
-# Major bumps are ignored on purpose. Each of them changes behaviour that has
-# to be verified on a real install, so they are worked through one at a time
-# with the full gate and a hand-run check — not merged from a bot PR. Security
-# fixes still arrive as minor/patch bumps. Delete a rule when its migration
-# starts.
+# Majors are reviewed one at a time with the full gate; nothing is merged from
+# a bot PR without that. The single exception below is a toolchain gap rather
+# than a preference.
 version: 2
 updates:
   - package-ecosystem: "cargo"
@@ -15,22 +13,6 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
-    ignore:
-      # Encrypts note bodies and attachments: a major here can change the wire
-      # format of data already on disk.
-      - dependency-name: "aes-gcm"
-        update-types: ["version-update:semver-major"]
-      # Backs the WinEvent hook and the clipboard code; 0.62 -> 0.101 is
-      # close to a total API rewrite.
-      - dependency-name: "windows"
-        update-types: ["version-update:semver-major"]
-      # Folder watcher and content hashing.
-      - dependency-name: "notify"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "sha2"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "base64"
-        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "npm"
     directory: "/"
@@ -38,13 +20,9 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 5
     ignore:
-      # SvelteKit 3 moves configuration out of svelte.config.js, replaces $lib
-      # with #lib subpath imports (97 files here) and raises the toolchain
-      # floor; adapter-static 4 and TypeScript 7 belong to that same migration.
-      - dependency-name: "@sveltejs/kit"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "@sveltejs/adapter-static"
-        update-types: ["version-update:semver-major"]
+      # TypeScript 7.0.x cannot be used yet: svelte-check requires "7.1 or
+      # higher" for its TypeScript 7 mode, and no 7.1 stable exists (only 7.2
+      # nightly builds). Re-check when 7.1 ships.
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
 

@@ -9,10 +9,10 @@
     setMasterPassword,
     store,
     unlockVault,
-  } from "$lib/stores.svelte";
+  } from "#lib/stores.svelte.ts";
   import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-  import { assessPassword, isAcceptablePassword } from "$lib/password";
-  import { t } from "$lib/i18n.svelte";
+  import { assessPassword, isAcceptablePassword } from "#lib/password.ts";
+  import { t } from "#lib/i18n.svelte.ts";
 
   const MIN_LENGTH = 8;
 

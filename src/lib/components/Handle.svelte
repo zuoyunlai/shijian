@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { expandPanel } from "$lib/stores.svelte";
-  import { t } from "$lib/i18n.svelte";
+  import { expandPanel } from "#lib/stores.svelte.ts";
+  import { t } from "#lib/i18n.svelte.ts";
 </script>
 
 <button

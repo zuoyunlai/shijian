@@ -1,4 +1,6 @@
 import { defineConfig } from "vite";
+import adapter from "@sveltejs/adapter-static";
+import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import { sveltekit } from "@sveltejs/kit/vite";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
@@ -24,7 +26,15 @@ const HMR_PORT = DEV_PORT + 1;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [sveltekit()],
+  // SvelteKit 3: project configuration is passed to the plugin; svelte.config.js
+  // is no longer read. Tauri has no Node server, so adapter-static with an
+  // index.html fallback keeps the site a single-page app.
+  plugins: [
+    sveltekit({
+      preprocess: vitePreprocess(),
+      adapter: adapter({ fallback: "index.html" }),
+    }),
+  ],
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

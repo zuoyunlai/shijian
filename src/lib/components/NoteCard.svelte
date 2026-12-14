@@ -6,13 +6,13 @@
     copySensitive,
     type Note,
     type NoteRecord,
-  } from "$lib/ipc";
-  import { requestUnlock } from "$lib/stores.svelte";
-  import { colorFor } from "$lib/colors";
-  import { firstAttachmentImage, formatCardTime, previewText } from "$lib/format";
-  import { assetUrlForAttachment, attachmentsRoot } from "$lib/editor";
+  } from "#lib/ipc.ts";
+  import { requestUnlock } from "#lib/stores.svelte.ts";
+  import { colorFor } from "#lib/colors.ts";
+  import { firstAttachmentImage, formatCardTime, previewText } from "#lib/format.ts";
+  import { assetUrlForAttachment, attachmentsRoot } from "#lib/editor.ts";
   import CardMenu from "./CardMenu.svelte";
-  import { t } from "$lib/i18n.svelte";
+  import { t } from "#lib/i18n.svelte.ts";
 
   let {
     record,

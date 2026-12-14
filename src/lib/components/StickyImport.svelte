@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
-  import { sntImport, sntProbe } from "$lib/ipc";
-  import type { SntImportReport, SntProbe } from "$lib/ipc";
-  import { refreshNotes } from "$lib/stores.svelte";
-  import { t } from "$lib/i18n.svelte";
+  import { sntImport, sntProbe } from "#lib/ipc.ts";
+  import type { SntImportReport, SntProbe } from "#lib/ipc.ts";
+  import { refreshNotes } from "#lib/stores.svelte.ts";
+  import { t } from "#lib/i18n.svelte.ts";
 
   let { onback }: { onback: () => void } = $props();
 

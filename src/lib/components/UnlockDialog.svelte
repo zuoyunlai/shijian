@@ -4,8 +4,8 @@
     refreshVaultStatus,
     store,
     unlockVault,
-  } from "$lib/stores.svelte";
-  import { t } from "$lib/i18n.svelte";
+  } from "#lib/stores.svelte.ts";
+  import { t } from "#lib/i18n.svelte.ts";
 
   let password = $state("");
   let busy = $state(false);
