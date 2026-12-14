@@ -108,11 +108,19 @@ pub fn generate_recovery_key() -> String {
     out
 }
 
+/// A 12-byte GCM nonce.
+///
+/// `Nonce` is a 12-byte array wrapper; `From<[u8; 12]>` is the supported
+/// conversion now that `from_slice` is deprecated, and it cannot fail.
+fn nonce_from(bytes: [u8; 12]) -> Nonce<aes_gcm::aead::consts::U12> {
+    Nonce::from(bytes)
+}
+
 /// 用 KEK 包裹主密钥，返回随机 nonce 与密文（存入 vault.json）。
 pub fn wrap_key(kek: &[u8; 32], key: &[u8; 32]) -> Result<([u8; 12], Vec<u8>), VaultError> {
     let nonce = random_nonce();
     let wrapped = cipher(kek)?
-        .encrypt(Nonce::from_slice(&nonce), key.as_slice())
+        .encrypt(&nonce_from(nonce), key.as_slice())
         // 定长输入下加密不会失败；失败只可能是实现/内存异常。
         .map_err(|_| VaultError::Corrupt)?;
     Ok((nonce, wrapped))
@@ -126,7 +134,7 @@ pub fn unwrap_key(
 ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
     let plaintext = Zeroizing::new(
         cipher(kek)?
-            .decrypt(Nonce::from_slice(nonce), wrapped)
+            .decrypt(&nonce_from(*nonce), wrapped)
             .map_err(|_| VaultError::WrongPassword)?,
     );
     if plaintext.len() != 32 {
@@ -146,7 +154,7 @@ pub fn encrypt(
     let nonce = random_nonce();
     let ciphertext = cipher(key)?
         .encrypt(
-            Nonce::from_slice(&nonce),
+            &nonce_from(nonce),
             Payload {
                 msg: plaintext,
                 aad,
@@ -165,7 +173,7 @@ pub fn decrypt(
 ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
     let plaintext = cipher(key)?
         .decrypt(
-            Nonce::from_slice(nonce),
+            &nonce_from(*nonce),
             Payload {
                 msg: ciphertext,
                 aad,

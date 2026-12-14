@@ -32,22 +32,22 @@ serde_json = "1"
 dirs = "7.0.0"
 serde_yaml_ng = "0.10.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
-sha2 = "0.10"
+sha2 = "0.11"
 regex = "1"
 ulid = "1"
 chrono = "0.4"
 anyhow = "1"
-notify = "8"
+notify = "9"
 argon2 = "0.5"
-aes-gcm = "0.10"
-base64 = "0.22"
+aes-gcm = "0.11"
+base64 = "0.23"
 rand = "0.8"
 zeroize = { version = "1", features = ["derive"] }
 thiserror = "2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Accessibility",
