@@ -233,13 +233,9 @@ mod platform {
         let _ = std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
-                loop {
-                    if let Err(err) = listen() {
-                        eprintln!("注册系统会话监听失败（{name}）：{err}");
-                        std::thread::sleep(Duration::from_secs(5));
-                    } else {
-                        break;
-                    }
+                while let Err(err) = listen() {
+                    eprintln!("注册系统会话监听失败（{name}）：{err}");
+                    std::thread::sleep(Duration::from_secs(5));
                 }
             });
     }
