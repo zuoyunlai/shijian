@@ -39,6 +39,19 @@ export function updateStatusText(status: UpdateStatus): string {
 
 let pending: Update | null = null;
 
+/**
+ * What the install button will do to the running app.
+ *
+ * Windows: the plugin launches the installer and exits the process
+ * (`std::process::exit(0)`), and the installer restarts the app. macOS and
+ * Linux: the app keeps running and the new build applies on the next launch.
+ */
+export function installNote(): string {
+  return /Windows/i.test(navigator.userAgent)
+    ? t("updates.installNoteWindows")
+    : t("updates.installNoteUnix");
+}
+
 /** Asks the configured endpoint whether a newer version exists. */
 export async function checkForUpdate(): Promise<UpdateStatus> {
   try {

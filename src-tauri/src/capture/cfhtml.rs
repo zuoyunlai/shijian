@@ -17,6 +17,12 @@ const HEADER_LIMIT: usize = 4096;
 const FRAGMENT_LIMIT: usize = 1024 * 1024;
 /// Longest plausible tag. Past this, a `<` is punctuation rather than markup.
 const TAG_LIMIT: usize = 2048;
+/// Marks the start and end of `<pre>` content while it travels through the
+/// scanner: control characters that real clipboard text cannot legitimately
+/// carry, so they cannot collide with content.
+const PRE_START: char = '\u{1}';
+const PRE_END: char = '\u{2}';
+
 const KEY: &str = "sourceurl:";
 
 /// Extracts `SourceURL:` from a CF_HTML payload. The match is case-insensitive
@@ -102,6 +108,7 @@ fn html_to_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut i = 0usize;
     let mut suppress = 0usize;
+    let mut in_pre = 0usize;
 
     while i < chars.len() {
         if chars[i] == '<' {
@@ -124,6 +131,19 @@ fn html_to_text(html: &str) -> String {
                 .to_ascii_lowercase();
 
             match name.as_str() {
+                // Copied code keeps its indentation: tidy() trims every line, so
+                // <pre> content is marked here and left alone there.
+                "pre" => {
+                    if self_closing {
+                        // nothing to mark
+                    } else if closing {
+                        in_pre = in_pre.saturating_sub(1);
+                        out.push(PRE_END);
+                    } else {
+                        in_pre += 1;
+                        out.push(PRE_START);
+                    }
+                }
                 "script" | "style" | "head" => {
                     // A self-closing `<script/>` never closes, so opening it
                     // would suppress the rest of the fragment.
@@ -135,8 +155,8 @@ fn html_to_text(html: &str) -> String {
                         suppress += 1;
                     }
                 }
-                "br" | "p" | "div" | "li" | "tr" | "blockquote" | "pre" | "h1" | "h2" | "h3"
-                | "h4" | "h5" | "h6"
+                "br" | "p" | "div" | "li" | "tr" | "blockquote" | "h1" | "h2" | "h3" | "h4"
+                | "h5" | "h6"
                     if suppress == 0 =>
                 {
                     out.push('\n');
@@ -146,7 +166,9 @@ fn html_to_text(html: &str) -> String {
             i = tag.end + 1;
             continue;
         }
-        if suppress == 0 {
+        if suppress == 0 && !matches!(chars[i], PRE_START | PRE_END) {
+            // A payload could contain these control characters; they are
+            // markers, not content, so they are never copied through.
             out.push(chars[i]);
         }
         i += 1;
@@ -304,15 +326,53 @@ fn numeric_entity(code: Option<u32>) -> Option<char> {
 /// blank lines. A copied paragraph should read like the paragraph, not like the
 /// markup it came from.
 fn tidy(text: &str) -> String {
-    let mut lines: Vec<&str> = Vec::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() && lines.last().is_none_or(|last| last.is_empty()) {
+    // Split on the <pre> markers first: inside them whitespace is meaningful
+    // (copied code, aligned tables), outside it is markup noise.
+    let mut segments: Vec<(bool, String)> = Vec::new();
+    let mut in_pre = false;
+    let mut buffer = String::new();
+    for ch in text.chars() {
+        match ch {
+            PRE_START => {
+                segments.push((in_pre, std::mem::take(&mut buffer)));
+                in_pre = true;
+            }
+            PRE_END => {
+                segments.push((in_pre, std::mem::take(&mut buffer)));
+                in_pre = false;
+            }
+            _ => buffer.push(ch),
+        }
+    }
+    segments.push((in_pre, buffer));
+
+    let mut lines: Vec<String> = Vec::new();
+    for (inside_pre, segment) in segments {
+        if inside_pre {
+            // Keep the lines verbatim, only normalising line endings and
+            // dropping the blank edges the surrounding markup produced.
+            let mut kept: Vec<String> = segment
+                .lines()
+                .map(|line| line.trim_end_matches('\r').to_owned())
+                .collect();
+            while kept.first().is_some_and(|line| line.trim().is_empty()) {
+                kept.remove(0);
+            }
+            while kept.last().is_some_and(|line| line.trim().is_empty()) {
+                kept.pop();
+            }
+            lines.extend(kept);
             continue;
         }
-        lines.push(trimmed);
+        for line in segment.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() && lines.last().is_none_or(|last| last.is_empty()) {
+                continue;
+            }
+            lines.push(trimmed.to_owned());
+        }
     }
-    while lines.last() == Some(&"") {
+    while lines.last().is_some_and(|line| line.is_empty()) {
         lines.pop();
     }
     lines.join("\n").trim().to_owned()
@@ -397,6 +457,55 @@ mod tests {
             fragment_from_cf_html(&raw).as_deref(),
             Some("a & b <c> 'd'  e &f;")
         );
+    }
+
+    /// Copied code keeps its indentation; the surrounding prose does not.
+    #[test]
+    fn pre_content_keeps_its_indentation() {
+        let raw = payload(
+            "<p>说明</p><pre>fn main() {\n    let x = 1;\n        nested();\n}</pre>",
+            None,
+        );
+        let text = fragment_from_cf_html(&raw).unwrap();
+        assert!(text.contains("说明"), "prose survives: {text}");
+        let code = text.split("fn main() {").nth(1).unwrap_or_default();
+        assert!(
+            code.contains("    let x = 1;"),
+            "four spaces must survive: {text:?}"
+        );
+        assert!(
+            code.contains("        nested();"),
+            "deeper indentation must survive: {text:?}"
+        );
+    }
+
+    /// A copy that is only a code block should not arrive striped of nesting,
+    /// which was the visible symptom: every line started at column zero.
+    #[test]
+    fn a_pure_code_fragment_keeps_nesting() {
+        let raw = payload(
+            "<pre>if (a) {\n    if (b) {\n        done();\n    }\n}</pre>",
+            None,
+        );
+        let text = fragment_from_cf_html(&raw).unwrap();
+        assert!(
+            text.starts_with("if (a) {"),
+            "no leading blank line: {text:?}"
+        );
+        assert!(
+            text.contains("\n        done();"),
+            "inner indent kept: {text:?}"
+        );
+    }
+
+    /// Markers are an implementation detail: they must never reach the note,
+    /// even when the payload contains the same control characters.
+    #[test]
+    fn marker_characters_never_reach_the_note() {
+        let raw = payload("a\u{1}b<pre>c\u{2}d</pre>e", None);
+        let text = fragment_from_cf_html(&raw).unwrap();
+        assert!(!text.contains('\u{1}'), "start marker leaked: {text:?}");
+        assert!(!text.contains('\u{2}'), "end marker leaked: {text:?}");
     }
 
     /// A `>` inside an attribute is not the end of the tag: the old scanner

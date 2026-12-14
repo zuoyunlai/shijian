@@ -528,8 +528,14 @@ const dict = {
     available: { zh: (v: string) => `发现新版本 ${v}`, en: (v: string) => `Version ${v} is available` },
     install: { zh: "下载并安装", en: "Download and install" },
     installing: { zh: "正在下载安装…", en: "Downloading and installing…" },
-    installed: { zh: (v: string) => `已安装 ${v}，重启后生效`, en: (v: string) => `${v} installed — it takes effect after a restart` },
+    installed: { zh: (v: string) => `已安装 ${v}，重新打开后生效`, en: (v: string) => `${v} installed — it takes effect when you reopen the app` },
     hint: { zh: "更新包会先校验签名再安装；下载不覆盖你的便签数据。", en: "The update is signature-checked before installing, and never touches your notes." },
+    // The plugin calls std::process::exit(0) on Windows once the installer is
+    // launched (updater.rs:1050), and the NSIS installer restarts the app by
+    // default. macOS and Linux install without exiting, so the user has to
+    // relaunch. Both are said plainly instead of a generic "restart".
+    installNoteWindows: { zh: "点安装后应用会自动退出，安装完自动重新打开，中途不用管。", en: "The app closes itself during the install and reopens afterwards — nothing to do." },
+    installNoteUnix: { zh: "安装完成后需要手动重新打开应用。", en: "Reopen the app yourself once the install finishes." },
   },
   ipc: {
     pickDirTitle: { zh: "选择数据目录", en: "Choose data directory" },

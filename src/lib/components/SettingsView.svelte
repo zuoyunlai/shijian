@@ -21,6 +21,7 @@
   import {
     checkForUpdate,
     installPendingUpdate,
+    installNote,
     updateStatusText,
     type UpdateStatus,
   } from "$lib/updates";
@@ -367,6 +368,9 @@
         </button>
       {/if}
     </div>
+    {#if updaterState.kind === "available" || updaterState.kind === "installing"}
+      <span class="hint">{installNote()}</span>
+    {/if}
     {#if updaterState.kind !== "idle"}
       <span
         class="hint"

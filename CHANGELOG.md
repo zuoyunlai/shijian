@@ -4,6 +4,21 @@ All notable changes to 拾笺 (Shijian) are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] — 2026-12-14
+
+自动更新的第一个「能被更新」的版本：装好 0.5.1 之后，这一版应当由应用自己发现并升级。
+
+### 改进
+
+- **剪藏代码块保留缩进**：以前从网页复制到的代码/表格每一行都会被去掉前导空格，
+  嵌套层级看不出来；现在 `<pre>` 里的空白原样保留，正文部分照旧收紧。
+- **更新安装的提示按平台说清楚**：Windows 上点「下载并安装」后应用会**自动退出**、
+  装完自动重新打开（这是更新插件的行为，不是崩溃）；macOS / Linux 则需手动重开。
+
+### 说明
+
+这一版同时是更新链路的验收版：在 0.5.1 里点「检查更新」应当看到本版本，
+下载安装时会先校验签名。
 ## [0.5.1] — 2026-12-13
 
 第一个自带自动更新的版本。装了它之后，之后的新版本会由应用自己检查并安装。
