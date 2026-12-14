@@ -3,6 +3,8 @@
 //! 异步命令的锁纪律：`std::sync::MutexGuard` 只在同步块内短暂持有，取完
 //! `AiSettings` / `AiKey` 等所需数据就释放，绝不跨 `.await`。
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use tauri::State;
 
@@ -199,16 +201,9 @@ fn keyless(provider: &str) -> bool {
     matches!(provider, "ollama" | "custom")
 }
 
-fn key_state(state: &AppState, vault_locked: bool) -> String {
+fn key_state(state: &AppState, vault_locked: bool, stored: &HashMap<String, AiKey>) -> String {
     let session = can_use_session(vault_locked) && session_key(state, "chat").is_some();
-    let has_stored = if vault_locked {
-        false
-    } else {
-        let root = crate::lock(&state.root).clone();
-        let core = crate::lock(&state.core);
-        core.vault.is_unlocked()
-            && matches!(config::load_role(&root, &core.vault, "chat"), Ok(Some(_)))
-    };
+    let has_stored = !vault_locked && stored.contains_key("chat");
     key_state_for(session, vault_locked, has_stored).into()
 }
 
@@ -220,7 +215,7 @@ fn role_config_ready(ai: &AiSettings, kind: AiRoleKind) -> bool {
 
 /// Whether a usable key exists (session or stored) for `cfg`, or the provider
 /// is keyless. Never returns an error, so it is safe for status reporting.
-fn role_has_key(state: &AppState, _ai: &AiSettings, cfg: &AiRoleConfig) -> bool {
+fn role_has_key(state: &AppState, cfg: &AiRoleConfig, stored: &HashMap<String, AiKey>) -> bool {
     let roles = key_roles(cfg);
     {
         let session = crate::lock(&state.ai_session);
@@ -233,24 +228,36 @@ fn role_has_key(state: &AppState, _ai: &AiSettings, cfg: &AiRoleConfig) -> bool 
             }
         }
     }
-    let root = crate::lock(&state.root).clone();
-    let core = crate::lock(&state.core);
-    if core.vault.is_unlocked() {
-        for role in &roles {
-            if let Ok(Some(key)) = config::load_role(&root, &core.vault, role)
-                && key.matches(&cfg.provider, &cfg.base_url)
-            {
-                return true;
-            }
+    for role in &roles {
+        if stored
+            .get(*role)
+            .is_some_and(|key| key.matches(&cfg.provider, &cfg.base_url))
+        {
+            return true;
         }
     }
     keyless(&cfg.provider)
 }
 
+fn stored_roles(state: &AppState, vault_locked: bool) -> HashMap<String, AiKey> {
+    if vault_locked {
+        return HashMap::new();
+    }
+    let root = crate::lock(&state.root).clone();
+    let core = crate::lock(&state.core);
+    if core.vault.is_unlocked() {
+        config::load_roles(&root, &core.vault).unwrap_or_default()
+    } else {
+        HashMap::new()
+    }
+}
+
 fn status(state: &AppState) -> AiStatus {
     let ai = current_settings(state);
     let vault_locked = vault_locked(state);
-    let key_state = key_state(state, vault_locked);
+    // One decrypt of ai.json.enc for the whole status read.
+    let stored = stored_roles(state, vault_locked);
+    let key_state = key_state(state, vault_locked, &stored);
     let chat = ai.role(AiRoleKind::Chat);
     let embedding = ai.role(AiRoleKind::Embedding);
     let fast = ai.role(AiRoleKind::Fast);
@@ -258,17 +265,17 @@ fn status(state: &AppState) -> AiStatus {
         && role_config_ready(&ai, AiRoleKind::Chat)
         && chat
             .as_ref()
-            .is_some_and(|cfg| role_has_key(state, &ai, cfg));
+            .is_some_and(|cfg| role_has_key(state, cfg, &stored));
     let embedding_ready = !vault_locked
         && role_config_ready(&ai, AiRoleKind::Embedding)
         && embedding
             .as_ref()
-            .is_some_and(|cfg| role_has_key(state, &ai, cfg));
+            .is_some_and(|cfg| role_has_key(state, cfg, &stored));
     let fast_ready = !vault_locked
         && role_config_ready(&ai, AiRoleKind::Fast)
         && fast
             .as_ref()
-            .is_some_and(|cfg| role_has_key(state, &ai, cfg));
+            .is_some_and(|cfg| role_has_key(state, cfg, &stored));
     let semantic_model = embedding
         .as_ref()
         .map(|cfg| cfg.model.clone())
@@ -391,6 +398,7 @@ pub fn ai_set_key(
         return Err(USE_CHAT_HINT.into());
     }
     let (provider, base_url) = role_endpoint(&ai, &role);
+    let key = zeroize::Zeroizing::new(key);
     let secret = key.trim();
     if secret.is_empty() {
         if !keyless(&provider) {
@@ -700,6 +708,9 @@ pub async fn ai_chat(
 
     // Kimi 的搜索要在调用聊天接口之前自己完成，所以先把查询词取出来再消费 messages。
     let search_query = last_user_query(&messages);
+    // The whole transcript stays on screen; the request only carries the
+    // recent part that fits the budget.
+    let messages = context::trim_history(messages);
     let kind = crate::ai::capability::search_kind(&cfg.provider, &cfg.base_url, &cfg.model);
     let want_search = web.unwrap_or(false) && kind != crate::ai::capability::SearchKind::None;
 

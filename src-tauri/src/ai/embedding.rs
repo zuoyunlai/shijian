@@ -93,10 +93,8 @@ pub async fn embed(
     let status = response.status().as_u16();
     let body = super::http::read_body(response).await?;
     if !(200..300).contains(&status) {
-        return Err(AiError::Http(
-            status,
-            body.chars().take(ERROR_BODY_CHARS).collect(),
-        ));
+        let snippet: String = body.chars().take(ERROR_BODY_CHARS).collect();
+        return Err(AiError::Http(status, super::http::redact_secrets(&snippet)));
     }
     parse_reply(&body)
 }

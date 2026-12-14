@@ -115,6 +115,12 @@ pub fn load_role(root: &Path, vault: &Vault, role: &str) -> Result<Option<AiKey>
     Ok(read_roles(root, vault)?.and_then(|mut roles| roles.remove(role)))
 }
 
+/// Loads every stored role key with one decrypt. Used by the status read,
+/// which used to decrypt `ai.json.enc` once per role.
+pub fn load_roles(root: &Path, vault: &Vault) -> Result<HashMap<String, AiKey>, AiKeyError> {
+    Ok(read_roles(root, vault)?.unwrap_or_default())
+}
+
 /// 删除某个角色的密钥；其他角色保留。全部清空后删除文件。
 pub fn clear_stored(root: &Path, vault: &Vault, role: &str) -> Result<(), AiKeyError> {
     let Some(mut roles) = read_roles(root, vault)? else {

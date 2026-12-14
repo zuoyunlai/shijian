@@ -283,9 +283,10 @@ pub async fn vault_add_recovery_key(
         return Err("恢复密钥不能为空".into());
     }
     run_blocking(app, move |state| {
+        let key = zeroize::Zeroizing::new(key);
         crate::lock(&state.core)
             .vault
-            .add_recovery_key(&key)
+            .add_recovery_key(key.as_str())
             .map_err(vault_message)
     })
     .await
@@ -306,17 +307,22 @@ pub async fn vault_set_password(
     // Argon2id runs 64 MiB × 3 rounds; on the main thread it freezes the
     // panel, the tray and the hotkey for a noticeable moment.
     run_blocking(app, move |state| {
+        let password = zeroize::Zeroizing::new(password);
+        let recovery_key = recovery_key.map(zeroize::Zeroizing::new);
         let mut core = crate::lock(&state.core);
         match recovery_key
-            .as_deref()
-            .map(str::trim)
+            .as_ref()
+            .map(|key| key.trim())
             .filter(|key| !key.is_empty())
         {
             Some(key) => core
                 .vault
-                .configure_with_recovery(&password, key)
+                .configure_with_recovery(password.as_str(), key)
                 .map_err(vault_message),
-            None => core.vault.configure(&password).map_err(vault_message),
+            None => core
+                .vault
+                .configure(password.as_str())
+                .map_err(vault_message),
         }?;
         start_auto_lock_if_collapsed(state);
         Ok(())
@@ -328,8 +334,9 @@ pub async fn vault_set_password(
 pub async fn vault_unlock(app: tauri::AppHandle, password: String) -> Result<(), String> {
     // Unlocking derives the key (slow) and then decrypts every note.
     run_blocking(app, move |state| {
+        let password = zeroize::Zeroizing::new(password);
         let mut core = crate::lock(&state.core);
-        core.unlock(&password).map_err(vault_message)?;
+        core.unlock(password.as_str()).map_err(vault_message)?;
         start_auto_lock_if_collapsed(state);
         Ok(())
     })
@@ -355,9 +362,11 @@ pub async fn vault_change_password(
     }
     // Two derivations in a row.
     run_blocking(app, move |state| {
+        let old_password = zeroize::Zeroizing::new(old_password);
+        let new_password = zeroize::Zeroizing::new(new_password);
         crate::lock(&state.core)
             .vault
-            .change_password(&old_password, &new_password)
+            .change_password(old_password.as_str(), new_password.as_str())
             .map_err(vault_message)
     })
     .await

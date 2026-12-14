@@ -143,9 +143,10 @@ pub async fn search(
     let status = response.status();
     let body = super::http::read_body(response).await?;
     if !status.is_success() {
+        let snippet: String = body.chars().take(ERROR_BODY_CHARS).collect();
         return Err(AiError::Http(
             status.as_u16(),
-            body.chars().take(ERROR_BODY_CHARS).collect(),
+            super::http::redact_secrets(&snippet),
         ));
     }
     parse_reply(&body)

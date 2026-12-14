@@ -10,6 +10,37 @@ pub const MAX_NOTE_CHARS: usize = 6000;
 /// 一次请求所有便签正文合计最多带入的字符数。
 pub const MAX_TOTAL_CHARS: usize = 12000;
 
+/// 单次请求最多保留的历史消息数（不含系统提示）。
+const MAX_HISTORY_MESSAGES: usize = 40;
+/// 单次请求历史消息正文合计最多保留的字符数。
+const MAX_HISTORY_CHARS: usize = 24_000;
+
+/// Keeps the most recent turns within the history budget.
+///
+/// The transcript on screen is never shortened; only the request is. The latest
+/// message is always kept even if it alone exceeds the budget, and a leading
+/// assistant turn orphaned by the cut is dropped so the history starts cleanly
+/// with a user message.
+pub fn trim_history(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
+    let mut kept: Vec<ChatMessage> = Vec::new();
+    let mut chars = 0usize;
+    for message in messages.into_iter().rev() {
+        let len = message.content.chars().count();
+        if !kept.is_empty()
+            && (kept.len() >= MAX_HISTORY_MESSAGES || chars + len > MAX_HISTORY_CHARS)
+        {
+            break;
+        }
+        chars += len;
+        kept.push(message);
+    }
+    kept.reverse();
+    while kept.first().is_some_and(|message| message.role != "user") {
+        kept.remove(0);
+    }
+    kept
+}
+
 /// 一条进入上下文的便签。
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoteContext {
@@ -248,5 +279,50 @@ mod tests {
         let total: usize = bundle.notes.iter().map(|n| n.body.chars().count()).sum();
         assert!(total <= MAX_TOTAL_CHARS);
         assert!(bundle.truncated);
+    }
+
+    fn message(role: &str, content: String) -> ChatMessage {
+        ChatMessage {
+            role: role.into(),
+            content,
+        }
+    }
+
+    #[test]
+    fn trim_history_keeps_the_recent_turns() {
+        let messages: Vec<ChatMessage> = (0..100)
+            .map(|index| message("user", format!("m{index}")))
+            .collect();
+        let trimmed = trim_history(messages);
+        assert_eq!(trimmed.len(), MAX_HISTORY_MESSAGES);
+        assert_eq!(trimmed.last().unwrap().content, "m99");
+        assert_eq!(trimmed.first().unwrap().content, "m60");
+    }
+
+    #[test]
+    fn trim_history_drops_an_orphaned_assistant_prefix() {
+        let trimmed = trim_history(vec![
+            message("assistant", "answer".into()),
+            message("user", "question".into()),
+        ]);
+        assert_eq!(trimmed.len(), 1);
+        assert_eq!(trimmed[0].role, "user");
+    }
+
+    #[test]
+    fn trim_history_caps_chars_but_keeps_the_latest_message() {
+        let messages = vec![
+            message("user", "a".repeat(10_000)),
+            message("assistant", "b".repeat(10_000)),
+            message("user", "c".repeat(10_000)),
+        ];
+        let trimmed = trim_history(messages);
+        let total: usize = trimmed.iter().map(|m| m.content.len()).sum();
+        assert!(total <= MAX_HISTORY_CHARS);
+        assert_eq!(trimmed.last().unwrap().content, "c".repeat(10_000));
+
+        let huge = trim_history(vec![message("user", "z".repeat(30_000))]);
+        assert_eq!(huge.len(), 1);
+        assert_eq!(huge[0].content.len(), 30_000);
     }
 }

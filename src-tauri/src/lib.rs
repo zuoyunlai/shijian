@@ -135,12 +135,47 @@ fn data_root(settings: &AppSettings) -> PathBuf {
     }
 }
 
-/// `%APPDATA%/suishouji/index.sqlite` (via `dirs::config_dir()`).
+/// `%LOCALAPPDATA%/suishouji/index.sqlite` (via `dirs::cache_dir()`), falling
+/// back to the config directory when no cache directory is available.
 fn index_path() -> PathBuf {
-    dirs::config_dir()
+    dirs::cache_dir()
+        .or_else(dirs::config_dir)
         .unwrap_or_else(|| PathBuf::from("."))
         .join("suishouji")
         .join("index.sqlite")
+}
+
+/// Moves the index out of the roaming config directory into the local cache
+/// directory once. The index is a cache (and can hold plaintext bodies of
+/// plaintext notes before they are encrypted); keeping it in LocalAppData also
+/// stops roaming-profile backup tools from carrying it around.
+fn migrate_legacy_index() {
+    let Some(config) = dirs::config_dir() else {
+        return;
+    };
+    let Some(cache) = dirs::cache_dir() else {
+        return;
+    };
+    let legacy_dir = config.join("suishouji");
+    let target_dir = cache.join("suishouji");
+    if legacy_dir == target_dir {
+        return;
+    }
+    let _ = std::fs::create_dir_all(&target_dir);
+    for suffix in ["", "-wal", "-shm"] {
+        let from = legacy_dir.join(format!("index.sqlite{suffix}"));
+        if !from.exists() {
+            continue;
+        }
+        let to = target_dir.join(format!("index.sqlite{suffix}"));
+        if !to.exists() && std::fs::rename(&from, &to).is_err() {
+            if std::fs::copy(&from, &to).is_ok() {
+                let _ = std::fs::remove_file(&from);
+            }
+        } else if to.exists() {
+            let _ = std::fs::remove_file(&from);
+        }
+    }
 }
 
 /// (Re)start the filesystem watcher for `root`, stopping the previous one.
@@ -517,6 +552,7 @@ pub fn run() {
             {
                 eprintln!("允许附件目录访问失败：{err}");
             }
+            migrate_legacy_index();
             let core = Core::open(&root, &index_path()).map_err(|err| err.to_string())?;
             // Opt-in trash retention: 0 keeps everything forever.
             let purged_trash = {

@@ -24,14 +24,18 @@ interface MatchedTask {
 }
 
 /**
- * Scans `body` line-by-line, skipping fenced code blocks (``` / ~~~) so task
- * indexes stay aligned with what `marked` renders as `<input type="checkbox">`.
+ * Scans `body` line-by-line, skipping fenced (``` / ~~~) and 4-space indented
+ * code blocks so task indexes stay aligned with what `marked` renders as
+ * `<input type="checkbox">`.
  */
 function scanTasks(body: string): MatchedTask[] {
   const matches: MatchedTask[] = [];
   let offset = 0;
   let fenceChar: "`" | "~" | null = null;
   let fenceLen = 0;
+  let inIndentedCode = false;
+  let previousBlank = true;
+  let previousWasList = false;
 
   const lines = body.split("\n");
   for (let i = 0; i < lines.length; i++) {
@@ -48,11 +52,39 @@ function scanTasks(body: string): MatchedTask[] {
         fenceChar = null;
         fenceLen = 0;
       }
+      inIndentedCode = false;
+      previousBlank = false;
+      previousWasList = false;
       offset += line.length + 1;
       continue;
     }
 
     if (fenceChar === null) {
+      const blank = clean.trim() === "";
+      const indented = /^(?: {4}|\t)/.test(clean);
+      const listLine = LIST_BULLET.test(clean);
+      if (inIndentedCode) {
+        if (blank || indented) {
+          offset += line.length + 1;
+          continue;
+        }
+        inIndentedCode = false;
+      }
+      if (blank) {
+        previousBlank = true;
+        offset += line.length + 1;
+        continue;
+      }
+      // Indented code needs a blank line before it (CommonMark: it cannot
+      // interrupt a paragraph). A nested task written under a list item with a
+      // blank line in between is still a task, not code.
+      if (indented && previousBlank && !(listLine && previousWasList)) {
+        inIndentedCode = true;
+        previousBlank = false;
+        previousWasList = false;
+        offset += line.length + 1;
+        continue;
+      }
       const m = clean.match(TASK_LINE_RE);
       if (m) {
         const markerOffset = offset + m[1].length;
@@ -63,6 +95,8 @@ function scanTasks(body: string): MatchedTask[] {
           text: clean.slice(textStart).trim(),
         });
       }
+      previousBlank = false;
+      previousWasList = listLine;
     }
     offset += line.length + 1;
   }

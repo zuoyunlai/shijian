@@ -14,6 +14,8 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use regex::Regex;
+
 use super::client::AiError;
 
 /// Cap on a reply body. Real replies are kilobytes; anything past this is not
@@ -79,6 +81,20 @@ pub fn with_timeout(request: reqwest::RequestBuilder, seconds: u64) -> reqwest::
     request.timeout(Duration::from_secs(seconds))
 }
 
+/// Redacts credential-shaped text from an error body before it reaches the UI
+/// or a log line. Providers occasionally echo part of the Authorization header
+/// in their error descriptions.
+pub fn redact_secrets(text: &str) -> String {
+    static SECRET: OnceLock<Regex> = OnceLock::new();
+    let re = SECRET.get_or_init(|| {
+        Regex::new(
+            r"(?i)(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._~+/=-]+)",
+        )
+        .expect("secret regex is valid")
+    });
+    re.replace_all(text, "[redacted]").into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +111,14 @@ mod tests {
         // The two checks in `read_body` compare against this constant; pin it
         // so a future edit cannot quietly move the limit.
         assert_eq!(MAX_BODY_BYTES, 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn error_bodies_do_not_echo_credentials() {
+        let raw = "bad request: key sk-abcdefgh12345678 and Bearer tok.abc.def";
+        let clean = redact_secrets(raw);
+        assert!(!clean.contains("sk-abcdefgh"));
+        assert!(!clean.contains("tok.abc.def"));
+        assert!(clean.contains("[redacted]"));
     }
 }

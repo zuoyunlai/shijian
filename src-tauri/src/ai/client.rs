@@ -128,7 +128,7 @@ pub fn parse_reply(body: &str) -> Result<ChatReply, AiError> {
             .get("message")
             .and_then(|text| text.as_str())
             .unwrap_or("未知错误");
-        return Err(AiError::ServerError(message.to_string()));
+        return Err(AiError::ServerError(super::http::redact_secrets(message)));
     }
     let message = value
         .get("choices")
@@ -253,10 +253,8 @@ pub async fn chat(params: ChatParams<'_>) -> Result<ChatReply, AiError> {
     let status = response.status().as_u16();
     let body = super::http::read_body(response).await?;
     if !(200..300).contains(&status) {
-        return Err(AiError::Http(
-            status,
-            body.chars().take(ERROR_BODY_CHARS).collect(),
-        ));
+        let snippet: String = body.chars().take(ERROR_BODY_CHARS).collect();
+        return Err(AiError::Http(status, super::http::redact_secrets(&snippet)));
     }
     parse_reply(&body)
 }

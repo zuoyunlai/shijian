@@ -48,6 +48,38 @@ describe("toggleTask", () => {
       ["```md", "- [ ] example inside fence", "```", "- [x] real task"].join("\n"),
     );
   });
+
+  it("ignores checkboxes inside 4-space indented code blocks", () => {
+    const body = [
+      "intro",
+      "",
+      "    - [ ] example inside code",
+      "",
+      "- [ ] real task",
+    ].join("\n");
+    const todos = collectOpenTodos([note("indented.md", body)]);
+    expect(todos.map((t) => ({ index: t.index, text: t.text }))).toEqual([
+      { index: 0, text: "real task" },
+    ]);
+    expect(toggleTask(body, 0)).toBe(
+      [
+        "intro",
+        "",
+        "    - [ ] example inside code",
+        "",
+        "- [x] real task",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps nested tasks even when a blank line separates them from the parent", () => {
+    const body = ["- [ ] parent", "", "    - [ ] child"].join("\n");
+    const todos = collectOpenTodos([note("nested.md", body)]);
+    expect(todos.map((t) => t.text)).toEqual(["parent", "child"]);
+    expect(toggleTask(body, 1)).toBe(
+      ["- [ ] parent", "", "    - [x] child"].join("\n"),
+    );
+  });
 });
 
 describe("collectOpenTodos", () => {
