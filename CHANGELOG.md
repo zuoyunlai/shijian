@@ -4,6 +4,23 @@ All notable changes to 拾笺 (Shijian) are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] — 2026-12-14
+
+安装位置这件事讲清楚，并把它写进配置。
+
+### 改进
+
+- **明确 Windows 安装模式**：`bundle.windows.nsis.installMode` 显式设为 `currentUser`
+  （默认安装到 `%LOCALAPPDATA%\拾笺`，不需要管理员）。此前未写、靠默认值，
+  registry hive 与更新时的查找路径存在不确定性。
+- **README 增加「安装位置与自动更新」说明**：向导首次安装可改目录；自动更新静默运行、
+  不会再询问位置，只按注册表记录沿用上次路径，读不到才回落默认；因此建议沿用默认路径，
+  并从「应用和功能」卸载而不是手删目录（手删会留下无卸载项的副本）。
+
+### 说明
+
+本版不改变应用行为，只固定安装模式并补齐文档。安装路径在更新时“能否保住”，取决于安装模式
+与注册表记录是否一致——这正是 0.6.0 那次更新后出现两份安装的原因。
 ## [0.6.0] — 2026-12-14
 
 依赖与框架全量升级到当前最新。两项破坏性变更：SvelteKit 3 迁移、时间库换为 jiff。
