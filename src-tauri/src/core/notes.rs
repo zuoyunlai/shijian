@@ -85,7 +85,7 @@ impl Core {
         body: Option<String>,
         source: Option<CapturedSource>,
     ) -> Result<NoteRecord> {
-        let id = ulid::Ulid::new().to_string();
+        let id = ulid::Ulid::generate().to_string();
         let now = now_rfc3339();
         let (source_title, source_app) = match source {
             Some(source) => (
@@ -125,7 +125,7 @@ impl Core {
             anyhow::bail!("保险箱已锁定");
         }
 
-        let id = ulid::Ulid::new().to_string();
+        let id = ulid::Ulid::generate().to_string();
         let now = now_rfc3339();
         let mut copy = Note {
             id: id.clone(),

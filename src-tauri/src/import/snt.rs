@@ -111,7 +111,7 @@ impl TempDir {
         path.push(format!(
             "shijian-snt-{}-{}",
             std::process::id(),
-            ulid::Ulid::new()
+            ulid::Ulid::generate()
         ));
         std::fs::create_dir_all(&path).context("创建临时目录失败")?;
         Ok(TempDir(path))
@@ -339,7 +339,7 @@ pub fn import(core: &mut Core, db: Option<&Path>) -> Result<SntImportReport> {
 
         let updated = ticks_to_rfc3339(source.updated_ticks).unwrap_or_else(|| created.clone());
         let note = Note {
-            id: ulid::Ulid::new().to_string(),
+            id: ulid::Ulid::generate().to_string(),
             created,
             updated,
             source_app: Some(SOURCE_APP.to_owned()),

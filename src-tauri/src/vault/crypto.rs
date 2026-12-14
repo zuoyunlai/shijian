@@ -5,7 +5,6 @@
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -49,9 +48,20 @@ fn cipher(key: &[u8; 32]) -> Result<Aes256Gcm, VaultError> {
     Aes256Gcm::new_from_slice(key).map_err(|_| VaultError::Corrupt)
 }
 
+/// Fills `bytes` with OS entropy.
+///
+/// `rand` 0.10 removed `OsRng`, which is the source it used; calling
+/// `getrandom` directly keeps a dependency out of the crypto path. Failure
+/// aborts: the previous code went through `OsRng::fill_bytes`, which panics
+/// when the OS cannot supply randomness, so this is the same contract rather
+/// than a new one.
+fn fill_entropy(bytes: &mut [u8]) {
+    getrandom::fill(bytes).expect("系统随机数不可用");
+}
+
 fn random_nonce() -> [u8; 12] {
     let mut nonce = [0u8; 12];
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    fill_entropy(&mut nonce);
     nonce
 }
 
@@ -78,14 +88,14 @@ pub fn derive_kek(
 /// 生成 16 字节随机 salt，用于 Argon2id 派生。
 pub fn random_salt() -> [u8; 16] {
     let mut salt = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
+    fill_entropy(&mut salt);
     salt
 }
 
 /// 生成 32 字节随机密钥（保险箱主密钥 VMK 或将来其他用途）。
 pub fn random_key() -> Zeroizing<[u8; 32]> {
     let mut key = Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng.fill_bytes(key.as_mut_slice());
+    fill_entropy(key.as_mut_slice());
     key
 }
 
@@ -97,7 +107,7 @@ pub fn random_key() -> Zeroizing<[u8; 32]> {
 pub fn generate_recovery_key() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     let mut bytes = Zeroizing::new([0u8; 24]);
-    rand::rngs::OsRng.fill_bytes(bytes.as_mut_slice());
+    fill_entropy(bytes.as_mut_slice());
     let mut out = String::with_capacity(24 + 5);
     for (index, byte) in bytes.iter().enumerate() {
         if index > 0 && index % 6 == 0 {
