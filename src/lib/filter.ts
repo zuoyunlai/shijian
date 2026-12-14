@@ -1,7 +1,10 @@
 // Category-chip filtering, kept as pure functions so the "which notes does this
 // chip show" question has one answer that a test can pin down.
 
-import type { NoteRecord } from "./ipc";
+import type { Note, NoteRecord } from "./ipc";
+
+/** Minimal shape the filters read; both summaries and full records satisfy it. */
+type FilterableNote = { note: Note; category: string };
 
 /** Category filter for the note list, plus the excerpt, pinned and source axes. */
 export type CategoryFilter =
@@ -28,7 +31,7 @@ export type CategoryFilter =
  * have encrypted something they never saw classified as secret.
  */
 export function matchesFilter(
-  record: NoteRecord,
+  record: FilterableNote,
   filter: CategoryFilter,
 ): boolean {
   if (filter === "all") return true;
@@ -48,10 +51,10 @@ export function matchesFilter(
 }
 
 /** The notes a chip shows, in the order they were given. */
-export function filterNotes(
-  notes: NoteRecord[],
+export function filterNotes<T extends FilterableNote>(
+  notes: T[],
   filter: CategoryFilter,
-): NoteRecord[] {
+): T[] {
   if (filter === "all") return notes;
   return notes.filter((record) => matchesFilter(record, filter));
 }
@@ -63,7 +66,7 @@ export function filterNotes(
  * other way to say "these three matter this week". It must survive the sort,
  * or the pin silently does nothing after the next edit.
  */
-export function pinnedFirst(notes: NoteRecord[]): NoteRecord[] {
+export function pinnedFirst<T extends FilterableNote>(notes: T[]): T[] {
   const pinned = notes.filter((record) => record.note.pinned === true);
   if (pinned.length === 0) return notes;
   const rest = notes.filter((record) => record.note.pinned !== true);

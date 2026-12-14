@@ -11,6 +11,7 @@ mod hotkey;
 mod import;
 mod index;
 mod note;
+mod session;
 mod settings;
 mod store;
 mod vault;
@@ -83,9 +84,9 @@ pub struct AppState {
     pub watcher: Mutex<Option<watcher::WatcherHandle>>,
     /// Whether the side panel is currently expanded (vs. collapsed to the handle).
     pub expanded: AtomicBool,
-    /// When auto-lock timing started (panel collapsed or vault unlocked).
-    /// `None` while the panel is expanded; an expanded panel never auto-locks.
-    pub collapsed_at: Mutex<Option<Instant>>,
+    /// When the user last interacted (expanded or collapsed); the vault locks
+    /// after `auto_lock_minutes` of inactivity regardless of panel state.
+    pub last_activity: Mutex<Option<Instant>>,
     /// Per-role API keys for this session; empty until the user configures
     /// (or unlocks) one. Never persisted in plaintext.
     pub ai_session: Mutex<HashMap<String, ai::config::AiKey>>,
@@ -224,15 +225,23 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+/// Records user activity so the auto-lock timer restarts from now.
+pub fn touch_activity(state: &AppState) {
+    *crate::lock(&state.last_activity) = Some(Instant::now());
+}
+
 /// Bring the panel forward and ask the frontend to react to `event`.
 fn show_and_emit(app: &AppHandle, event: &str) {
+    if let Some(state) = app.try_state::<AppState>() {
+        touch_activity(&state);
+    }
     show_main_window(app);
     let _ = app.emit(event, ());
 }
 
-/// Locks the vault once the panel has stayed collapsed past the configured
-/// delay, telling the frontend to drop any decrypted state it still holds.
-/// A panel that stays expanded never auto-locks (v0.2 trade-off).
+/// Locks the vault once the user has been inactive for the configured delay,
+/// whether the panel is collapsed or expanded. Also receives OS lock/suspend
+/// events from `session`, which lock immediately.
 fn start_auto_lock_thread(app: AppHandle) {
     std::thread::spawn(move || {
         loop {
@@ -241,20 +250,14 @@ fn start_auto_lock_thread(app: AppHandle) {
                 return;
             };
             // One critical section: reading the timer and locking the vault
-            // must not race a fresh unlock, which resets the same timer. The
-            // lock order is always core → collapsed_at.
+            // must not race a fresh unlock/activity ping. Lock order is always
+            // core → last_activity.
             let locked = {
                 let mut core = crate::lock(&state.core);
-                let expanded = state.expanded.load(Ordering::SeqCst);
-                let start = *crate::lock(&state.collapsed_at);
+                let activity = *crate::lock(&state.last_activity);
                 let minutes = crate::lock(&state.settings).auto_lock_minutes;
                 let unlocked = core.vault.is_unlocked();
-                if vault::timer::should_auto_lock(
-                    unlocked && !expanded,
-                    start,
-                    Instant::now(),
-                    minutes,
-                ) {
+                if vault::timer::should_auto_lock(unlocked, activity, Instant::now(), minutes) {
                     core.lock();
                     true
                 } else {
@@ -595,7 +598,7 @@ pub fn run() {
                 root: Mutex::new(root),
                 watcher: Mutex::new(None),
                 expanded: AtomicBool::new(false),
-                collapsed_at: Mutex::new(None),
+                last_activity: Mutex::new(None),
                 ai_session: Mutex::new(HashMap::new()),
                 settings_read_failed: AtomicBool::new(settings_read_failed),
                 quit_cancelled: AtomicBool::new(false),
@@ -631,6 +634,7 @@ pub fn run() {
             capture::start_tracker();
 
             start_auto_lock_thread(handle);
+            session::start(app.handle());
 
             Ok(())
         })
@@ -641,6 +645,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_notes,
+            commands::list_note_page,
+            commands::get_note,
             commands::create_note,
             commands::create_encrypted_note,
             commands::duplicate_note,
@@ -681,6 +687,7 @@ pub fn run() {
             commands::init_data_dir,
             commands::finish_quit,
             commands::cancel_quit,
+            commands::touch_activity,
             ai::commands::ai_status,
             ai::commands::ai_accept_notice,
             ai::commands::ai_set_key,

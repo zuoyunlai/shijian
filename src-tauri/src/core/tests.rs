@@ -1542,3 +1542,85 @@ fn save_can_explicitly_clear_existing_body() {
     assert_eq!(cleared.record.body, "");
     assert_eq!(c.get(&rec.rel_path).unwrap().body, "");
 }
+
+#[test]
+fn list_page_paginates_stably_and_counts_total() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let mut paths = Vec::new();
+    for index in 0..5 {
+        let rec = c.create(Some(format!("note body {index}")), None).unwrap();
+        paths.push(rec.rel_path);
+    }
+    let all: Vec<String> = c.list().into_iter().map(|r| r.rel_path).collect();
+
+    let first = c.list_page(0, 2);
+    assert_eq!(first.total, 5);
+    assert_eq!(
+        first
+            .items
+            .iter()
+            .map(|r| r.rel_path.as_str())
+            .collect::<Vec<_>>(),
+        all[..2]
+    );
+    let second = c.list_page(2, 2);
+    assert_eq!(second.total, 5);
+    assert_eq!(
+        second
+            .items
+            .iter()
+            .map(|r| r.rel_path.as_str())
+            .collect::<Vec<_>>(),
+        all[2..4]
+    );
+    let third = c.list_page(4, 2);
+    assert_eq!(third.items.len(), 1);
+    assert_eq!(third.items[0].rel_path, all[4]);
+    // Out-of-range pages are empty, not an error or a wrapped page.
+    assert!(c.list_page(50, 10).items.is_empty());
+}
+
+#[test]
+fn list_page_summarizes_without_shipping_full_bodies() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let long = format!("start\n{}", "x".repeat(1000));
+    let plain = c.create(Some(long.clone()), None).unwrap();
+    let image = c
+        .create(
+            Some("![shot](attachments/01JIMG/img-1.png)\nvisible".into()),
+            None,
+        )
+        .unwrap();
+    let secret = c.create(Some("hidden body".into()), None).unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&secret.rel_path).unwrap();
+
+    let page = c.list_page(0, 50);
+    assert_eq!(page.total, 3);
+    let by_path = |rel: &str| page.items.iter().find(|item| item.rel_path == rel).unwrap();
+    let plain_item = by_path(&plain.rel_path);
+    assert_eq!(plain_item.preview.chars().count(), SUMMARY_PREVIEW_CHARS);
+    assert_eq!(c.get(&plain.rel_path).unwrap().body, long);
+    assert_eq!(
+        by_path(&image.rel_path).image_name.as_deref(),
+        Some("img-1.png")
+    );
+
+    // Unlocked encrypted notes keep a short preview for the card; locking
+    // hides the body and marks the summary locked.
+    let unlocked_secret = by_path(&secret.rel_path);
+    assert!(!unlocked_secret.locked);
+    assert_eq!(unlocked_secret.preview, "hidden body");
+    c.lock();
+    let locked_secret = c
+        .list_page(0, 50)
+        .items
+        .into_iter()
+        .find(|item| item.rel_path == secret.rel_path)
+        .unwrap();
+    assert!(locked_secret.locked);
+    assert!(locked_secret.preview.is_empty());
+    assert!(locked_secret.image_name.is_none());
+}

@@ -195,9 +195,10 @@ function aiContextHasEncrypted(): boolean {
 }
 
 function isEncrypted(relPath: string): boolean {
-  return (
-    store.notes.find((record) => record.relPath === relPath)?.encrypted === true
-  );
+  const summary =
+    store.notes.find((record) => record.relPath === relPath) ??
+    store.searchResults?.find((record) => record.relPath === relPath);
+  return summary?.encrypted === true;
 }
 
 /** Remove a message by identity; a superseded send must not leave a fake turn. */
@@ -292,9 +293,14 @@ export function activeAiNotePath(): string | null {
   return store.editingPath;
 }
 
-function noteByPath(relPath: string | null): NoteRecord | null {
+async function noteByPath(relPath: string | null): Promise<NoteRecord | null> {
   if (!relPath) return null;
-  return store.notes.find((n) => n.relPath === relPath) ?? null;
+  if (store.editingRecord?.relPath === relPath) return store.editingRecord;
+  try {
+    return await ipc.getNote(relPath);
+  } catch {
+    return null;
+  }
 }
 
 /** Summarize + extract todos from the open note. */
@@ -362,7 +368,7 @@ export async function applySummary(): Promise<boolean> {
     return false;
   }
   const summary = store.ai.result.result?.summary?.trim();
-  const record = noteByPath(relPath);
+  const record = await noteByPath(relPath);
   if (!relPath || !summary || !record) return false;
   const saved = await saveNote(relPath, {
     body: appendSummary(record.body, summary),
@@ -383,7 +389,7 @@ export async function applyTodos(): Promise<boolean> {
     return false;
   }
   const todos = store.ai.result.result?.todos ?? [];
-  const record = noteByPath(relPath);
+  const record = await noteByPath(relPath);
   if (!relPath || !todos.length || !record) return false;
   const saved = await saveNote(relPath, {
     body: appendTodos(record.body, todos),
@@ -493,7 +499,7 @@ export function dismissAiResult(): void {
  */
 export async function classifyCapture(relPath: string): Promise<void> {
   // Never auto-send a note that local rules already recognise as a secret.
-  const record = noteByPath(relPath);
+  const record = await noteByPath(relPath);
   if (
     record &&
     (record.encrypted || record.note.secret || record.category === "secret")
@@ -571,7 +577,9 @@ async function autoEncryptIfSecret(
   relPath: string,
   reply: ClassifyReply | null,
 ): Promise<void> {
-  const record = store.notes.find((item) => item.relPath === relPath);
+  const record =
+    store.notes.find((item) => item.relPath === relPath) ??
+    store.searchResults?.find((item) => item.relPath === relPath);
   const go = shouldAutoEncrypt(reply?.kind ?? null, {
     enabled: store.settings?.ai.autoEncryptSecret === true,
     // Only run when the status positively says the vault is open.

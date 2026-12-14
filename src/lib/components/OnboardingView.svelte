@@ -21,7 +21,7 @@
    * the default root, so a note captured with the global hotkey lands there and
    * is already loaded — it is simply invisible behind this wizard.
    */
-  const pendingNotes = $derived(store.notes.length);
+  const pendingNotes = $derived(store.notesTotal);
 
   onMount(() => {
     void loadDefault();

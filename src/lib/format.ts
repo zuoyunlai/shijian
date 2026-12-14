@@ -1,6 +1,9 @@
 /** Pure display helpers shared by the note list and cards. */
 
+import type { NoteRecord, NoteSummary } from "./ipc";
+
 const IMAGE_MARKER = /!\[[^\]]*\]\([^)]*\)/g;
+const SUMMARY_PREVIEW_LIMIT = 512;
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
@@ -48,4 +51,20 @@ export function firstAttachmentImage(body: string): string | null {
   if (!match) return null;
   const segments = match[1].replaceAll("\\", "/").split("/");
   return segments.pop() ?? null;
+}
+
+/** Strip a full record down to the summary shape the list works with. */
+export function summarizeRecord(record: NoteRecord): NoteSummary {
+  const preview = Array.from(record.body)
+    .slice(0, SUMMARY_PREVIEW_LIMIT)
+    .join("");
+  return {
+    relPath: record.relPath,
+    note: record.note,
+    category: record.category,
+    encrypted: record.encrypted,
+    locked: record.locked,
+    preview,
+    imageName: firstAttachmentImage(record.body),
+  };
 }

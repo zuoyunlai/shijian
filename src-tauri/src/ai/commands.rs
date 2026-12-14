@@ -1186,21 +1186,21 @@ pub async fn semantic_search(
         .ok_or_else(|| "嵌入模型没有返回向量".to_string())?;
 
     let core = crate::lock(&state.core);
-    let vectors = core.index.load_vectors(&model_key);
-    if vectors.is_empty() {
+    let hits = core.index.search_vectors(&model_key, &query_vector, limit);
+    if hits.is_empty() {
         return Ok(Vec::new());
     }
-    let mut hits = Vec::new();
-    for (rel, score) in semantic::rank(vectors, &query_vector, limit) {
+    let mut ranked = Vec::new();
+    for (rel, score) in hits {
         // 错误（已删除/读取失败）与锁定、加密便签都不进入结果。
         let Ok(record) = core.get(&rel) else {
             continue;
         };
         if semantic::hit_visible(&record) {
-            hits.push(SemanticHit { record, score });
+            ranked.push(SemanticHit { record, score });
         }
     }
-    Ok(hits)
+    Ok(ranked)
 }
 
 /// 用 embedding 角色嵌入一条 “ping”，返回向量维度与模型名。与 `ai_test` 一样

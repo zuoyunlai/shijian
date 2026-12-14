@@ -6,6 +6,7 @@
 
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { documentDir, join } from "@tauri-apps/api/path";
+import DOMPurify from "dompurify";
 import { Marked } from "marked";
 import { getSettings, savePastedImage } from "./ipc";
 
@@ -174,7 +175,7 @@ export function sanitizeImageSrc(raw: string): string | null {
   return null;
 }
 
-const ALLOWED_TAGS = new Set([
+const ALLOWED_TAGS = [
   "p",
   "br",
   "strong",
@@ -202,85 +203,81 @@ const ALLOWED_TAGS = new Set([
   "a",
   "img",
   "input",
-]);
+];
 
-const VOID_TAGS = new Set(["br", "hr", "img", "input"]);
-const ATTR_RE =
-  /([a-zA-Z0-9_-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+const PURIFY_CONFIG = {
+  ALLOWED_TAGS,
+  ALLOWED_ATTR: [
+    "href",
+    "title",
+    "src",
+    "alt",
+    "type",
+    "checked",
+    "disabled",
+    "class",
+    "align",
+    "target",
+    "rel",
+  ],
+  ALLOW_DATA_ATTR: false,
+  ALLOW_ARIA_ATTR: false,
+  ALLOW_UNKNOWN_PROTOCOLS: false,
+  FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "svg", "math", "form", "template", "noscript"],
+  FORBID_ATTR: ["style", "onerror", "onclick", "onload"],
+  KEEP_CONTENT: true,
+};
 
-function decodeBasicEntities(value: string): string {
-  return value
-    .replaceAll("&quot;", '"')
-    .replaceAll("&#39;", "'")
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&amp;", "&");
+let purifyConfigured = false;
+
+/** Install the URL/attribute allowlist hook once on the shared DOMPurify instance. */
+function configurePurifier(): void {
+  if (purifyConfigured) return;
+  purifyConfigured = true;
+  DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+    if (!(node instanceof Element)) return;
+    const tag = node.tagName.toLowerCase();
+    if (tag === "a") {
+      const href = sanitizeLinkHref(node.getAttribute("href") ?? "");
+      node.setAttribute("href", href);
+      node.setAttribute("target", "_blank");
+      node.setAttribute("rel", "noopener noreferrer");
+    } else if (tag === "img") {
+      const src = sanitizeImageSrc(node.getAttribute("src") ?? "");
+      if (!src) {
+        node.remove();
+        return;
+      }
+      node.setAttribute("src", src);
+    } else if (tag === "input") {
+      if ((node.getAttribute("type") ?? "").toLowerCase() !== "checkbox") {
+        node.remove();
+        return;
+      }
+      node.setAttribute("type", "checkbox");
+    } else if (tag === "code") {
+      const cls = node.getAttribute("class") ?? "";
+      if (cls && !/^language-[a-zA-Z0-9_-]+$/.test(cls)) {
+        node.removeAttribute("class");
+      }
+    } else if (tag === "th" || tag === "td") {
+      const align = (node.getAttribute("align") ?? "").toLowerCase();
+      if (align && align !== "left" && align !== "center" && align !== "right") {
+        node.removeAttribute("align");
+      }
+    }
+  });
 }
 
 /**
- * Second-line allowlist sanitizer over rendered Markdown HTML.
- * Any disallowed tag (script/svg/iframe/style/etc.) is escaped to text;
- * only safe per-tag attributes survive, and URLs are re-validated.
+ * Final allowlist pass over rendered Markdown HTML using DOMPurify, with the
+ * app's stricter tag/attribute set and URL scheme rules enforced by a hook.
+ * Any disallowed tag or attribute is stripped; scripts never survive.
  */
 export function sanitizeRenderedHtml(html: string): string {
-  return html.replace(
-    /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(\s[^>]*)?(\/?)>/g,
-    (match, closing: string, rawTag: string, rawAttrs = "") => {
-      if (match.startsWith("<!--")) return "";
-      const tag = rawTag.toLowerCase();
-      if (!ALLOWED_TAGS.has(tag)) {
-        return escapeHtml(match);
-      }
-      if (closing) {
-        return VOID_TAGS.has(tag) ? "" : `</${tag}>`;
-      }
-
-      const attrs = new Map<string, string>();
-      for (const m of rawAttrs.matchAll(ATTR_RE)) {
-        const name = m[1].toLowerCase();
-        const rawVal = m[2] ?? m[3] ?? m[4] ?? "";
-        attrs.set(name, decodeBasicEntities(rawVal));
-      }
-
-      const out: string[] = [];
-      if (tag === "a") {
-        const safeHref = sanitizeLinkHref(attrs.get("href") ?? "");
-        out.push(`href="${escapeHtml(safeHref)}"`);
-        const title = attrs.get("title");
-        if (title) out.push(`title="${escapeHtml(title)}"`);
-        out.push('target="_blank"', 'rel="noopener noreferrer"');
-      } else if (tag === "img") {
-        const safeSrc = sanitizeImageSrc(attrs.get("src") ?? "");
-        if (!safeSrc) {
-          const alt = attrs.get("alt") ?? "";
-          return alt ? escapeHtml(`[${alt}]`) : "";
-        }
-        out.push(`src="${escapeHtml(safeSrc)}"`);
-        out.push(`alt="${escapeHtml(attrs.get("alt") ?? "")}"`);
-        const title = attrs.get("title");
-        if (title) out.push(`title="${escapeHtml(title)}"`);
-      } else if (tag === "input") {
-        if ((attrs.get("type") ?? "").toLowerCase() !== "checkbox") {
-          return "";
-        }
-        if (attrs.has("checked")) out.push('checked=""');
-        if (attrs.has("disabled")) out.push('disabled=""');
-        out.push('type="checkbox"');
-      } else if (tag === "code") {
-        const cls = attrs.get("class") ?? "";
-        if (/^language-[a-zA-Z0-9_-]+$/.test(cls)) {
-          out.push(`class="${cls}"`);
-        }
-      } else if (tag === "th" || tag === "td") {
-        const align = (attrs.get("align") ?? "").toLowerCase();
-        if (align === "left" || align === "center" || align === "right") {
-          out.push(`align="${align}"`);
-        }
-      }
-
-      return out.length > 0 ? `<${tag} ${out.join(" ")}>` : `<${tag}>`;
-    },
-  );
+  if (typeof window === "undefined") return "";
+  configurePurifier();
+  return DOMPurify.sanitize(html, PURIFY_CONFIG);
 }
 
 // A private instance so the raw-HTML escape does not leak into other users of

@@ -21,6 +21,7 @@ import type {
   DuplicateInfo,
   NotePatch,
   NoteRecord,
+  NoteSummary,
   OrganizeReply,
   PaletteId,
   SaveResult,
@@ -52,11 +53,21 @@ export interface AiChatMeta {
 }
 
 export const store = $state({
-  notes: [] as NoteRecord[],
+  /** First (or first few) pages of lightweight summaries for the list. */
+  notes: [] as NoteSummary[],
+  /** Total notes reported by the backend; may exceed `notes.length`. */
+  notesTotal: 0,
+  /** Bumped on list reloads; Todo view uses it to refresh its full bodies. */
+  notesRevision: 0,
+  loadingMore: false,
+  /** Full records fetched lazily only while the Todo view is showing. */
+  todoNotes: null as NoteRecord[] | null,
+  /** Full record of the open editor; fetched on demand from `get_note`. */
+  editingRecord: null as NoteRecord | null,
   settings: null as AppSettings | null,
   query: "",
   /** Search hits, or `null` when the list shows every note (empty query). */
-  searchResults: null as NoteRecord[] | null,
+  searchResults: null as NoteSummary[] | null,
   /** `true` when the last search merged in at least one semantic hit. */
   semanticUsed: false,
   /**
@@ -191,7 +202,9 @@ function msOf(value: string): number {
   return parsed;
 }
 
-export function sortByUpdated(notes: NoteRecord[]): NoteRecord[] {
+export function sortByUpdated<T extends { note: { updated: string } }>(
+  notes: T[],
+): T[] {
   return notes.sort((a, b) => msOf(b.note.updated) - msOf(a.note.updated));
 }
 

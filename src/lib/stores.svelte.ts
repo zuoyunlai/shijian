@@ -6,6 +6,7 @@ import { resetAttachmentsRoot } from "./editor";
 import { SvelteSet } from "svelte/reactivity";
 import { filterNotes, pinnedFirst, survivingDuplicateFlags } from "./filter";
 import type { CategoryFilter } from "./filter";
+import { summarizeRecord } from "./format";
 import { applyAppearance } from "./theme";
 import { detectLocale, setLocale } from "./i18n.svelte";
 import { mergeSearchResults } from "./ai";
@@ -14,6 +15,7 @@ import type {
   DataDirMode,
   NotePatch,
   NoteRecord,
+  NoteSummary,
   PaletteId,
   SaveResult,
   ScanResult,
@@ -30,14 +32,29 @@ import {
 import { refreshVaultStatus } from "./store-vault.svelte";
 import { resetAi } from "./store-ai.svelte";
 
+const NOTE_PAGE_SIZE = 80;
+
 export function editingNote(): NoteRecord | null {
-  return store.notes.find((n) => n.relPath === store.editingPath) ?? null;
+  const record = store.editingRecord;
+  return record && record.relPath === store.editingPath ? record : null;
 }
 
 /** Notes currently shown: search hits (when searching) narrowed by the chip. */
-export function visibleNotes(): NoteRecord[] {
+export function visibleNotes(): NoteSummary[] {
   const base = store.searchResults ?? store.notes;
   return pinnedFirst(filterNotes(base, store.filter));
+}
+
+/** Full records for the Todo view, loaded lazily when that view opens. */
+export function visibleTodoNotes(): NoteRecord[] {
+  const all = store.todoNotes;
+  if (!all) return [];
+  const matches = store.searchResults
+    ? all.filter((record) =>
+        store.searchResults!.some((hit) => hit.relPath === record.relPath),
+      )
+    : all;
+  return pinnedFirst(filterNotes(matches, store.filter));
 }
 
 // Later searches win: an in-flight response is dropped when a newer query or
@@ -90,28 +107,91 @@ export async function search(query: string): Promise<void> {
     return;
   }
   if (seq !== searchSeq) return;
-  store.searchResults = keyword;
+  store.searchResults = keyword.map(summarizeRecord);
 
   const semantic = await semanticPromise;
   if (seq !== searchSeq) return;
   if (semantic.length > 0) {
     store.searchResults = mergeSearchResults(
-      keyword,
-      semantic.map((hit) => hit.record),
+      store.searchResults ?? [],
+      semantic.map((hit) => summarizeRecord(hit.record)),
     );
     store.semanticUsed = true;
   }
 }
 
+let notesSeq = 0;
+
 export async function loadNotes(): Promise<void> {
+  const seq = ++notesSeq;
   store.loading = true;
   store.error = null;
   try {
-    store.notes = sortByUpdated(await ipc.listNotes());
+    const page = await ipc.listNotePage(0, NOTE_PAGE_SIZE);
+    if (seq !== notesSeq) return;
+    store.notes = sortByUpdated([...page.items]);
+    store.notesTotal = page.total;
+    store.notesRevision++;
+    store.todoNotes = null;
+    if (store.editingPath) {
+      try {
+        store.editingRecord = await ipc.getNote(store.editingPath);
+      } catch {
+        // The note vanished or became unreadable while open.
+        store.editingPath = null;
+        store.editingRecord = null;
+      }
+    }
   } catch (error) {
-    store.error = describeError(error);
+    if (seq === notesSeq) store.error = describeError(error);
   } finally {
-    store.loading = false;
+    if (seq === notesSeq) store.loading = false;
+  }
+}
+
+/** Fetch the next page of summaries; the list's scroll handler triggers it. */
+export async function loadMoreNotes(): Promise<void> {
+  if (store.loading || store.loadingMore || store.query.trim()) return;
+  if (store.notes.length >= store.notesTotal) return;
+  const seq = notesSeq;
+  store.loadingMore = true;
+  try {
+    const page = await ipc.listNotePage(store.notes.length, NOTE_PAGE_SIZE);
+    if (seq !== notesSeq) return;
+    const seen = new Set(store.notes.map((note) => note.relPath));
+    for (const item of page.items) {
+      if (!seen.has(item.relPath)) store.notes.push(item);
+    }
+    store.notesTotal = page.total;
+    sortByUpdated(store.notes);
+  } catch (error) {
+    if (seq === notesSeq) store.error = describeError(error);
+  } finally {
+    if (seq === notesSeq) store.loadingMore = false;
+  }
+}
+
+/** Load every summary page (used by category chips so counts are complete). */
+export async function ensureAllSummaries(): Promise<void> {
+  if (store.query.trim()) return;
+  for (let guard = 0; guard < 1000; guard++) {
+    if (store.notes.length >= store.notesTotal) return;
+    const before = store.notes.length;
+    await loadMoreNotes();
+    if (store.notes.length === before) return;
+  }
+}
+
+/** Lazily load full bodies for the Todo view (the only list view that needs them). */
+export async function ensureTodoNotes(): Promise<void> {
+  if (store.todoNotes !== null) return;
+  const seq = notesSeq;
+  try {
+    const all = await ipc.listNotes();
+    if (seq !== notesSeq) return;
+    store.todoNotes = sortByUpdated(all);
+  } catch (error) {
+    if (seq === notesSeq) store.error = describeError(error);
   }
 }
 
@@ -166,8 +246,12 @@ export async function createNote(body?: string): Promise<NoteRecord | null> {
   if (!(await flushEditor())) return null;
   try {
     const record = await ipc.createNote(body);
-    store.notes.unshift(record);
+    store.notes.unshift(summarizeRecord(record));
+    store.notesTotal += 1;
+    store.notesRevision++;
+    store.todoNotes = null;
     store.screen = "notes";
+    store.editingRecord = record;
     store.editingPath = record.relPath;
     triggerSemanticUpdate(record);
     return record;
@@ -183,12 +267,15 @@ export async function createNote(body?: string): Promise<NoteRecord | null> {
  * The copy stays in the list (no editor navigation).
  */
 export async function duplicateNote(
-  record: NoteRecord,
+  record: Pick<NoteSummary, "relPath">,
 ): Promise<NoteRecord | null> {
   store.error = null;
   try {
     const created = await ipc.duplicateNote(record.relPath);
-    store.notes.unshift(created);
+    store.notes.unshift(summarizeRecord(created));
+    store.notesTotal += 1;
+    store.notesRevision++;
+    store.todoNotes = null;
     sortByUpdated(store.notes);
     triggerSemanticUpdate(created);
     if (store.searchResults) await search(store.query);
@@ -206,15 +293,23 @@ export async function saveNote(
   store.error = null;
   try {
     const result = await ipc.saveNote(relPath, patch);
+    const summary = summarizeRecord(result.record);
     const index = store.notes.findIndex((n) => n.relPath === relPath);
     if (index !== -1) {
-      store.notes[index] = result.record;
+      store.notes[index] = summary;
       sortByUpdated(store.notes);
+    }
+    if (store.editingRecord?.relPath === relPath) {
+      store.editingRecord = result.record;
+    }
+    if (store.todoNotes) {
+      const todoIndex = store.todoNotes.findIndex((n) => n.relPath === relPath);
+      if (todoIndex !== -1) store.todoNotes[todoIndex] = result.record;
     }
     // Keep an active search view in sync with the edit (color, source, body).
     if (store.searchResults) {
       const hit = store.searchResults.findIndex((n) => n.relPath === relPath);
-      if (hit !== -1) store.searchResults[hit] = result.record;
+      if (hit !== -1) store.searchResults[hit] = summary;
     }
     // Track the unresolved duplicate: the edited note gets a card badge and
     // the banner until the user acks it (or edits the content to be unique).
@@ -246,7 +341,10 @@ export async function discardEmptyNote(relPath: string): Promise<void> {
   try {
     const discarded = await ipc.discardEmptyNote(relPath);
     if (!discarded) return;
-    if (store.editingPath === relPath) store.editingPath = null;
+    if (store.editingPath === relPath) {
+      store.editingPath = null;
+      store.editingRecord = null;
+    }
     store.duplicatePaths.delete(relPath);
     await refreshNotes();
   } catch {
@@ -280,13 +378,21 @@ export async function deleteNote(relPath: string): Promise<boolean> {
   store.error = null;
   try {
     await ipc.deleteNote(relPath);
+    const hadSummary = store.notes.some((n) => n.relPath === relPath);
     store.notes = store.notes.filter((n) => n.relPath !== relPath);
+    if (hadSummary) store.notesTotal = Math.max(0, store.notesTotal - 1);
+    if (store.todoNotes) {
+      store.todoNotes = store.todoNotes.filter((n) => n.relPath !== relPath);
+    }
     if (store.searchResults) {
       store.searchResults = store.searchResults.filter(
         (n) => n.relPath !== relPath,
       );
     }
-    if (store.editingPath === relPath) store.editingPath = null;
+    if (store.editingPath === relPath) {
+      store.editingPath = null;
+      store.editingRecord = null;
+    }
     store.duplicatePaths.delete(relPath);
     // Dropping either side of a duplicate pair resolves the banner.
     if (
@@ -482,12 +588,19 @@ export async function openNote(relPath: string): Promise<void> {
   if (store.editingPath && store.editingPath !== relPath) {
     if (!(await flushEditor())) return;
   }
-  store.screen = "notes";
-  store.editingPath = relPath;
+  try {
+    const record = await ipc.getNote(relPath);
+    store.screen = "notes";
+    store.editingRecord = record;
+    store.editingPath = relPath;
+  } catch (error) {
+    store.error = describeError(error);
+  }
 }
 
 export function backToList(): void {
   store.editingPath = null;
+  store.editingRecord = null;
 }
 
 // The open note editor registers its pending-save flush here so collapsing the

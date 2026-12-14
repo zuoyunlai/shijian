@@ -1,3 +1,4 @@
+pub(crate) mod ann;
 pub mod capability;
 pub mod client;
 pub mod commands;

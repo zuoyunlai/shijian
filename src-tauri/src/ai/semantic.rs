@@ -3,6 +3,7 @@
 use crate::core::{Core, NoteRecord};
 
 use super::context::MAX_NOTE_CHARS;
+#[cfg(test)]
 use super::vector;
 
 /// `provider|normalized-base-url|model`：向量按此键隔离，换模型后旧向量不会
@@ -35,6 +36,7 @@ pub fn indexable(core: &Core) -> Vec<(String, String)> {
 }
 
 /// 按余弦相似度降序排序；与查询维度不同的向量直接跳过。`limit` 截断结果。
+#[cfg(test)]
 pub fn rank(vectors: Vec<(String, Vec<f32>)>, query: &[f32], limit: usize) -> Vec<(String, f32)> {
     let mut scored: Vec<(String, f32)> = vectors
         .into_iter()

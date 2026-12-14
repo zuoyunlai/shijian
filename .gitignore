@@ -19,3 +19,8 @@ vite.config.ts.timestamp-*
 # key lets anyone publish an "update" every installed copy will accept.
 *.key
 *.key.pub
+
+# Playwright
+/test-results/
+/playwright-report/
+/blob-report/

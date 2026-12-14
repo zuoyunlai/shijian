@@ -143,10 +143,10 @@ export function appendSummary(body: string, summary: string): string {
  * Merge semantic-only hits after the keyword hits, deduped by `relPath`.
  * Keyword order is preserved; semantic hits keep the backend score order.
  */
-export function mergeSearchResults(
-  keyword: NoteRecord[],
-  semantic: NoteRecord[],
-): NoteRecord[] {
+export function mergeSearchResults<T extends { relPath: string }>(
+  keyword: T[],
+  semantic: T[],
+): T[] {
   const seen = new Set(keyword.map((record) => record.relPath));
   const merged = [...keyword];
   for (const record of semantic) {

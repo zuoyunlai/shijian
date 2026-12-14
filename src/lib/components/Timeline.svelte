@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { NoteRecord } from "#lib/ipc.ts";
+  import type { NoteSummary } from "#lib/ipc.ts";
   import { bucketByDay } from "#lib/timeline.ts";
   import { formatCardTime, previewText } from "#lib/format.ts";
   import { colorFor } from "#lib/colors.ts";
@@ -9,7 +9,7 @@
   let {
     notes,
     onopen,
-  }: { notes: NoteRecord[]; onopen: (relPath: string) => void } = $props();
+  }: { notes: NoteSummary[]; onopen: (relPath: string) => void } = $props();
 
   const now = new Date();
   const buckets = $derived(bucketByDay(notes, now));
@@ -42,7 +42,7 @@
               <span class="text"
                 >{record.locked
                   ? t("vault.masked")
-                  : previewText(record.body, 70) || t("timeline.emptyNote")}</span
+                  : previewText(record.preview, 70) || t("timeline.emptyNote")}</span
               >
             </button>
           </li>

@@ -4,12 +4,13 @@
   import {
     attachmentDataUrl,
     copySensitive,
+    getNote,
     type Note,
-    type NoteRecord,
+    type NoteSummary,
   } from "#lib/ipc.ts";
   import { requestUnlock } from "#lib/stores.svelte.ts";
   import { colorFor } from "#lib/colors.ts";
-  import { firstAttachmentImage, formatCardTime, previewText } from "#lib/format.ts";
+  import { formatCardTime, previewText } from "#lib/format.ts";
   import { assetUrlForAttachment, attachmentsRoot } from "#lib/editor.ts";
   import CardMenu from "./CardMenu.svelte";
   import { t } from "#lib/i18n.svelte.ts";
@@ -20,7 +21,7 @@
     duplicate = false,
     onmeasure,
   }: {
-    record: NoteRecord;
+    record: NoteSummary;
     onopen: () => void;
     duplicate?: boolean;
     /** Reports the card's outer height so the list can window itself. */
@@ -63,10 +64,8 @@
   const sensitive = $derived(
     record.note.secret || record.encrypted || record.category === "secret",
   );
-  const textPreview = $derived(previewText(record.body, 90));
-  const imageName = $derived(
-    locked ? null : firstAttachmentImage(record.body),
-  );
+  const textPreview = $derived(previewText(record.preview, 90));
+  const imageName = $derived(locked ? null : record.imageName);
   const preview = $derived(
     locked
       ? t("vault.masked")
@@ -133,10 +132,11 @@
   async function copyBody(): Promise<void> {
     if (locked) return;
     try {
+      const full = await getNote(record.relPath);
       if (sensitive) {
-        await copySensitive(record.body);
+        await copySensitive(full.body);
       } else {
-        await writeText(record.body);
+        await writeText(full.body);
       }
       showToast(t("noteCard.copied"));
     } catch {

@@ -91,6 +91,20 @@ jobs:
       - name: Audit npm production dependencies
         run: npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org
 
+  e2e:
+    name: e2e
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+
   bundle:
     name: bundle (${{ matrix.name }})
     needs: [test, lint]

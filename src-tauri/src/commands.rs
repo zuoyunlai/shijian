@@ -7,8 +7,8 @@ use tauri::{Emitter, Manager, State};
 
 use crate::AppState;
 use crate::core::{
-    BatchResult, NotePatch, NoteRecord, SaveResult, ScanHealthDto, ScanResult, TrashEntryDto,
-    VaultStatus,
+    BatchResult, NotePage, NotePatch, NoteRecord, SaveResult, ScanHealthDto, ScanResult,
+    TrashEntryDto, VaultStatus,
 };
 use crate::index::DuplicateGroup;
 use crate::settings::{self, AppSettings};
@@ -28,23 +28,32 @@ fn vault_message(err: VaultError) -> String {
     err.to_string()
 }
 
-/// Starts auto-lock timing after an unlock, unless the panel is expanded
-/// (an expanded panel never auto-locks).
-///
-/// The caller must hold the core lock: resetting the timer has to be atomic
-/// with the unlock itself, or the timer thread can lock a vault that was
-/// just opened.
-fn start_auto_lock_if_collapsed(state: &AppState) {
-    if !state.expanded.load(std::sync::atomic::Ordering::SeqCst) {
-        *crate::lock(&state.collapsed_at) = Some(std::time::Instant::now());
-    }
+/// Resets the auto-lock idle timer whenever the user interacts with the panel.
+#[tauri::command]
+pub fn touch_activity(state: State<'_, AppState>) {
+    crate::touch_activity(&state);
 }
 
 #[tauri::command]
 pub async fn list_notes(app: tauri::AppHandle) -> Vec<NoteRecord> {
-    // Reading/decrypting every row on the UI thread froze the panel on large
-    // vaults; the worker thread takes the same lock.
+    // Full bodies for the views that explicitly need all of them (todo scan).
     run_blocking(app, |state| crate::lock(&state.core).list()).await
+}
+
+#[tauri::command]
+pub async fn list_note_page(app: tauri::AppHandle, offset: usize, limit: usize) -> NotePage {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core).list_page(offset, limit)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_note(app: tauri::AppHandle, rel_path: String) -> Result<NoteRecord, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core).get(&rel_path).map_err(to_message)
+    })
+    .await
 }
 
 /// Foreground source for a brand-new note, when capture is enabled.
@@ -324,7 +333,7 @@ pub async fn vault_set_password(
                 .configure(password.as_str())
                 .map_err(vault_message),
         }?;
-        start_auto_lock_if_collapsed(state);
+        crate::touch_activity(state);
         Ok(())
     })
     .await
@@ -337,7 +346,7 @@ pub async fn vault_unlock(app: tauri::AppHandle, password: String) -> Result<(),
         let password = zeroize::Zeroizing::new(password);
         let mut core = crate::lock(&state.core);
         core.unlock(password.as_str()).map_err(vault_message)?;
-        start_auto_lock_if_collapsed(state);
+        crate::touch_activity(state);
         Ok(())
     })
     .await
@@ -348,6 +357,7 @@ pub fn vault_lock(state: State<'_, AppState>) {
     crate::lock(&state.core).lock();
     // Locking the vault must also drop every role's in-memory key.
     crate::lock(&state.ai_session).clear();
+    *crate::lock(&state.last_activity) = None;
 }
 
 /// 修改主密码：只重新包裹 VMK，不重加密任何便签。

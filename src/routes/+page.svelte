@@ -31,7 +31,7 @@
     store,
     syncPanelState,
   } from "#lib/stores.svelte.ts";
-  import { clipboardExcerpt, finishQuit, cancelQuit } from "#lib/ipc.ts";
+  import { clipboardExcerpt, finishQuit, cancelQuit, touchActivity } from "#lib/ipc.ts";
   import { applyAppearance } from "#lib/theme.ts";
   import { t, setLocale } from "#lib/i18n.svelte.ts";
 
@@ -106,6 +106,27 @@
     applyAppearance("system", "ink");
     void initialize();
 
+    // Throttled activity pings keep the vault unlocked while the user is
+    // interacting with the expanded panel; inactivity locks it after the
+    // configured delay even when the panel stays open.
+    let lastPing = 0;
+    const pingActivity = (): void => {
+      const now = Date.now();
+      if (now - lastPing < 10_000) return;
+      lastPing = now;
+      void touchActivity().catch(() => {});
+    };
+    const activityEvents: Array<keyof WindowEventMap> = [
+      "pointerdown",
+      "pointermove",
+      "keydown",
+      "wheel",
+      "touchstart",
+    ];
+    activityEvents.forEach((name) =>
+      window.addEventListener(name, pingActivity, { passive: true }),
+    );
+
     // Tray menu, single-instance and global hotkey requests from the backend.
     const registrations = [
       listen("new-note-requested", () => {
@@ -176,6 +197,9 @@
       disposed = true;
       unlisteners.forEach((unlisten) => unlisten());
       unlisteners.length = 0;
+      activityEvents.forEach((name) =>
+        window.removeEventListener(name, pingActivity),
+      );
     };
   });
 </script>

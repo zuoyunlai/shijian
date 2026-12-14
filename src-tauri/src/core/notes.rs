@@ -86,6 +86,58 @@ impl Core {
             .collect()
     }
 
+    /// One page of lightweight summaries for the note list. Full bodies are
+    /// fetched on demand via [`Core::get`] when a note is opened.
+    pub fn list_page(&self, offset: usize, limit: usize) -> NotePage {
+        let limit = if limit == 0 {
+            DEFAULT_PAGE_SIZE
+        } else {
+            limit.min(MAX_PAGE_SIZE)
+        };
+        let total = self.index.count_notes();
+        let items = self
+            .index
+            .list_page(limit, offset)
+            .into_iter()
+            .map(|indexed| self.summary_from_indexed(indexed))
+            .collect();
+        NotePage { items, total }
+    }
+
+    fn summary_from_indexed(&self, indexed: IndexedNote) -> NoteSummary {
+        let IndexedNote {
+            rel_path,
+            note,
+            category,
+            ..
+        } = indexed;
+        let encrypted = note.encrypted;
+        let locked = encrypted && !self.vault.is_unlocked();
+        let plain = if encrypted {
+            if locked {
+                ""
+            } else {
+                self.decrypted
+                    .get(&rel_path)
+                    .map(|body| body.as_str())
+                    .unwrap_or("")
+            }
+        } else {
+            note.body.as_str()
+        };
+        let preview: String = plain.chars().take(SUMMARY_PREVIEW_CHARS).collect();
+        let image_name = first_attachment_image(plain);
+        NoteSummary {
+            rel_path,
+            note,
+            category,
+            encrypted,
+            locked,
+            preview,
+            image_name,
+        }
+    }
+
     /// Creates a note and persists it immediately (ULID id, local RFC3339 times).
     /// A captured source, when present, becomes the note's source title/app.
     pub fn create(

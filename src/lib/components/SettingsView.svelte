@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import CleanupView from "./CleanupView.svelte";
   import TrashView from "./TrashView.svelte";
   import StickyImport from "./StickyImport.svelte";
@@ -19,6 +20,7 @@
   import { PALETTES, paletteAccent, THEME_MODES, paletteLabel, themeModeLabel } from "#lib/theme.ts";
   import { t, locale, setLocale, type Locale } from "#lib/i18n.svelte.ts";
   import {
+    appVersion,
     checkForUpdate,
     installPendingUpdate,
     installNote,
@@ -50,6 +52,11 @@
   let showImport = $state(false);
   let updaterState = $state<UpdateStatus>({ kind: "idle" });
   let busyUpdating = $state(false);
+  let currentVersion = $state("");
+
+  onMount(() => {
+    void appVersion().then((version) => (currentVersion = version));
+  });
 
   /**
    * Checks the release endpoint, and installs the update if the user asks.
@@ -359,46 +366,7 @@
       >
         {t("settings.changeDir")}
       </button>
-      <section class="field">
-    <span class="label">{t("updates.title")}</span>
-    <div class="row">
-      <button
-        type="button"
-        class="secondary"
-        disabled={busyUpdating}
-        onclick={() => void runUpdateCheck()}
-      >
-        {busyUpdating && updaterState.kind === "checking"
-          ? t("updates.checking")
-          : t("updates.check")}
-      </button>
-      {#if updaterState.kind === "available"}
-        <button
-          type="button"
-          class="primary"
-          disabled={busyUpdating}
-          onclick={() => void applyUpdate()}
-        >
-          {t("updates.install")}
-        </button>
-      {/if}
-    </div>
-    {#if updaterState.kind === "available" || updaterState.kind === "installing"}
-      <span class="hint">{installNote()}</span>
-    {/if}
-    {#if updaterState.kind !== "idle"}
-      <span
-        class="hint"
-        class:error={updaterState.kind === "failed"}
-        class:success={updaterState.kind === "installed"}
-      >
-        {updateStatusText(updaterState)}
-      </span>
-    {/if}
-    <span class="hint">{t("updates.hint")}</span>
-  </section>
-
-  <div class="actions">
+      <div class="actions">
         <button
           type="button"
           class="secondary"
@@ -729,6 +697,48 @@
       <span class="hint success">{t("settings.saved")}</span>
     {/if}
   </div>
+
+  <section class="field">
+    <span class="label">{t("updates.title")}</span>
+    {#if currentVersion}
+      <span class="value">{t("updates.currentVersion", currentVersion)}</span>
+    {/if}
+    <div class="row">
+      <button
+        type="button"
+        class="secondary"
+        disabled={busyUpdating}
+        onclick={() => void runUpdateCheck()}
+      >
+        {busyUpdating && updaterState.kind === "checking"
+          ? t("updates.checking")
+          : t("updates.check")}
+      </button>
+      {#if updaterState.kind === "available"}
+        <button
+          type="button"
+          class="primary"
+          disabled={busyUpdating}
+          onclick={() => void applyUpdate()}
+        >
+          {t("updates.install")}
+        </button>
+      {/if}
+    </div>
+    {#if updaterState.kind === "available" || updaterState.kind === "installing"}
+      <span class="hint">{installNote()}</span>
+    {/if}
+    {#if updaterState.kind !== "idle"}
+      <span
+        class="hint"
+        class:error={updaterState.kind === "failed"}
+        class:success={updaterState.kind === "installed"}
+      >
+        {updateStatusText(updaterState)}
+      </span>
+    {/if}
+    <span class="hint">{t("updates.hint")}</span>
+  </section>
 </div>
 {/if}
 
@@ -981,6 +991,27 @@
   .secondary:hover:not(:disabled) {
     background: var(--accent);
     color: var(--accent-foreground);
+  }
+
+  .primary {
+    padding: var(--space-3) var(--space-6);
+    border: none;
+    border-radius: var(--radius-sm);
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .primary:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--primary) 88%, var(--foreground));
+  }
+
+  .primary:disabled {
+    opacity: 0.55;
+    cursor: default;
   }
 
   .ghost {

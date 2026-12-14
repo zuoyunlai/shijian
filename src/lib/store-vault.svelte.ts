@@ -79,6 +79,9 @@ export async function lockVault(force = false): Promise<boolean> {
     }
     await ipc.vaultLock();
     store.editingPath = null;
+    store.editingRecord = null;
+    store.todoNotes = null;
+    store.searchResults = null;
     resetAi();
     await refreshAfterVaultChange();
     return true;
@@ -108,6 +111,7 @@ async function replaceRecord(record: NoteRecord): Promise<void> {
     // The editor component was keyed on relPath and holds stale text; close it
     // so the refreshed record is picked up on the next open.
     store.editingPath = null;
+    store.editingRecord = null;
   }
 }
 
@@ -152,6 +156,7 @@ export async function batchDecryptVault(): Promise<BatchResult | null> {
   try {
     const result = await ipc.batchDecrypt();
     store.editingPath = null;
+    store.editingRecord = null;
     await refreshNotes();
     return result;
   } catch (error) {
@@ -163,6 +168,9 @@ export async function batchDecryptVault(): Promise<BatchResult | null> {
 /** Reaction to the backend's auto-lock event. */
 export async function onVaultAutoLocked(): Promise<void> {
   store.editingPath = null;
+  store.editingRecord = null;
+  store.todoNotes = null;
+  store.searchResults = null;
   store.unlockPrompt = null;
   resetAi();
   await refreshVaultStatus();

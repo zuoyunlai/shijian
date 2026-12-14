@@ -33,6 +33,13 @@ mod vault_ops;
 mod tests;
 
 pub(crate) const LIST_LIMIT: usize = 10_000;
+/// Default and maximum page sizes for the paginated note list.
+pub(crate) const DEFAULT_PAGE_SIZE: usize = 80;
+pub(crate) const MAX_PAGE_SIZE: usize = 500;
+/// Characters of plaintext included in a list summary. Cards show far less;
+/// this is enough for the frontend to derive a preview without shipping the
+/// whole body over IPC.
+const SUMMARY_PREVIEW_CHARS: usize = 512;
 
 /// How long a path we wrote ourselves is remembered, so the watcher can tell
 /// our own save/rename events from external edits.
@@ -80,6 +87,28 @@ pub struct NoteRecord {
     pub category: String,
     pub encrypted: bool,
     pub locked: bool,
+}
+
+/// Lightweight note row for the card list: metadata plus a capped preview and
+/// the first attachment image name, never the full body.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteSummary {
+    pub rel_path: String,
+    pub note: Note,
+    pub category: String,
+    pub encrypted: bool,
+    pub locked: bool,
+    pub preview: String,
+    pub image_name: Option<String>,
+}
+
+/// One page of list summaries plus the total number of indexed notes.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotePage {
+    pub items: Vec<NoteSummary>,
+    pub total: usize,
 }
 
 /// Vault state as the settings screen sees it.
@@ -281,6 +310,17 @@ fn effective_category_for<'a>(note: &'a Note, plain_body: &'a str) -> &'a str {
 
 fn now_rfc3339() -> String {
     time::now_rfc3339()
+}
+
+/// File name of the first `attachments/...` image referenced by `body`.
+fn first_attachment_image(body: &str) -> Option<String> {
+    static IMAGE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pattern = IMAGE_RE.get_or_init(|| {
+        regex::Regex::new(r"!\[[^\]]*\]\((attachments[\\/][^)\s]+)\)")
+            .expect("attachment image regex")
+    });
+    let path = pattern.captures(body)?.get(1)?.as_str().replace('\\', "/");
+    path.rsplit('/').next().map(str::to_owned)
 }
 
 /// Moves a broken index database aside so a fresh one can be created.

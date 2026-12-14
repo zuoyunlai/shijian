@@ -119,13 +119,9 @@ pub fn set_expanded(window: &WebviewWindow, expanded: bool) -> tauri::Result<()>
     // UI keeps whichever view the window actually shows.
     apply(window, expanded)?;
     state.expanded.store(expanded, Ordering::SeqCst);
-    // Auto-lock timing starts when the panel collapses; an expanded panel
-    // suspends it.
-    *crate::lock(&state.collapsed_at) = if expanded {
-        None
-    } else {
-        Some(std::time::Instant::now())
-    };
+    // Expanding or collapsing is user activity; auto-lock counts inactivity in
+    // either state rather than pausing while the panel is open.
+    crate::touch_activity(&state);
     let _ = window.emit("panel-expanded-changed", expanded);
     Ok(())
 }

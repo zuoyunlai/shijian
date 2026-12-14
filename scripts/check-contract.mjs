@@ -93,6 +93,8 @@ const libRs = readFileSync(join(root, "src-tauri/src/lib.rs"), "utf8");
 const pairs = [
   { name: "Note", source: noteRs },
   { name: "NoteRecord", source: coreRs },
+  { name: "NoteSummary", source: coreRs },
+  { name: "NotePage", source: coreRs },
   { name: "VaultStatus", source: coreRs },
   { name: "SaveResult", source: coreRs },
   { name: "DuplicateInfo", source: coreRs },

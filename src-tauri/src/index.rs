@@ -1,9 +1,17 @@
+use std::cell::RefCell;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
+use crate::ai::ann::AnnIndex;
 use crate::note::Note;
+
+struct AnnCache {
+    model_key: String,
+    dim: usize,
+    index: AnnIndex,
+}
 
 /// Schema is fixed by the plan; `notes_fts` uses the trigram tokenizer so that
 /// substring search works for both CJK and Latin text.
@@ -54,6 +62,7 @@ pub struct DuplicateGroup {
 /// SQLite-backed note index with an FTS5 trigram table for search.
 pub struct Index {
     conn: Connection,
+    ann_cache: RefCell<Option<AnnCache>>,
 }
 
 impl Index {
@@ -80,7 +89,10 @@ impl Index {
         );
         conn.execute_batch(SCHEMA)?;
         Self::migrate(&conn)?;
-        Ok(Index { conn })
+        Ok(Index {
+            conn,
+            ann_cache: RefCell::new(None),
+        })
     }
 
     /// Databases created before the vault/excerpt fields lack those columns.
@@ -201,7 +213,13 @@ impl Index {
         tx.execute("DELETE FROM notes_fts WHERE path = ?1", params![rel])?;
         tx.execute("DELETE FROM notes WHERE path = ?1", params![rel])?;
         tx.execute("DELETE FROM note_vectors WHERE path = ?1", params![rel])?;
-        tx.commit()
+        tx.commit()?;
+        self.invalidate_ann();
+        Ok(())
+    }
+
+    fn invalidate_ann(&self) {
+        *self.ann_cache.borrow_mut() = None;
     }
 
     /// Empties the index. `Core` repopulates it from disk with the vault lock
@@ -314,6 +332,7 @@ impl Index {
         ) {
             eprintln!("旧模型向量清理失败: {err}");
         }
+        self.invalidate_ann();
     }
 
     /// Stores (or replaces) one note's embedding for `model_key`. Failures are
@@ -342,6 +361,7 @@ impl Index {
                 updated
             ],
         )?;
+        self.invalidate_ann();
         Ok(())
     }
 
@@ -354,6 +374,7 @@ impl Index {
         {
             eprintln!("向量删除失败: {e}");
         }
+        self.invalidate_ann();
     }
 
     /// Empties the vector table; used when switching the data root.
@@ -361,6 +382,7 @@ impl Index {
         if let Err(e) = self.conn.execute("DELETE FROM note_vectors", []) {
             eprintln!("向量清空失败: {e}");
         }
+        self.invalidate_ann();
     }
 
     /// Number of stored vectors for `model_key`. Read failures degrade to 0
@@ -414,6 +436,61 @@ impl Index {
         ) {
             eprintln!("向量清理失败: {e}");
         }
+        self.invalidate_ann();
+    }
+
+    /// Approximate nearest-neighbour search through the cached HNSW graph.
+    /// The graph is built lazily from `note_vectors` for `model_key` and reused
+    /// until the vector table changes.
+    pub fn search_vectors(
+        &self,
+        model_key: &str,
+        query: &[f32],
+        limit: usize,
+    ) -> Vec<(String, f32)> {
+        if query.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let mut cache = self.ann_cache.borrow_mut();
+        let needs_build = cache
+            .as_ref()
+            .is_none_or(|cached| cached.model_key != model_key || cached.dim != query.len());
+        if needs_build {
+            let vectors = self
+                .try_load_vectors(model_key)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(_, vector)| vector.len() == query.len())
+                .collect();
+            let index = AnnIndex::build(vectors);
+            *cache = Some(AnnCache {
+                model_key: model_key.to_owned(),
+                dim: query.len(),
+                index,
+            });
+        }
+        cache
+            .as_ref()
+            .map(|cached| cached.index.search(query, limit))
+            .unwrap_or_default()
+    }
+
+    /// Number of notes currently in the index.
+    pub fn count_notes(&self) -> usize {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM notes", [], |row| row.get::<_, i64>(0))
+            .unwrap_or(0) as usize
+    }
+
+    /// A stable page of notes for the list screen: newest first, path tiebreak.
+    pub fn list_page(&self, limit: usize, offset: usize) -> Vec<IndexedNote> {
+        self.query_notes(
+            &format!(
+                "SELECT {SELECT_COLUMNS} FROM notes n \
+                 ORDER BY n.updated DESC, n.path ASC LIMIT ?1 OFFSET ?2"
+            ),
+            params![limit as i64, offset as i64],
+        )
     }
 
     /// Most recently updated notes first.
@@ -655,8 +732,8 @@ mod tests {
     #[test]
     fn a_broken_query_reports_an_error_instead_of_panicking() {
         let index = Index::open_in_memory().unwrap();
-        // `release` builds abort on panic, so a bad index used to take the
-        // whole process down. The fallible path must return Err...
+        // A bad index query must not escalate into a process crash. The
+        // fallible path must return Err...
         assert!(
             index
                 .try_query_notes("SELECT nope FROM nowhere", [])
@@ -676,6 +753,22 @@ mod tests {
             body: body.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn ann_search_uses_cached_graph_and_invalidates_on_write() {
+        let idx = Index::open_in_memory().unwrap();
+        idx.put_vector("notes/a.md", "m", &[1.0, 0.0], "t1");
+        idx.put_vector("notes/b.md", "m", &[0.0, 1.0], "t2");
+        assert_eq!(idx.search_vectors("m", &[1.0, 0.0], 2)[0].0, "notes/a.md");
+        // Replacing a vector invalidates the cached graph so the new vector wins.
+        idx.put_vector("notes/b.md", "m", &[1.0, 0.0], "t3");
+        let hits = idx.search_vectors("m", &[1.0, 0.0], 2);
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().any(|(path, _)| path == "notes/b.md"));
+        // Removing a vector drops it from the next search too.
+        idx.remove_vector("notes/b.md");
+        assert_eq!(idx.search_vectors("m", &[1.0, 0.0], 5).len(), 1);
     }
 
     #[test]

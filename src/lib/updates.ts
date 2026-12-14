@@ -39,6 +39,15 @@ export function updateStatusText(status: UpdateStatus): string {
 
 let pending: Update | null = null;
 
+/** Version the running binary was built with. */
+export async function appVersion(): Promise<string> {
+  try {
+    return await getVersion();
+  } catch {
+    return "";
+  }
+}
+
 /**
  * What the install button will do to the running app.
  *

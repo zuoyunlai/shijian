@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { NoteRecord } from "#lib/ipc.ts";
+  import type { NoteSummary } from "#lib/ipc.ts";
   import { colorFor } from "#lib/colors.ts";
   import {
     classifyNote,
@@ -16,7 +16,7 @@
   import ColorPalette from "./ColorPalette.svelte";
   import { t } from "#lib/i18n.svelte.ts";
 
-  let { record }: { record: NoteRecord } = $props();
+  let { record }: { record: NoteSummary } = $props();
 
   const locked = $derived(record.locked);
   const unlocked = $derived(store.vaultStatus?.unlocked === true);

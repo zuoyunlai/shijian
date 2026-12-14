@@ -56,6 +56,25 @@ export interface NoteRecord {
   locked: boolean;
 }
 
+/** Lightweight row for the note list: no full body ever crosses IPC. */
+export interface NoteSummary {
+  relPath: string;
+  note: Note;
+  category: string;
+  encrypted: boolean;
+  locked: boolean;
+  /** Capped plaintext preview; empty while an encrypted note is locked. */
+  preview: string;
+  /** File name of the first `attachments/...` image referenced by the note. */
+  imageName: string | null;
+}
+
+/** One page of note summaries plus the total number of notes. */
+export interface NotePage {
+  items: NoteSummary[];
+  total: number;
+}
+
 /** Whether a master password is configured and whether the vault is unlocked. */
 export interface VaultStatus {
   configured: boolean;
@@ -327,6 +346,16 @@ export function listNotes(): Promise<NoteRecord[]> {
   return invoke<NoteRecord[]>("list_notes");
 }
 
+/** One page of lightweight note summaries for the main list. */
+export function listNotePage(offset: number, limit: number): Promise<NotePage> {
+  return invoke<NotePage>("list_note_page", { offset, limit });
+}
+
+/** Full note record (including body) for opening, copying, or AI actions. */
+export function getNote(relPath: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("get_note", { relPath });
+}
+
 export function createNote(body?: string): Promise<NoteRecord> {
   return invoke<NoteRecord>("create_note", { body });
 }
@@ -586,6 +615,11 @@ export function scanHealth(): Promise<ScanHealth> {
 /** Rebuilds the index from the note files and returns the fresh health. */
 export function rebuildIndex(): Promise<ScanHealth> {
   return invoke<ScanHealth>("rebuild_index");
+}
+
+/** Tell the backend the vault is still in use; resets the auto-lock idle timer. */
+export function touchActivity(): Promise<void> {
+  return invoke<void>("touch_activity");
 }
 
 /** Tell the backend it is safe to exit after flushing unsaved editor edits. */

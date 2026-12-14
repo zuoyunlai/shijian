@@ -2,11 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-/// 面板收起（或解锁）后经过 `minutes` 分钟即应自动锁定。
+/// 上次用户活动后经过 `minutes` 分钟即应自动锁定（面板展开或收起都适用）。
 /// 未解锁、从未开始计时或 `minutes == 0` 之外的边界由调用方保证。
 pub fn should_auto_lock(
     unlocked: bool,
-    collapsed_at: Option<Instant>,
+    last_activity: Option<Instant>,
     now: Instant,
     minutes: u32,
 ) -> bool {
@@ -15,7 +15,7 @@ pub fn should_auto_lock(
     if !unlocked || minutes == 0 {
         return false;
     }
-    let Some(start) = collapsed_at else {
+    let Some(start) = last_activity else {
         return false;
     };
     now.saturating_duration_since(start) >= Duration::from_secs(u64::from(minutes) * 60)

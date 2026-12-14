@@ -3,12 +3,16 @@
   import Timeline from "./Timeline.svelte";
   import TodoView from "./TodoView.svelte";
   import {
+    ensureAllSummaries,
+    ensureTodoNotes,
+    loadMoreNotes,
     openNote,
     rebuildIndexNow,
     refreshHealth,
     search,
     store,
     visibleNotes,
+    visibleTodoNotes,
   } from "#lib/stores.svelte.ts";
   import type { CategoryFilter } from "#lib/stores.svelte.ts";
   import { t } from "#lib/i18n.svelte.ts";
@@ -34,7 +38,13 @@
   ];
 
   const visible = $derived(visibleNotes());
+  const todoVisible = $derived(visibleTodoNotes());
   const searching = $derived(store.query.trim().length > 0);
+  const canLoadMore = $derived(
+    !searching &&
+      store.view === "list" &&
+      store.notes.length < store.notesTotal,
+  );
   /** Files on disk the last scan could not read (cloud placeholders, damage). */
   const unreadable = $derived(store.health?.skipped.length ?? 0);
   /** Encrypted notes exist and the vault is locked, so their bodies are not searchable. */
@@ -120,6 +130,9 @@
       scrollTop = scrollEl.scrollTop;
       viewportHeight = scrollEl.clientHeight;
       listTop = listEl?.offsetTop ?? 0;
+      if (canLoadMore && scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 240) {
+        void loadMoreNotes();
+      }
     });
   }
 
@@ -128,6 +141,16 @@
     viewportHeight = scrollEl.clientHeight;
     scrollTop = scrollEl.scrollTop;
     listTop = listEl?.offsetTop ?? 0;
+  });
+
+  // A category filter needs every summary to be accurate; summaries are cheap,
+  // bodies stay lazy. The Todo view is the only one that needs full bodies.
+  $effect(() => {
+    if (store.filter !== "all" && !searching) void ensureAllSummaries();
+  });
+
+  $effect(() => {
+    if (store.view === "todo" && store.todoNotes === null) void ensureTodoNotes();
   });
 
   async function retryHealth(): Promise<void> {
@@ -294,7 +317,11 @@
     {:else if store.view === "timeline"}
       <Timeline notes={visible} onopen={openNote} />
     {:else if store.view === "todo"}
-      <TodoView notes={visible} onopen={openNote} />
+      {#if !searching && store.todoNotes === null}
+        <p class="hint">{t("noteList.loading")}</p>
+      {:else}
+        <TodoView notes={todoVisible} onopen={openNote} />
+      {/if}
     {:else}
       <!-- Windowing keeps the mounts bounded on a long list; the two spacers
            preserve the scroll height so the scrollbar never jumps. -->
@@ -314,6 +341,18 @@
           <div class="spacer" style:height="{padBottom}px" aria-hidden="true"></div>
         {/if}
       </div>
+      {#if canLoadMore}
+        <div class="load-more">
+          <button
+            type="button"
+            class="health-btn"
+            disabled={store.loadingMore}
+            onclick={() => void loadMoreNotes()}
+          >
+            {store.loadingMore ? t("noteList.loadingMore") : t("noteList.loadMore")}
+          </button>
+        </div>
+      {/if}
     {/if}
   </div>
 </div>
@@ -388,6 +427,12 @@
   .health-btn.ghost {
     border-color: transparent;
     color: var(--muted-foreground);
+  }
+
+  .load-more {
+    display: flex;
+    justify-content: center;
+    padding: var(--space-4) 0 var(--space-5);
   }
 
   /* Two rows, one hairline: the category tabs, the view switch, and a rule
