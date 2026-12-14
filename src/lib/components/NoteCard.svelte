@@ -10,9 +10,11 @@
   } from "#lib/ipc.ts";
   import { requestUnlock } from "#lib/stores.svelte.ts";
   import { colorFor } from "#lib/colors.ts";
-  import { formatCardTime, previewText } from "#lib/format.ts";
+  import { formatCardTime } from "#lib/format.ts";
+  import { summaryRuns } from "#lib/summary.ts";
   import { assetUrlForAttachment, attachmentsRoot } from "#lib/editor.ts";
   import CardMenu from "./CardMenu.svelte";
+  import SummaryText from "./SummaryText.svelte";
   import { t } from "#lib/i18n.svelte.ts";
 
   let {
@@ -20,12 +22,15 @@
     onopen,
     duplicate = false,
     onmeasure,
+    query = "",
   }: {
     record: NoteSummary;
     onopen: () => void;
     duplicate?: boolean;
     /** Reports the card's outer height so the list can window itself. */
     onmeasure?: (node: HTMLElement) => void;
+    /** Current search query; only used to mark approximate hits. */
+    query?: string;
   } = $props();
 
   /** Root node, handed to `onmeasure` once it exists. */
@@ -64,13 +69,11 @@
   const sensitive = $derived(
     record.note.secret || record.encrypted || record.category === "secret",
   );
-  const textPreview = $derived(previewText(record.preview, 90));
-  const imageName = $derived(locked ? null : record.imageName);
-  const preview = $derived(
-    locked
-      ? t("vault.masked")
-      : textPreview || (imageName ? "" : t("noteCard.emptyNote")),
+  /** Stripped Markdown runs: a code block stays a chip, hits can be marked. */
+  const previewRuns = $derived(
+    locked ? [] : summaryRuns(record.preview, { maxLen: 90, highlight: query }),
   );
+  const imageName = $derived(locked ? null : record.imageName);
 
   /** Thumbnail for an image-only note. A plaintext image loads straight from
    * the asset protocol; only an encrypted note needs the backend to decrypt
@@ -79,7 +82,7 @@
 
   $effect(() => {
     const name = imageName;
-    const hasText = textPreview;
+    const hasText = previewRuns.length > 0;
     thumb = null;
     // Only image-only notes show a thumbnail; a note with text never renders
     // one, so fetching it was pure waste (a full read plus base64 over IPC
@@ -190,15 +193,18 @@
         <span class="dup" title={t("noteCard.duplicateTitle")}>{t("noteCard.duplicateBadge")}</span>
       {/if}
     </span>
-    {#if preview}
-      <span class="preview">{preview}</span>
-    {/if}
-    {#if imageName && !locked && !textPreview}
+    {#if locked}
+      <span class="preview">{t("vault.masked")}</span>
+    {:else if previewRuns.length > 0}
+      <span class="preview"><SummaryText runs={previewRuns} /></span>
+    {:else if imageName}
       {#if thumb}
         <img class="thumb" src={thumb} alt="" loading="lazy" decoding="async" />
       {:else}
         <span class="preview">{t("noteCard.imageOnly")}</span>
       {/if}
+    {:else}
+      <span class="preview">{t("noteCard.emptyNote")}</span>
     {/if}
   </button>
 

@@ -4,12 +4,20 @@
   import type { TodoItem } from "#lib/todos.ts";
   import { saveNote } from "#lib/stores.svelte.ts";
   import { formatCardTime } from "#lib/format.ts";
+  import { summaryRuns } from "#lib/summary.ts";
   import { t } from "#lib/i18n.svelte.ts";
+  import SummaryText from "./SummaryText.svelte";
 
   let {
     notes,
     onopen,
-  }: { notes: NoteRecord[]; onopen: (relPath: string) => void } = $props();
+    query = "",
+  }: {
+    notes: NoteRecord[];
+    onopen: (relPath: string) => void;
+    /** Current search query; only used to mark approximate hits. */
+    query?: string;
+  } = $props();
 
   const todos = $derived(collectOpenTodos(notes));
   const now = new Date();
@@ -62,7 +70,7 @@
           title={item.text}
           onclick={() => onopen(item.relPath)}
         >
-          {item.text || t("todo.untitled")}
+          <SummaryText runs={summaryRuns(item.text, { maxLen: 160, highlight: query })} empty={t("todo.untitled")} />
         </button>
         <time class="time" datetime={item.updated}
           >{formatCardTime(item.updated, now)}</time

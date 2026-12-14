@@ -315,12 +315,12 @@
         </p>
       {/if}
     {:else if store.view === "timeline"}
-      <Timeline notes={visible} onopen={openNote} />
+      <Timeline notes={visible} onopen={openNote} query={store.query} />
     {:else if store.view === "todo"}
       {#if !searching && store.todoNotes === null}
         <p class="hint">{t("noteList.loading")}</p>
       {:else}
-        <TodoView notes={todoVisible} onopen={openNote} />
+        <TodoView notes={todoVisible} onopen={openNote} query={store.query} />
       {/if}
     {:else}
       <!-- Windowing keeps the mounts bounded on a long list; the two spacers
@@ -333,6 +333,7 @@
           <NoteCard
             {record}
             duplicate={store.duplicatePaths.has(record.relPath)}
+            query={store.query}
             onopen={() => openNote(record.relPath)}
             onmeasure={(node) => measure(record.relPath, node)}
           />

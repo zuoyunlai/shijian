@@ -358,6 +358,9 @@ const dict = {
     charcoal: { zh: "深灰", en: "Charcoal" },
     noteColor: { zh: "便签颜色", en: "Note color" },
   },
+  summary: {
+    codeBlock: { zh: "代码", en: "code" },
+  },
   timeline: {
     today: { zh: "今天", en: "Today" },
     yesterday: { zh: "昨天", en: "Yesterday" },

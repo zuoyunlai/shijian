@@ -2,7 +2,6 @@
 
 import type { NoteRecord, NoteSummary } from "./ipc";
 
-const IMAGE_MARKER = /!\[[^\]]*\]\([^)]*\)/g;
 const SUMMARY_PREVIEW_LIMIT = 512;
 
 function pad2(n: number): string {
@@ -30,19 +29,6 @@ export function formatCardTime(iso: string, now: Date): string {
   }
 
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
-}
-
-/**
- * One-line card preview: image markers and whitespace runs are removed,
- * then the text is truncated to `maxLen` characters with a trailing `…`.
- */
-export function previewText(body: string, maxLen: number): string {
-  const text = body.replace(IMAGE_MARKER, " ").replace(/\s+/g, " ").trim();
-  // Count code points, not UTF-16 units: `slice` could split an emoji pair and
-  // leave a replacement character at the end of the preview.
-  const chars = Array.from(text);
-  if (chars.length <= maxLen) return text;
-  return `${chars.slice(0, Math.max(0, maxLen)).join("")}…`;
 }
 
 /** File name of the first `attachments/...` image referenced by `body`. */

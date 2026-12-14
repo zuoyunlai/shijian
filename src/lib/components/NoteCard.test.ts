@@ -61,6 +61,21 @@ describe("NoteCard", () => {
     expect(screen.getByText("摘录")).toBeTruthy();
   });
 
+  it("renders the preview as stripped Markdown, not source", () => {
+    render(NoteCard, {
+      props: {
+        record: summary({
+          preview: "# 标题\n**重点** [链接](https://example.com)",
+        }),
+        onopen: vi.fn(),
+        query: "重点",
+      },
+    });
+    expect(screen.getByText("标题")).toBeTruthy();
+    expect(screen.getByText("重点")).toBeTruthy();
+    expect(screen.queryByText(/https:\/\//)).toBeNull();
+  });
+
   it("fetches the full body lazily only when copying", async () => {
     getNote.mockResolvedValueOnce({ ...summary(), body: "full secret-free body" });
     writeText.mockResolvedValueOnce(undefined);

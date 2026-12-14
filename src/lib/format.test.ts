@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { formatCardTime, previewText } from "./format";
+import { formatCardTime } from "./format";
 
 describe("format", () => {
   it("formats today and older dates", () => {
@@ -10,12 +10,5 @@ describe("format", () => {
     expect(formatCardTime(today, now)).toBe("22:55");
     expect(formatCardTime(thisYear, now)).toBe("6/3");
     expect(formatCardTime(lastYear, now)).toBe("2025/1/2");
-  });
-  it("preview strips image markers", () => {
-    expect(previewText("hello ![图片](x.png) world", 20)).toBe("hello world");
-    expect(previewText("abcdef", 4)).toBe("abcd…");
-  });
-  it("preview truncates by code point, not UTF-16 unit", () => {
-    expect(previewText("😀😀😀", 2)).toBe("😀😀…");
   });
 });

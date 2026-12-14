@@ -1,15 +1,23 @@
 <script lang="ts">
   import type { NoteSummary } from "#lib/ipc.ts";
   import { bucketByDay } from "#lib/timeline.ts";
-  import { formatCardTime, previewText } from "#lib/format.ts";
+  import { formatCardTime } from "#lib/format.ts";
+  import { summaryRuns } from "#lib/summary.ts";
   import { colorFor } from "#lib/colors.ts";
   import { store } from "#lib/stores.svelte.ts";
   import { t } from "#lib/i18n.svelte.ts";
+  import SummaryText from "./SummaryText.svelte";
 
   let {
     notes,
     onopen,
-  }: { notes: NoteSummary[]; onopen: (relPath: string) => void } = $props();
+    query = "",
+  }: {
+    notes: NoteSummary[];
+    onopen: (relPath: string) => void;
+    /** Current search query; only used to mark approximate hits. */
+    query?: string;
+  } = $props();
 
   const now = new Date();
   const buckets = $derived(bucketByDay(notes, now));
@@ -40,9 +48,7 @@
                 {/if}
               </span>
               <span class="text"
-                >{record.locked
-                  ? t("vault.masked")
-                  : previewText(record.preview, 70) || t("timeline.emptyNote")}</span
+                >{#if record.locked}{t("vault.masked")}{:else}<SummaryText runs={summaryRuns(record.preview, { maxLen: 70, highlight: query })} empty={t("timeline.emptyNote")} />{/if}</span
               >
             </button>
           </li>
