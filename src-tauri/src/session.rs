@@ -1,30 +1,38 @@
 //! System session events that must lock the vault immediately: workstation
 //! lock, console disconnect, and system suspend.
 //!
-//! Windows listens on a hidden top-level window for `WM_WTSSESSION_CHANGE` and
-//! `WM_POWERBROADCAST`. Other platforms have no listener here; the idle timer
-//! still locks the vault after the configured inactivity period (and elapsed
-//! wall time covers a sleep on platforms that report it).
+//! - Windows: hidden top-level window receiving `WM_WTSSESSION_CHANGE` and
+//!   `WM_POWERBROADCAST`.
+//! - macOS: `NSWorkspaceWillSleepNotification` and the distributed
+//!   `com.apple.screenIsLocked` notification.
+//! - Linux: systemd-logind `Session.Lock` and `Manager.PrepareForSleep(true)`
+//!   D-Bus signals.
+//!
+//! The idle timer still locks the vault after the configured inactivity period
+//! even on desktops that do not emit one of these events.
 
-use tauri::AppHandle;
-#[cfg(windows)]
-use tauri::{Emitter, Manager};
+use std::sync::OnceLock;
 
-#[cfg(windows)]
+use tauri::{AppHandle, Emitter, Manager};
+
 use crate::AppState;
 
-#[cfg(windows)]
-static APP_HANDLE: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 
 /// Starts the platform session listener. Failures are logged, not fatal.
 pub fn start(app: &AppHandle) {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    let _ = APP_HANDLE.set(app.clone());
     #[cfg(windows)]
-    platform::start(app);
-    #[cfg(not(windows))]
+    platform::start();
+    #[cfg(target_os = "macos")]
+    platform::start();
+    #[cfg(target_os = "linux")]
+    platform::start();
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let _ = app;
 }
 
-#[cfg(windows)]
 fn lock_now() {
     let Some(app) = APP_HANDLE.get() else {
         return;
@@ -67,8 +75,7 @@ mod platform {
     };
     use windows::core::w;
 
-    pub fn start(app: &AppHandle) {
-        let _ = super::APP_HANDLE.set(app.clone());
+    pub fn start() {
         let _ = std::thread::Builder::new()
             .name("session-lock".into())
             .spawn(|| unsafe {
@@ -140,5 +147,157 @@ mod platform {
             _ => {}
         }
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::lock_now;
+
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{AllocAnyThread, define_class, msg_send, sel};
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceWillSleepNotification};
+    use objc2_foundation::{
+        NSDistributedNotificationCenter, NSNotification, NSNotificationSuspensionBehavior,
+        NSObject, NSObjectProtocol, NSString,
+    };
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "ShijianLockObserver"]
+        struct LockObserver;
+
+        impl LockObserver {
+            #[unsafe(method(handleLock:))]
+            fn handle_lock(&self, _notification: &NSNotification) {
+                lock_now();
+            }
+        }
+
+        unsafe impl NSObjectProtocol for LockObserver {}
+    );
+
+    pub fn start() {
+        // Registration happens during Tauri setup on the main thread; AppKit
+        // notification centers deliver selector callbacks on its run loop.
+        unsafe {
+            let this = LockObserver::alloc().set_ivars(());
+            let observer: Retained<LockObserver> = msg_send![super(this), init];
+            let observer: Retained<AnyObject> = observer.into();
+            let observer_ref: &AnyObject = &observer;
+
+            let workspace_center = NSWorkspace::sharedWorkspace().notificationCenter();
+            workspace_center.addObserver_selector_name_object(
+                observer_ref,
+                sel!(handleLock:),
+                Some(NSWorkspaceWillSleepNotification),
+                None,
+            );
+
+            let lock_name = NSString::from_str("com.apple.screenIsLocked");
+            let lock_name_ref: &NSString = &lock_name;
+            NSDistributedNotificationCenter::defaultCenter()
+                .addObserver_selector_name_object_suspensionBehavior(
+                    observer_ref,
+                    sel!(handleLock:),
+                    Some(lock_name_ref),
+                    None,
+                    NSNotificationSuspensionBehavior::DeliverImmediately,
+                );
+
+            // Notification centers do not retain selector observers; keep this
+            // observer alive for the process lifetime.
+            std::mem::forget(observer);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::lock_now;
+
+    use std::time::Duration;
+
+    use zbus::MatchRule;
+    use zbus::blocking::{Connection, MessageIterator};
+    use zbus::message::Type;
+    use zbus::zvariant::OwnedObjectPath;
+
+    pub fn start() {
+        spawn_listener("session-sleep", watch_sleep);
+        spawn_listener("session-lock", watch_lock);
+    }
+
+    fn spawn_listener(name: &'static str, listen: fn() -> Result<(), String>) {
+        let _ = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                loop {
+                    if let Err(err) = listen() {
+                        eprintln!("注册系统会话监听失败（{name}）：{err}");
+                        std::thread::sleep(Duration::from_secs(5));
+                    } else {
+                        break;
+                    }
+                }
+            });
+    }
+
+    /// `Manager.PrepareForSleep(true)` fires just before the system suspends.
+    fn watch_sleep() -> Result<(), String> {
+        let conn = Connection::system().map_err(|err| err.to_string())?;
+        let rule = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .interface("org.freedesktop.login1.Manager")
+            .map_err(|err| err.to_string())?
+            .member("PrepareForSleep")
+            .map_err(|err| err.to_string())?
+            .path("/org/freedesktop/login1")
+            .map_err(|err| err.to_string())?
+            .build();
+        let messages = MessageIterator::for_match_rule(rule, &conn, Some(16))
+            .map_err(|err| err.to_string())?;
+        for message in messages {
+            let message = message.map_err(|err| err.to_string())?;
+            let sleeping: bool = message.body().deserialize().unwrap_or(false);
+            if sleeping {
+                lock_now();
+            }
+        }
+        Err("logind PrepareForSleep 监听已结束".into())
+    }
+
+    /// `Session.Lock` fires when the current session's screen locks.
+    fn watch_lock() -> Result<(), String> {
+        let conn = Connection::system().map_err(|err| err.to_string())?;
+        let reply = conn
+            .call_method(
+                Some("org.freedesktop.login1"),
+                "/org/freedesktop/login1",
+                Some("org.freedesktop.login1.Manager"),
+                "GetSessionByPID",
+                &std::process::id(),
+            )
+            .map_err(|err| err.to_string())?;
+        let session_path: OwnedObjectPath =
+            reply.body().deserialize().map_err(|err| err.to_string())?;
+        let session_path = session_path.to_string();
+        let rule = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .interface("org.freedesktop.login1.Session")
+            .map_err(|err| err.to_string())?
+            .member("Lock")
+            .map_err(|err| err.to_string())?
+            .path(session_path.as_str())
+            .map_err(|err| err.to_string())?
+            .build();
+        let messages = MessageIterator::for_match_rule(rule, &conn, Some(16))
+            .map_err(|err| err.to_string())?;
+        for message in messages {
+            let _ = message.map_err(|err| err.to_string())?;
+            lock_now();
+        }
+        Err("logind Session.Lock 监听已结束".into())
     }
 }
