@@ -280,7 +280,7 @@ const dict = {
     statusLocked: { zh: "已锁定", en: "Locked" },
     statusUnlocked: { zh: "已解锁", en: "Unlocked" },
     setupHint: { zh: "设置主密码后，敏感便签可以加密保存。", en: "Set a master password to store sensitive notes encrypted." },
-    forgetWarning: { zh: "忘记密码将无法恢复任何加密便签，请先抄在纸上或存进密码管理器。", en: "A forgotten password cannot be recovered. Keep a backup of it offline." },
+    forgetWarning: { zh: "忘记主密码且没有保存恢复密钥时，将无法解密任何加密便签。请把主密码与恢复密钥离线保存。", en: "If you forget the master password and have no saved recovery key, encrypted notes cannot be decrypted. Keep both offline." },
     recoveryCreate: { zh: "生成恢复密钥", en: "Generate a recovery key" },
     recoveryHint: { zh: "恢复密钥可以在主密码丢失时打开保险箱；它只会显示一次，请抄下来保存。", en: "A recovery key opens the vault if you forget the password. It is shown only once — write it down." },
     recoveryTitle: { zh: "恢复密钥", en: "Recovery key" },

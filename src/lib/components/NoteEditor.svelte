@@ -310,6 +310,12 @@
 
     const run = queue.then(async () => {
       saving = true;
+      const previousSaved = saved;
+      // Claim this snapshot before the store receives the same body back:
+      // otherwise the external-change effect can see our own save land as
+      // `record.body` while `saved` still holds the previous value and raise a
+      // false conflict on every autosave.
+      saved = pendingBody;
       try {
         const patch: NotePatch = { body: pendingBody };
         if (pendingTitle !== undefined) patch.sourceTitle = pendingTitle;
@@ -317,6 +323,7 @@
         if (pendingApp !== undefined) patch.sourceApp = pendingApp;
         const result = await saveNote(record.relPath, patch);
         if (!result) {
+          saved = previousSaved;
           saveFailed = true;
           return false;
         }
@@ -470,8 +477,11 @@
       if (!canInsertTranslation(current.reply.sourceBody, body)) return;
       const merged = current.reply.body;
       const run = queue.then(async () => {
+        const previousSaved = saved;
+        saved = merged;
         const result = await saveNote(record.relPath, { body: merged });
         if (!result) {
+          saved = previousSaved;
           saveFailed = true;
           return false;
         }
