@@ -75,10 +75,10 @@ fn deserialize_color<'de, D>(deserializer: D) -> Result<Option<String>, D::Error
 where
     D: Deserializer<'de>,
 {
-    let value = Option::<serde_yaml_ng::Value>::deserialize(deserializer)?;
+    let value = Option::<serde_norway::Value>::deserialize(deserializer)?;
     Ok(value
         .as_ref()
-        .and_then(serde_yaml_ng::Value::as_str)
+        .and_then(serde_norway::Value::as_str)
         .map(str::to_owned)
         .filter(|color| VALID_COLORS.contains(&color.as_str())))
 }
@@ -122,14 +122,14 @@ pub fn parse(raw: &str) -> Result<Note, NoteParseError> {
     // Drop only the file's terminal newline; preserve any other trailing whitespace.
     let body = joined.strip_suffix('\n').unwrap_or(&joined).to_owned();
 
-    let mut note: Note = serde_yaml_ng::from_str(&yaml).map_err(|_| NoteParseError)?;
+    let mut note: Note = serde_norway::from_str(&yaml).map_err(|_| NoteParseError)?;
     note.body = body;
     Ok(note)
 }
 
 /// Renders a note as `---\n<yaml>---\n\n<body>`.
 pub fn serialize(note: &Note) -> String {
-    let yaml = serde_yaml_ng::to_string(note).expect("note serialization is infallible");
+    let yaml = serde_norway::to_string(note).expect("note serialization is infallible");
     // The file always ends with a newline, and `parse` drops exactly one, so
     // `parse(&serialize(&n)) == n` holds even for a body ending in "\n".
     format!("---\n{}---\n\n{}\n", yaml, note.body)
