@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { askAi, cancelAiChat } from "./store-ai.svelte";
+import {
+  askAi,
+  cancelAiChat,
+  dismissCaptureBlurb,
+  understandCapture,
+} from "./store-ai.svelte";
 import { store } from "./store-state.svelte";
-import type { AiReply } from "./ipc";
+import type { AiReply, AiStatus, AppSettings, CaptureBlurb, NoteRecord } from "./ipc";
 
 const mocks = vi.hoisted(() => {
   // Minimal stand-in for the Tauri `Channel` the real IPC layer exports.
@@ -13,6 +18,7 @@ const mocks = vi.hoisted(() => {
   }
   return {
     aiChat: vi.fn(),
+    aiCaptureBlurb: vi.fn(),
     FakeChannel,
   };
 });
@@ -21,6 +27,7 @@ type FakeChannel = InstanceType<typeof mocks.FakeChannel>;
 vi.mock("#lib/ipc.ts", () => ({
   Channel: mocks.FakeChannel,
   aiChat: mocks.aiChat,
+  aiCaptureBlurb: mocks.aiCaptureBlurb,
 }));
 
 vi.mock("#lib/i18n.svelte.ts", () => ({
@@ -137,5 +144,139 @@ describe("askAi streaming", () => {
 
     expect(outcome).toBe("aborted");
     expect(store.ai.messages).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 采集即理解（剪藏摘要 + 标签建议）
+// ---------------------------------------------------------------------------
+
+const CAPTURE_PATH = "notes/a.md";
+
+/** 让 `noteByPath` 命中内存里的编辑记录，免得测试去 mock 一次 getNote。 */
+function captureNote(overrides: { secret?: boolean; encrypted?: boolean } = {}): void {
+  store.editingRecord = {
+    relPath: CAPTURE_PATH,
+    category: "note",
+    encrypted: overrides.encrypted ?? false,
+    locked: false,
+    body: "剪藏正文",
+    note: { secret: overrides.secret ?? false, tags: [] },
+  } as unknown as NoteRecord;
+}
+
+function fastStatus(fastReady: boolean, fastNoticeAccepted: boolean): void {
+  store.ai.status = { fastReady, fastNoticeAccepted } as AiStatus;
+}
+
+function blurb(overrides: Partial<CaptureBlurb> = {}): CaptureBlurb {
+  return {
+    summary: ["第一条要点"],
+    tags: ["标签甲"],
+    similar: [{ relPath: "notes/b.md", title: "旧便签", snippet: "片段" }],
+    ...overrides,
+  };
+}
+
+describe("understandCapture", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    store.ai.capture = null;
+    store.error = null;
+    store.settings = { ai: { enabled: true } } as unknown as AppSettings;
+    fastStatus(true, true);
+    captureNote();
+  });
+
+  it("sends nothing until the fast provider is ready and acknowledged", async () => {
+    fastStatus(false, true);
+    await understandCapture(CAPTURE_PATH);
+    fastStatus(true, false);
+    await understandCapture(CAPTURE_PATH);
+    // AI 整个关掉时同样不能发。
+    store.settings = { ai: { enabled: false } } as unknown as AppSettings;
+    fastStatus(true, true);
+    await understandCapture(CAPTURE_PATH);
+
+    expect(mocks.aiCaptureBlurb).not.toHaveBeenCalled();
+    expect(store.ai.capture).toBeNull();
+  });
+
+  it("never auto-sends a secret or encrypted note", async () => {
+    captureNote({ secret: true });
+    await understandCapture(CAPTURE_PATH);
+    captureNote({ encrypted: true });
+    await understandCapture(CAPTURE_PATH);
+    expect(mocks.aiCaptureBlurb).not.toHaveBeenCalled();
+  });
+
+  it("publishes summary, tags and similar notes for that note", async () => {
+    mocks.aiCaptureBlurb.mockResolvedValue(blurb());
+    await understandCapture(CAPTURE_PATH);
+
+    expect(mocks.aiCaptureBlurb).toHaveBeenCalledWith(CAPTURE_PATH);
+    expect(store.ai.capture?.relPath).toBe(CAPTURE_PATH);
+    expect(store.ai.capture?.summary).toEqual(["第一条要点"]);
+    expect(store.ai.capture?.tags).toEqual(["标签甲"]);
+    expect(store.ai.capture?.similar[0].relPath).toBe("notes/b.md");
+    expect(store.ai.capture?.error).toBeUndefined();
+  });
+
+  it("stays silent when the model has nothing to say", async () => {
+    mocks.aiCaptureBlurb.mockResolvedValue(
+      blurb({ summary: [], tags: [], similar: [] }),
+    );
+    await understandCapture(CAPTURE_PATH);
+    expect(store.ai.capture).toBeNull();
+  });
+
+  it("keeps a failure inside the panel instead of the global banner", async () => {
+    mocks.aiCaptureBlurb.mockRejectedValue(new Error("网络断开"));
+    await understandCapture(CAPTURE_PATH);
+
+    expect(store.ai.capture?.error).toContain("网络断开");
+    expect(store.ai.capture?.summary).toEqual([]);
+    expect(store.ai.capture?.tags).toEqual([]);
+    expect(store.error).toBeNull();
+  });
+
+  it("drops a reply that arrives after the panel was dismissed", async () => {
+    let resolveReply: (r: CaptureBlurb) => void = () => {};
+    mocks.aiCaptureBlurb.mockImplementation(
+      () =>
+        new Promise<CaptureBlurb>((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+    const done = understandCapture(CAPTURE_PATH);
+    await vi.waitFor(() => expect(mocks.aiCaptureBlurb).toHaveBeenCalled());
+
+    dismissCaptureBlurb();
+    resolveReply(blurb());
+    await done;
+
+    // 关掉就是关掉：晚到的回复不许把面板复活。
+    expect(store.ai.capture).toBeNull();
+  });
+
+  it("lets only the newest capture publish", async () => {
+    const resolvers: Array<(r: CaptureBlurb) => void> = [];
+    mocks.aiCaptureBlurb.mockImplementation(
+      () =>
+        new Promise<CaptureBlurb>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const first = understandCapture(CAPTURE_PATH);
+    await vi.waitFor(() => expect(resolvers).toHaveLength(1));
+    const second = understandCapture(CAPTURE_PATH);
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+
+    resolvers[1](blurb({ summary: ["第二次"] }));
+    await second;
+    resolvers[0](blurb({ summary: ["第一次"] }));
+    await first;
+
+    expect(store.ai.capture?.summary).toEqual(["第二次"]);
   });
 });

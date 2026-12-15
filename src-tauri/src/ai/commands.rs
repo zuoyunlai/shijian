@@ -1772,6 +1772,43 @@ pub async fn ai_test_embedding(state: State<'_, AppState>) -> Result<EmbeddingTe
 mod tests {
     use super::*;
 
+    /// 采集理解相似检索的测试便签：只关心标题与正文，其余字段保持默认。
+    fn blurb_record(title: Option<&str>, body: &str) -> NoteRecord {
+        NoteRecord {
+            rel_path: "notes/a.md".into(),
+            note: crate::note::Note {
+                source_title: title.map(str::to_string),
+                ..Default::default()
+            },
+            body: body.into(),
+            category: "note".into(),
+            encrypted: false,
+            locked: false,
+        }
+    }
+
+    #[test]
+    fn similar_query_prefers_the_source_title() {
+        let record = blurb_record(Some("季度报表口径"), "正文第一行\n第二行");
+        assert_eq!(similar_query(&record), "季度报表口径");
+    }
+
+    #[test]
+    fn similar_query_falls_back_to_the_first_body_line() {
+        // 空白标题等同没有标题；正文里的空行也要跳过。
+        let record = blurb_record(Some("   "), "\n\n  第一条有效内容  \n第二行");
+        assert_eq!(similar_query(&record), "第一条有效内容");
+        assert!(similar_query(&blurb_record(None, "\n  \n")).is_empty());
+    }
+
+    #[test]
+    fn similar_query_is_capped() {
+        // 长句在索引里只能整句短语匹配，所以查询必须截短。
+        let long = "长".repeat(BLURB_QUERY_CHARS * 3);
+        let record = blurb_record(Some(&long), "正文");
+        assert_eq!(similar_query(&record).chars().count(), BLURB_QUERY_CHARS);
+    }
+
     #[test]
     fn task_texts_ignore_dates_and_done_state() {
         let body = "- [ ] 交季度报表 @2026-12-20\n- [x] 回复邮件\n正文里的 - [ ] 不算";

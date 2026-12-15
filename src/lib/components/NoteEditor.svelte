@@ -20,7 +20,7 @@
   } from "#lib/stores.svelte.ts";
   import { clipboardSource, resolveNoteLink } from "#lib/ipc.ts";
   import type { NotePatch, NoteRecord } from "#lib/ipc.ts";
-  import { canInsertTranslation, classSuggestionActions } from "#lib/ai.ts";
+  import { canInsertTranslation, classSuggestionActions, pendingCaptureTags } from "#lib/ai.ts";
   import { attachPasteHandler } from "#lib/editor.ts";
   import { markdownPreview, renderNotePreview, toggleTask } from "#lib/note-preview.ts";
   import { NoteDraft } from "#lib/note-draft.svelte.ts";
@@ -339,9 +339,7 @@
   );
   // 已经在这条便签上的标签不再建议，否则点一下只是把同样的字再写一遍。
   const suggestedTags = $derived(
-    (capture?.tags ?? []).filter(
-      (tag) => !tags.some((each) => each.toLowerCase() === tag.toLowerCase()),
-    ),
+    pendingCaptureTags(tags, capture?.tags ?? []),
   );
 
   /** 采纳一个建议标签：走标签自己的保存队列，避免和正文自动保存互相覆盖。 */

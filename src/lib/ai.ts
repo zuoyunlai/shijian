@@ -308,6 +308,21 @@ export function shouldAutoClassify(
   );
 }
 
+/**
+ * 采集理解里还没被这条便签采纳的标签候选。
+ *
+ * 大小写不敏感，因为后端落库时也是这么去重的：便签上已有 "rust" 时再建议
+ * "Rust"，点一下只是写进一个下次保存又会被丢掉的重复项。候选本身的去重与
+ * 长度裁剪在后端做，这里保持原顺序，不重排模型给的优先级。
+ */
+export function pendingCaptureTags(
+  existing: string[],
+  suggested: string[],
+): string[] {
+  const taken = new Set(existing.map((tag) => tag.toLowerCase()));
+  return suggested.filter((tag) => !taken.has(tag.toLowerCase()));
+}
+
 /** Text of a Markdown task line, ignoring indentation and checkbox state. */
 function taskText(line: string): string | null {
   const match = /^\s*(?:[-*+]|\d+\.)\s+\[[ xX]\]\s+(.*)$/.exec(line);

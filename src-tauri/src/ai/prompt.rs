@@ -402,4 +402,35 @@ mod tests {
         assert_eq!(r.tags, vec!["甲"]);
         assert!(parse_blurb("not json").is_none());
     }
+
+    #[test]
+    fn blurb_messages_carry_source_and_body() {
+        let messages = blurb_messages(Some("标题"), Some("https://a.example/x"), "正文内容");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, "system");
+        // 来源与正文都要进用户消息，否则模型只能凭空猜标签。
+        assert!(messages[1].content.plain_text().contains("来源标题：标题"));
+        assert!(
+            messages[1]
+                .content
+                .plain_text()
+                .contains("来源链接：https://a.example/x")
+        );
+        assert!(
+            messages[1]
+                .content
+                .plain_text()
+                .contains("正文：\n正文内容")
+        );
+    }
+
+    #[test]
+    fn blurb_messages_skip_blank_source_lines() {
+        // 没有来源的普通剪藏不该留下「来源标题：」这种空字段误导模型。
+        let messages = blurb_messages(None, Some("  "), "只有正文");
+        let user = messages[1].content.plain_text();
+        assert!(!user.contains("来源标题"));
+        assert!(!user.contains("来源链接"));
+        assert!(user.contains("只有正文"));
+    }
 }

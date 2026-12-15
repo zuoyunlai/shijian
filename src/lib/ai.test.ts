@@ -11,6 +11,7 @@ import {
   noticeAccepted,
   noticeFingerprint,
   pairTranslation,
+  pendingCaptureTags,
   resultMarkdown,
   shouldAutoClassify,
   shouldAutoEncrypt,
@@ -158,6 +159,14 @@ describe("ai helpers", () => {
     expect(shouldAutoClassify(status(false, true), true)).toBe(false);
     expect(shouldAutoClassify(status(true, true), false)).toBe(false);
     expect(shouldAutoClassify(null, true)).toBe(false);
+  });
+
+  it("drops capture tags the note already carries, ignoring case", () => {
+    // 后端按忽略大小写去重，所以建议里的大小写变体也不能再出现。
+    expect(pendingCaptureTags(["Rust", "采购"], ["rust", "内存管理", "采购"]))
+      .toEqual(["内存管理"]);
+    expect(pendingCaptureTags([], ["甲", "乙"])).toEqual(["甲", "乙"]);
+    expect(pendingCaptureTags(["甲"], [])).toEqual([]);
   });
 
   it("only inserts a translation while the source body is unchanged", () => {
