@@ -211,6 +211,72 @@ pub fn parse_classify(reply: &str) -> Option<ClassifyResult> {
     matches!(result.kind.as_str(), "secret" | "link" | "note").then_some(result)
 }
 
+/// 剪藏理解：几条要点 + 标签候选。字段缺失时按空值处理。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BlurbResult {
+    pub summary: Vec<String>,
+    pub tags: Vec<String>,
+}
+
+/// 摘要最多几条、每条最多几个字：面板里是速览，不是重写一遍正文。
+pub const BLURB_LINES: usize = 3;
+pub const BLURB_LINE_CHARS: usize = 60;
+/// 标签候选最多几个、每个最多几个字。
+pub const BLURB_TAGS: usize = 5;
+pub const BLURB_TAG_CHARS: usize = 12;
+
+/// 采集即理解：要求只输出 `{"summary":[…],"tags":[…]}` 的 JSON。
+pub fn blurb_messages(
+    title: Option<&str>,
+    source_url: Option<&str>,
+    body: &str,
+) -> Vec<ChatMessage> {
+    let system = concat!(
+        "你是剪藏理解助手。用户刚保存了一段剪藏，请阅读并输出一个 JSON 对象，包含字段：",
+        "summary（字符串数组，最多 3 条，每条不超过 30 字，按重要性说明这段内容讲了什么），",
+        "tags（字符串数组，2 到 5 个中文短标签，每个不超过 8 个字，不带 # 号，",
+        "用于日后归类去重，不要出现“笔记”“文章”“内容”这类没有信息量的词）。",
+        "只输出 JSON，不要输出解释、前后缀或 Markdown 代码块。"
+    );
+    let mut user = String::new();
+    if let Some(title) = title.filter(|title| !title.trim().is_empty()) {
+        user.push_str(&format!("来源标题：{title}\n"));
+    }
+    if let Some(url) = source_url.filter(|url| !url.trim().is_empty()) {
+        user.push_str(&format!("来源链接：{url}\n"));
+    }
+    user.push_str(&format!("正文：\n{body}"));
+    vec![
+        ChatMessage::text("system", system),
+        ChatMessage::text("user", user),
+    ]
+}
+
+/// 解析剪藏理解结果；不是合法 JSON 时返回 `None`。
+///
+/// 裁剪与去重在这里做，而不是信任模型：条数和长度直接决定面板会不会溢出，
+/// 标签还要和便签自己的标签规则（去 `#`、忽略大小写去重）保持一致，否则点
+/// 采纳时会存下一个和已有标签只差一个 `#` 的重复项。
+pub fn parse_blurb(reply: &str) -> Option<BlurbResult> {
+    let json = extract_json_object(reply)?;
+    let raw: BlurbResult = serde_json::from_str(&json).ok()?;
+    let summary = raw
+        .summary
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .map(|line| line.chars().take(BLURB_LINE_CHARS).collect::<String>())
+        .take(BLURB_LINES)
+        .collect();
+    let tags = crate::note::normalize_tags(raw.tags)
+        .into_iter()
+        .map(|tag| tag.chars().take(BLURB_TAG_CHARS).collect::<String>())
+        .take(BLURB_TAGS)
+        .collect();
+    Some(BlurbResult { summary, tags })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,5 +370,36 @@ mod tests {
     fn parse_classify_rejects_unknown_kind() {
         assert!(parse_classify(r#"{"kind":"image","excerpt":false}"#).is_none());
         assert!(parse_classify("not json").is_none());
+    }
+
+    #[test]
+    fn parse_blurb_reads_lines_and_tags() {
+        let r = parse_blurb(
+            "```json\n{\"summary\":[\"讲 Rust 所有权\",\"对比 GC\"],\"tags\":[\"Rust\",\"内存管理\"]}\n```",
+        )
+        .unwrap();
+        assert_eq!(r.summary, vec!["讲 Rust 所有权", "对比 GC"]);
+        assert_eq!(r.tags, vec!["Rust", "内存管理"]);
+    }
+
+    #[test]
+    fn parse_blurb_caps_lines_and_cleans_tags() {
+        // 空行丢掉、超出三条截断；标签去 `#`、忽略大小写去重、超长截断。
+        let r = parse_blurb(
+            r##"{"summary":["一","  ","二","三","四"],"tags":["#采购","采购","","一个非常非常长的标签名称啊"]}"##,
+        )
+        .unwrap();
+        assert_eq!(r.summary, vec!["一", "二", "三"]);
+        assert_eq!(r.tags[0], "采购");
+        assert_eq!(r.tags.len(), 2);
+        assert_eq!(r.tags[1].chars().count(), BLURB_TAG_CHARS);
+    }
+
+    #[test]
+    fn parse_blurb_accepts_missing_fields() {
+        let r = parse_blurb(r#"{"tags":["甲"]}"#).unwrap();
+        assert!(r.summary.is_empty());
+        assert_eq!(r.tags, vec!["甲"]);
+        assert!(parse_blurb("not json").is_none());
     }
 }

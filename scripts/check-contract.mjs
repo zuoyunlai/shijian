@@ -120,6 +120,7 @@ const pairs = [
   { name: "TodoCandidate", source: aiCommands },
   { name: "ScanTodosReply", source: aiCommands },
   { name: "ClassifyReply", source: aiCommands },
+  { name: "CaptureBlurb", source: aiCommands },
   { name: "TranslateReply", source: aiCommands },
   { name: "EmbeddingTest", source: aiCommands },
   { name: "SemanticStatus", source: aiCommands },

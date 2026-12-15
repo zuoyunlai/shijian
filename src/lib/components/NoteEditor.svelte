@@ -8,6 +8,7 @@
     classifyNote,
     confirmTranslationNotice,
     dismissClassSuggestion,
+    dismissCaptureBlurb,
     dismissTranslation,
     openNote,
     openWorkWindow,
@@ -332,6 +333,23 @@
   /** The stored key lives in the vault, so a locked vault cannot classify. */
   const classifyLocked = $derived(store.ai.status?.vaultLocked === true);
 
+  // 采集理解只属于被剪藏的那条便签；切走后再回来，它仍在（除非被关掉）。
+  const capture = $derived(
+    store.ai.capture?.relPath === record.relPath ? store.ai.capture : null,
+  );
+  // 已经在这条便签上的标签不再建议，否则点一下只是把同样的字再写一遍。
+  const suggestedTags = $derived(
+    (capture?.tags ?? []).filter(
+      (tag) => !tags.some((each) => each.toLowerCase() === tag.toLowerCase()),
+    ),
+  );
+
+  /** 采纳一个建议标签：走标签自己的保存队列，避免和正文自动保存互相覆盖。 */
+  function adoptCaptureTag(tag: string): void {
+    if (tags.some((each) => each.toLowerCase() === tag.toLowerCase())) return;
+    applyTags([...tags, tag]);
+  }
+
   // Translation belongs to exactly the note it was requested for.
   const translation = $derived(
     store.ai.translate?.relPath === record.relPath
@@ -626,6 +644,74 @@
         </button>
       </div>
     </div>
+  {/if}
+
+  {#if capture}
+    {#if capture.error}
+      <div class="ai-bar">
+        <span class="ai-text" title={capture.error}>
+          {t("noteEditor.aiCaptureError", capture.error)}
+        </span>
+        <button
+          type="button"
+          class="ai-action"
+          onclick={() => dismissCaptureBlurb()}
+        >
+          {t("noteEditor.ignore")}
+        </button>
+      </div>
+    {:else}
+      <div class="capture-panel">
+        <div class="capture-head">
+          <span class="ai-text">{t("noteEditor.captureTitle")}</span>
+          <button
+            type="button"
+            class="ai-action"
+            onclick={() => dismissCaptureBlurb()}
+          >
+            {t("noteEditor.ignore")}
+          </button>
+        </div>
+        {#if capture.summary.length > 0}
+          <ul class="capture-lines">
+            {#each capture.summary as line (line)}
+              <li>{line}</li>
+            {/each}
+          </ul>
+        {/if}
+        {#if suggestedTags.length > 0}
+          <div class="capture-row">
+            <span class="capture-label">{t("noteEditor.captureTags")}</span>
+            {#each suggestedTags as tag (tag)}
+              <button
+                type="button"
+                class="capture-chip"
+                disabled={suspended}
+                aria-label={t("noteEditor.adoptTag", tag)}
+                onclick={() => adoptCaptureTag(tag)}
+              >
+                + {tag}
+              </button>
+            {/each}
+          </div>
+        {/if}
+        {#if capture.similar.length > 0}
+          <div class="capture-row">
+            <span class="capture-label">{t("noteEditor.captureSimilar")}</span>
+            {#each capture.similar as hit (hit.relPath)}
+              <button
+                type="button"
+                class="capture-chip"
+                title={hit.snippet}
+                onclick={() => void openNote(hit.relPath)}
+              >
+                {hit.title}
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
   {/if}
 
   {#if classSuggestion}
@@ -1248,6 +1334,70 @@
   }
 
   .ai-action:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  /* 采集理解：要点在上、标签与相似便签各占一行。用竖排块而不是单行 ai-bar，
+     因为三条要点挤在一行里读不了。 */
+  .capture-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: color-mix(in oklab, var(--primary) 8%, var(--card));
+  }
+
+  .capture-head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+  }
+
+  .capture-lines {
+    margin: 0;
+    padding-left: var(--space-5);
+    color: var(--foreground);
+    font-size: var(--text-sm);
+    line-height: 1.6;
+  }
+
+  .capture-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .capture-label {
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+  }
+
+  .capture-chip {
+    max-width: 16em;
+    padding: 2px var(--space-3);
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-pill);
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: var(--text-xs);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .capture-chip:hover:not(:disabled) {
+    border-style: solid;
+    background: color-mix(in oklab, var(--primary) 16%, transparent);
+  }
+
+  .capture-chip:disabled {
     opacity: 0.55;
     cursor: default;
   }

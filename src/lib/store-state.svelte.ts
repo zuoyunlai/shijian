@@ -186,6 +186,18 @@ export const store = $state({
     /** A classify request is in flight. */
     classBusy: false,
     /**
+     * 采集理解：剪藏保存后自动读一次的要点、标签候选与相似便签。摘要不落库，
+     * 面板关掉就没了；标签要用户点采纳才写进便签。
+     */
+    capture: null as {
+      relPath: string;
+      summary: string[];
+      tags: string[];
+      similar: NoteCitation[];
+      /** 请求失败的原因；此时摘要、标签与相似便签都为空。 */
+      error?: string | null;
+    } | null,
+    /**
      * In-editor translation state; the editor renders it only when `relPath`
      * matches its own note. `target` keeps the requested/returned language.
      */

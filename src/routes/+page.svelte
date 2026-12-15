@@ -36,6 +36,7 @@
     startDueReminders,
     store,
     syncPanelState,
+    understandCapture,
   } from "#lib/stores.svelte.ts";
   import {
     clipboardExcerpt,
@@ -131,13 +132,18 @@
             excerpt: true,
           });
           void classifyCapture(record.relPath);
+          // 采集即理解：和捕获判断并行发一次，面板各自独立可关。
+          void understandCapture(record.relPath);
         }
         return;
       }
       const text = await readText();
       if (!text || !text.trim()) return;
       const record = await createNote(text);
-      if (record) void classifyCapture(record.relPath);
+      if (record) {
+        void classifyCapture(record.relPath);
+        void understandCapture(record.relPath);
+      }
     } catch (error) {
       store.error = error instanceof Error ? error.message : String(error);
     }

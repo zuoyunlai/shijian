@@ -454,6 +454,18 @@ export interface ClassifyReply {
   raw: string;
 }
 
+/**
+ * What the assistant read out of a freshly clipped note: a few summary lines,
+ * tag ideas, and related notes found locally. The summary is display-only;
+ * tags are written only when the user picks one.
+ */
+export interface CaptureBlurb {
+  summary: string[];
+  tags: string[];
+  /** Related notes from this library (local search, nothing sent). */
+  similar: NoteCitation[];
+}
+
 /** Result of a paragraph-by-paragraph translation, merged into a new body. */
 export interface TranslateReply {
   /** The note body with `> 译文：…` blocks after each translated paragraph. */
@@ -1067,6 +1079,14 @@ export function aiScanTodos(limit?: number): Promise<ScanTodosReply> {
 /** Ask the fast model what markers one note should carry. */
 export function aiClassify(relPath: string): Promise<ClassifyReply> {
   return invoke<ClassifyReply>("ai_classify", { relPath });
+}
+
+/**
+ * Read a freshly clipped note: a few summary lines, tag suggestions and related
+ * notes from this library. Nothing is written; the panel shows the result.
+ */
+export function aiCaptureBlurb(relPath: string): Promise<CaptureBlurb> {
+  return invoke<CaptureBlurb>("ai_capture_blurb", { relPath });
 }
 
 /**

@@ -761,6 +761,72 @@ export function dismissClassSuggestion(): void {
 }
 
 // ---------------------------------------------------------------------------
+// Capture understanding (采集即理解)
+// ---------------------------------------------------------------------------
+
+/** Only the newest capture may publish; a second clip supersedes the first. */
+let captureSeq = 0;
+
+/**
+ * Read a freshly clipped note: summary lines, tag ideas and related notes.
+ *
+ * Auto-triggered right after a clip is saved, so the same gate as
+ * classification applies — nothing is sent until the fast provider is ready and
+ * its outbound notice is accepted. Failures stay inside the panel instead of the
+ * global error banner: this is an extra the user never asked for, but "no panel
+ * at all" would leave a broken setup indistinguishable from "nothing to say".
+ */
+export async function understandCapture(relPath: string): Promise<void> {
+  // Never auto-send a note local rules already recognise as a secret.
+  const record = await noteByPath(relPath);
+  if (
+    record &&
+    (record.encrypted || record.note.secret || record.category === "secret")
+  ) {
+    return;
+  }
+  if (!store.ai.status) await refreshAiStatus();
+  const enabled = store.settings?.ai.enabled === true;
+  if (!shouldAutoClassify(store.ai.status, enabled)) return;
+
+  const seq = ++captureSeq;
+  try {
+    const reply = await ipc.aiCaptureBlurb(relPath);
+    if (seq !== captureSeq) return;
+    // Nothing to show is not worth a bar: a clip the model had nothing to say
+    // about should look exactly like one it was never asked about.
+    if (
+      reply.summary.length === 0 &&
+      reply.tags.length === 0 &&
+      reply.similar.length === 0
+    ) {
+      return;
+    }
+    store.ai.capture = {
+      relPath,
+      summary: reply.summary,
+      tags: reply.tags,
+      similar: reply.similar,
+    };
+  } catch (error) {
+    if (seq !== captureSeq) return;
+    store.ai.capture = {
+      relPath,
+      summary: [],
+      tags: [],
+      similar: [],
+      error: describeError(error),
+    };
+  }
+}
+
+/** Close the capture panel. The summary is not stored, so it is gone for good. */
+export function dismissCaptureBlurb(): void {
+  captureSeq++;
+  store.ai.capture = null;
+}
+
+// ---------------------------------------------------------------------------
 // Paragraph-by-paragraph translation (逐段翻译)
 // ---------------------------------------------------------------------------
 
@@ -877,6 +943,9 @@ export function resetAi(): void {
   // A translation reply also belongs to a note in the old root / a locked note.
   translateSeq++;
   store.ai.translate = null;
+  // 采集理解同理：它引用的便签与相似便签都属于旧的数据目录，或者已被锁定。
+  captureSeq++;
+  store.ai.capture = null;
   // The frozen context may point at notes in the old root (or at notes that
   // are now locked), so it must not survive a reset either.
   store.ai.context = { kind: "none", relPath: null, searchPaths: [] };

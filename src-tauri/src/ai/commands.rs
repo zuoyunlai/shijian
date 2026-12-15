@@ -140,6 +140,19 @@ pub struct ClassifyReply {
     pub raw: String,
 }
 
+/// 采集理解结果：几条要点、标签候选与相似便签。
+///
+/// 摘要不落库：它是剪存之后立刻给用户的一次性理解，看过就丢；只有标签会
+/// 在用户点采纳后写进便签，而且只写便签自己的 `tags`。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureBlurb {
+    pub summary: Vec<String>,
+    pub tags: Vec<String>,
+    /// 库里已有的相关便签，纯本地检索得到，不随请求外发。
+    pub similar: Vec<NoteCitation>,
+}
+
 /// 逐段翻译结果：合并后的新正文、请求时的原文、目标语言与翻译段数。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1299,6 +1312,99 @@ pub async fn ai_classify(
             raw: reply.content,
         },
     })
+}
+
+/// 相似便签最多给几条。
+const BLURB_SIMILAR: usize = 3;
+/// 检索相似便签的词最多这么多字：索引里的长句只能整句短语匹配，几乎必然落空。
+const BLURB_QUERY_CHARS: usize = 40;
+
+/// 采集即理解：剪藏保存后立刻读一遍，给出要点、标签候选与相似便签。
+///
+/// 用快速角色：和捕获判断是同一类“便宜、快、可失败”的活，前端也沿用同一道
+/// 外发闸门（未确认服务商就不发）。摘要只回给面板，不写进便签——用户没点采纳
+/// 之前，任何 AI 产出都不落库。
+#[tauri::command]
+pub async fn ai_capture_blurb(
+    state: State<'_, AppState>,
+    rel_path: String,
+) -> Result<CaptureBlurb, String> {
+    let (cfg, key, messages, query) = {
+        let ai = current_settings(&state);
+        require_enabled(&ai)?;
+        let cfg = ai
+            .role(AiRoleKind::Fast)
+            .ok_or_else(|| MODEL_HINT.to_string())?;
+        require_notice(&ai, &cfg)?;
+        let key = resolve_role_key(&state, &ai, AiRoleKind::Fast)?;
+        let record = {
+            let core = crate::lock(&state.core);
+            core.get(&rel_path).map_err(|err| err.to_string())?
+        };
+        note_send_gate(&record, ai.allow_encrypted)?;
+        let messages = prompt::blurb_messages(
+            record.note.source_title.as_deref(),
+            record.note.source_url.as_deref(),
+            &record.body,
+        );
+        let query = similar_query(&record);
+        (cfg, key, messages, query)
+    };
+
+    let similar = {
+        let core = crate::lock(&state.core);
+        similar_notes(&core, &rel_path, &query)
+    };
+
+    let reply = send_chat(&cfg, &key, &messages, 0.1, 500).await?;
+    let blurb = prompt::parse_blurb(&reply.content).unwrap_or_default();
+    Ok(CaptureBlurb {
+        summary: blurb.summary,
+        tags: blurb.tags,
+        similar,
+    })
+}
+
+/// 相似检索用的词：标题优先，没有标题就用正文第一行。
+fn similar_query(record: &NoteRecord) -> String {
+    let raw = record
+        .note
+        .source_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .or_else(|| {
+            record
+                .body
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+        })
+        .unwrap_or("");
+    raw.chars().take(BLURB_QUERY_CHARS).collect()
+}
+
+/// 库里与这条便签相关的其它便签。
+///
+/// 只在本地检索、只回展示用的标题与片段：它是“你之前记过这些”的线索，不是
+/// 又一次外发。锁定中的加密便签没有可读正文，片段只会是空的，直接略过。
+fn similar_notes(core: &crate::core::Core, rel_path: &str, query: &str) -> Vec<NoteCitation> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    // 多取几条再筛：被排除的自身占掉一个名次。
+    core.search_limited(query, BLURB_SIMILAR * 2)
+        .into_iter()
+        .filter(|record| record.rel_path != rel_path && !record.locked)
+        // 密钥便签不该因为“相似”被摆进 AI 面板。
+        .filter(|record| !super::is_blocked_secret(record))
+        .take(BLURB_SIMILAR)
+        .map(|record| NoteCitation {
+            title: super::display_title(record.note.source_title.as_deref()).to_string(),
+            snippet: rag::snippet_of(&record.body),
+            rel_path: record.rel_path,
+        })
+        .collect()
 }
 
 /// 逐段双语翻译：删除旧译文块后按段发送给聊天模型，回复必须与原段数一致，
