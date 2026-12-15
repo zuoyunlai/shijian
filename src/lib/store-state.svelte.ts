@@ -117,6 +117,15 @@ export const store = $state({
    * component teardown when the panel collapses.
    */
   duplicateBanner: null as { relPath: string; duplicate: DuplicateInfo } | null,
+  /**
+   * 手机剪藏轻提示：局域网发来新便签后出现，不打断当前正在编辑的便签；点
+   * 「查看」才打开它，忽略或手动打开那条便签后自动消失。
+   */
+  lanNotice: null as {
+    relPath: string;
+    /** 便签标题或正文首行；后台理解完成后换成摘要第一条。 */
+    detail: string;
+  } | null,
   /** Vault state (`null` until the first status read). */
   vaultStatus: null as VaultStatus | null,
   /**

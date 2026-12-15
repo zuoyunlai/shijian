@@ -4,6 +4,8 @@ import {
   askAi,
   cancelAiChat,
   dismissCaptureBlurb,
+  dismissLanNotice,
+  noticeLanCapture,
   understandCapture,
 } from "./store-ai.svelte";
 import { store } from "./store-state.svelte";
@@ -26,6 +28,10 @@ const mocks = vi.hoisted(() => {
   return {
     aiChat: vi.fn(),
     aiCaptureBlurb: vi.fn(),
+    getNote: vi.fn(),
+    notifyLanCapture: vi.fn<
+      (relPath: string, title: string, body: string) => Promise<void>
+    >(),
     FakeChannel,
   };
 });
@@ -35,6 +41,8 @@ vi.mock("#lib/ipc.ts", () => ({
   Channel: mocks.FakeChannel,
   aiChat: mocks.aiChat,
   aiCaptureBlurb: mocks.aiCaptureBlurb,
+  getNote: mocks.getNote,
+  notifyLanCapture: mocks.notifyLanCapture,
 }));
 
 vi.mock("#lib/i18n.svelte.ts", () => ({
@@ -299,5 +307,111 @@ describe("understandCapture", () => {
     await first;
 
     expect(store.ai.capture?.summary).toEqual(["第二次"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 手机剪藏轻提示
+// ---------------------------------------------------------------------------
+
+const PHONE_PATH = "notes/phone.md";
+
+function phoneRecord(title: string | null, body: string): NoteRecord {
+  return {
+    relPath: PHONE_PATH,
+    category: "note",
+    encrypted: false,
+    locked: false,
+    body,
+    note: { sourceTitle: title, secret: false, tags: [] },
+  } as unknown as NoteRecord;
+}
+
+describe("noticeLanCapture", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    store.lanNotice = null;
+    store.ai.capture = null;
+    store.ai.classSuggestion = null;
+    store.ai.classPrompt = null;
+    store.ai.classBusy = false;
+    store.editingRecord = null;
+    store.notes = [];
+    store.error = null;
+    store.expanded = false;
+    store.settings = { ai: { enabled: true } } as unknown as AppSettings;
+    mocks.notifyLanCapture.mockResolvedValue(undefined);
+    fastStatus(true, true);
+  });
+
+  it("shows a notice immediately and replaces its detail with the summary", async () => {
+    mocks.getNote.mockResolvedValue(phoneRecord("手机标题", "手机正文"));
+    let resolveReply: (r: CaptureBlurb) => void = () => {};
+    mocks.aiCaptureBlurb.mockImplementation(
+      () =>
+        new Promise<CaptureBlurb>((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+
+    const done = noticeLanCapture(PHONE_PATH);
+    await vi.waitFor(() => expect(store.lanNotice?.relPath).toBe(PHONE_PATH));
+    // 模型还没回答时先用标题占位。
+    expect(store.lanNotice?.detail).toBe("手机标题");
+    // 面板收起时会同时弹系统通知，正文用同一份占位标题。
+    expect(mocks.notifyLanCapture).toHaveBeenCalledWith(
+      PHONE_PATH,
+      expect.any(String),
+      "手机标题",
+    );
+
+    resolveReply(blurb({ summary: ["模型摘要"] }));
+    await done;
+    expect(store.lanNotice?.detail).toBe("模型摘要");
+  });
+
+  it("sends a system notification only while the panel is collapsed", async () => {
+    fastStatus(false, true);
+    mocks.getNote.mockResolvedValue(phoneRecord(null, "正文首行"));
+
+    store.expanded = true;
+    await noticeLanCapture(PHONE_PATH);
+    expect(mocks.notifyLanCapture).not.toHaveBeenCalled();
+
+    store.expanded = false;
+    await noticeLanCapture(PHONE_PATH);
+    expect(mocks.notifyLanCapture).toHaveBeenCalledWith(
+      PHONE_PATH,
+      expect.any(String),
+      "正文首行",
+    );
+  });
+
+  it("falls back to the first body line when there is no title", async () => {
+    fastStatus(false, true);
+    mocks.getNote.mockResolvedValue(phoneRecord(null, "\n\n  第一行正文  \n第二行"));
+    await noticeLanCapture(PHONE_PATH);
+    expect(store.lanNotice?.relPath).toBe(PHONE_PATH);
+    expect(store.lanNotice?.detail).toBe("第一行正文");
+    expect(mocks.aiCaptureBlurb).not.toHaveBeenCalled();
+  });
+
+  it("dismissing keeps the notice closed when a late reply arrives", async () => {
+    mocks.getNote.mockResolvedValue(phoneRecord("手机标题", "手机正文"));
+    let resolveReply: (r: CaptureBlurb) => void = () => {};
+    mocks.aiCaptureBlurb.mockImplementation(
+      () =>
+        new Promise<CaptureBlurb>((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+
+    const done = noticeLanCapture(PHONE_PATH);
+    await vi.waitFor(() => expect(store.lanNotice).not.toBeNull());
+    dismissLanNotice();
+    resolveReply(blurb({ summary: ["迟到的摘要"] }));
+    await done;
+
+    expect(store.lanNotice).toBeNull();
   });
 });

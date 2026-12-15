@@ -701,6 +701,19 @@ export function notifyDueTodo(
   return invoke<void>("notify_due_todo", { relPath, title, body });
 }
 
+/**
+ * Show one "phone capture" system toast while the panel is collapsed; a click
+ * opens `relPath` in the panel. Rejects when no toast could be shown, which the
+ * caller may ignore because the in-panel notice is still kept.
+ */
+export function notifyLanCapture(
+  relPath: string,
+  title: string,
+  body: string,
+): Promise<void> {
+  return invoke<void>("notify_lan_capture", { relPath, title, body });
+}
+
 export function duplicateGroups(): Promise<DuplicateGroup[]> {
   return invoke<DuplicateGroup[]>("duplicate_groups");
 }

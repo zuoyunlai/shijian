@@ -355,29 +355,23 @@ pub async fn review_snooze(app: tauri::AppHandle, rel_path: String) {
     .await
 }
 
-/// 待办到期提醒：弹一条系统通知，并记住它指向哪条便签。
-///
-/// The reminder rules live in the frontend (`todos.ts` parses the optional
-/// `@YYYY-MM-DD` suffix and decides what may be quoted); this only draws the
-/// toast and keeps the note path, so a click can open the note. Errors are
-/// returned instead of ignored: a toast that never appeared must not be
-/// recorded as "already reminded".
-#[tauri::command]
-pub fn notify_due_todo(
-    app: tauri::AppHandle,
+/// 弹一条系统通知并记住它指向哪条便签；点击时发 `event` 让前端打开便签。
+fn show_note_toast(
+    app: &tauri::AppHandle,
     rel_path: String,
     title: String,
     body: String,
+    event: &'static str,
 ) -> Result<(), String> {
     use tauri_plugin_notification::NotificationExt;
 
     let state = app.state::<AppState>();
     let id = state
-        .due_toast_seq
+        .toast_seq
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     {
-        let mut toasts = crate::lock(&state.due_toasts);
-        toasts.push((id, rel_path));
+        let mut toasts = crate::lock(&state.toast_targets);
+        toasts.push((id, rel_path, event));
         // Toasts nobody clicks would otherwise accumulate for the whole run.
         if toasts.len() > 32 {
             toasts.remove(0);
@@ -393,10 +387,38 @@ pub fn notify_due_todo(
         .body(body)
         .show()
     {
-        crate::lock(&state.due_toasts).retain(|(other, _)| *other != id);
+        crate::lock(&state.toast_targets).retain(|(other, _, _)| *other != id);
         return Err(err.to_string());
     }
     Ok(())
+}
+
+/// 待办到期提醒：弹一条系统通知，并记住它指向哪条便签。
+///
+/// The reminder rules live in the frontend (`todos.ts` parses the optional
+/// `@YYYY-MM-DD` suffix and decides what may be quoted); this only draws the
+/// toast and keeps the note path, so a click can open the note. Errors are
+/// returned instead of ignored: a toast that never appeared must not be
+/// recorded as "already reminded".
+#[tauri::command]
+pub fn notify_due_todo(
+    app: tauri::AppHandle,
+    rel_path: String,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    show_note_toast(&app, rel_path, title, body, "due-todo-open")
+}
+
+/// 手机剪藏系统通知：面板收起时提示收到新便签，点击后打开对应便签。
+#[tauri::command]
+pub fn notify_lan_capture(
+    app: tauri::AppHandle,
+    rel_path: String,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    show_note_toast(&app, rel_path, title, body, "lan-capture-open")
 }
 
 /// 保险箱状态：是否存在密码、是否已解锁。

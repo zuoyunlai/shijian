@@ -18,7 +18,8 @@ import {
   shouldAutoEncrypt,
 } from "./ai";
 import type { ChatMessage, ClassifyReply, NoteRecord } from "./ipc";
-import { flushEditor, refreshNotes, saveNote } from "./stores.svelte";
+import { flushEditor, openNote, refreshNotes, saveNote } from "./stores.svelte";
+import { t } from "./i18n.svelte";
 import { localDayKey } from "./review";
 import { encryptNoteRecord } from "./store-vault.svelte";
 
@@ -787,6 +788,10 @@ export async function understandCapture(relPath: string): Promise<void> {
       store.ai.classSuggestion = { relPath, reply: classReply };
       store.ai.classPrompt = null;
     }
+    // 手机剪藏轻提示先用标题/首行占位，模型回答后换成第一条摘要。
+    if (store.lanNotice?.relPath === relPath && reply.summary.length > 0) {
+      store.lanNotice = { ...store.lanNotice, detail: reply.summary[0] };
+    }
     if (seq === captureSeq) {
       // Nothing to show is not worth a capture panel; the classification bar
       // above is independent and still receives the same reply.
@@ -833,6 +838,67 @@ export async function understandCapture(relPath: string): Promise<void> {
 export function dismissCaptureBlurb(): void {
   captureSeq++;
   store.ai.capture = null;
+}
+
+// ---------------------------------------------------------------------------
+// Phone capture notice (手机剪藏轻提示)
+// ---------------------------------------------------------------------------
+
+/** Only the newest phone capture notice may publish. */
+let lanNoticeSeq = 0;
+
+/**
+ * A capture from the phone arrived: show a lightweight notice that does not
+ * switch away from the note being edited, then run capture understanding in
+ * the background. The notice adopts the first summary line once the model
+ * answers, so the gist is visible without opening the note.
+ */
+export async function noticeLanCapture(relPath: string): Promise<void> {
+  const seq = ++lanNoticeSeq;
+  // 先读标题或正文首行占位；理解请求可能还要几秒。
+  let detail = "";
+  const record = await noteByPath(relPath);
+  if (record) {
+    detail =
+      record.note.sourceTitle?.trim() ||
+      record.body
+        .split("\n")
+        .map((line) => line.trim())
+        .find((line) => line.length > 0) ||
+      "";
+  }
+  // 只让最新一条更新提示；理解仍然每条都跑，避免快速连发时漏掉理解。
+  if (seq === lanNoticeSeq) store.lanNotice = { relPath, detail };
+  // 面板收起时用户看不到面板内轻提示，改用系统通知；点击通知由后端唤出面板并打开便签。
+  if (seq === lanNoticeSeq && !store.expanded) {
+    void ipc
+      .notifyLanCapture(
+        relPath,
+        t("lanNotice.captured"),
+        detail || t("lanNotice.notifyFallback"),
+      )
+      .catch(() => {
+        // 通知不可用（开发构建无应用标识、系统通知关闭）时仍保留面板内轻提示。
+      });
+  }
+  await understandCapture(relPath);
+}
+
+/** Close the notice; the note stays saved and keeps being understood. */
+export function dismissLanNotice(): void {
+  lanNoticeSeq++;
+  store.lanNotice = null;
+}
+
+/** Open the note a phone-capture notice points at, asking to unlock if needed. */
+export async function openLanNotice(): Promise<void> {
+  const notice = store.lanNotice;
+  if (!notice) return;
+  dismissLanNotice();
+  await openNote(notice.relPath);
+  if (store.editingRecord?.locked) {
+    store.unlockPrompt = { onSuccess: () => void openNote(notice.relPath) };
+  }
 }
 
 // ---------------------------------------------------------------------------

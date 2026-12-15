@@ -7,6 +7,7 @@
   import Header from "#lib/components/Header.svelte";
   import AiView from "#lib/components/AiView.svelte";
   import DuplicateBanner from "#lib/components/DuplicateBanner.svelte";
+  import LanCaptureNotice from "#lib/components/LanCaptureNotice.svelte";
   import NoteList from "#lib/components/NoteList.svelte";
   import NoteEditor from "#lib/components/NoteEditor.svelte";
   import OnboardingView from "#lib/components/OnboardingView.svelte";
@@ -23,6 +24,7 @@
     loadNotes,
     loadSettings,
     needsOnboarding,
+    noticeLanCapture,
     onVaultAutoLocked,
     onWorkWindowClosed,
     openNote,
@@ -103,10 +105,10 @@
     await openSettings();
   }
 
-  // A "task due" toast was clicked: show the note it was about. An encrypted
-  // note stays unreadable while the vault is locked, so ask for the password
-  // instead of dropping the user on the list.
-  async function openDueNote(relPath: string): Promise<void> {
+  // A note-related system toast (task due / phone capture) was clicked: show
+  // the note it was about. An encrypted note stays unreadable while the vault is
+  // locked, so ask for the password instead of dropping the user on the list.
+  async function openNoteFromToast(relPath: string): Promise<void> {
     await expandPanel();
     await openNote(relPath);
     if (store.editingRecord?.locked) {
@@ -195,7 +197,11 @@
       }),
       // A due toast was clicked: open the note it pointed at.
       listen<string>("due-todo-open", (event) => {
-        void openDueNote(event.payload);
+        void openNoteFromToast(event.payload);
+      }),
+      // A phone-capture toast was clicked: open the captured note.
+      listen<string>("lan-capture-open", (event) => {
+        void openNoteFromToast(event.payload);
       }),
       // The backend owns the window geometry; mirror its state here.
       listen<boolean>("panel-expanded-changed", (event) => {
@@ -230,10 +236,10 @@
       listen("notes-changed", () => {
         void refreshNotes();
       }),
-      // A phone capture is understood without opening or replacing the note
-      // currently being edited on the desktop.
+      // A phone capture shows a light notice and is understood in the background
+      // without opening or replacing the note currently being edited on the desktop.
       listen<string>("lan-capture-saved", (event) => {
-        void understandCapture(event.payload);
+        void noticeLanCapture(event.payload);
       }),
       // Auto-lock fired: drop decrypted state, close the editor and refresh.
       listen("vault-locked", () => {
@@ -326,6 +332,7 @@
     </svelte:boundary>
 
     <UnlockDialog />
+    <LanCaptureNotice />
 
     {#if store.error}
       <p class="error" role="alert">{store.error}</p>
@@ -335,6 +342,7 @@
 
 <style>
   .panel {
+    position: relative;
     display: flex;
     flex-direction: column;
     box-sizing: border-box;

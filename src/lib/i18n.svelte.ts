@@ -249,6 +249,13 @@ const dict = {
     firewall: { zh: "首次开启时 Windows 可能弹出防火墙提示：选「允许访问」，并且只勾选「专用网络」。如果点了取消，这个端口会被拦住，手机打不开页面。", en: "Windows may show a firewall prompt the first time. Choose Allow and tick private networks only; if you cancel, the port stays blocked and the phone cannot open the page." },
     stopHint: { zh: "关闭开关或退出应用会立即停止监听并释放端口；切换数据目录会重启监听，并作废已配对的令牌。", en: "Turning this off or quitting stops the listener and releases the port. Switching the data directory restarts it, invalidating every paired device." },
   },
+  lanNotice: {
+    captured: { zh: "收到手机剪藏", en: "Phone capture received" },
+    capturedWithDetail: { zh: (detail: string) => `手机剪藏：${detail}`, en: (detail: string) => `Phone capture: ${detail}` },
+    notifyFallback: { zh: "打开拾笺查看新便签", en: "Open the app to view the new note" },
+    view: { zh: "查看", en: "View" },
+    ignore: { zh: "忽略", en: "Dismiss" },
+  },
   sntImport: {
     title: { zh: "从 Windows 便笺导入", en: "Import from Windows Sticky Notes" },
     refresh: { zh: "重新检查", en: "Check again" },

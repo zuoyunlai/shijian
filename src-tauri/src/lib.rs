@@ -107,13 +107,16 @@ pub struct AppState {
     /// Last known work-window rectangle, and when it was written to disk.
     pub work_geometry: Mutex<Option<work::Geometry>>,
     pub work_geometry_saved_at: Mutex<Option<Instant>>,
-    /// Notes pointed at by the "task due" toasts that may still be on screen,
-    /// by notification id. Only the path is kept: the toast text is built by
-    /// the frontend, and a click here must not have to read the note again.
-    pub due_toasts: Mutex<Vec<(i32, String)>>,
-    /// Notification id for the next due toast; Windows reports it back when
-    /// the toast is clicked, which is how a click finds its note.
-    pub due_toast_seq: std::sync::atomic::AtomicI32,
+    /// Notes pointed at by system toasts that may still be on screen, by
+    /// notification id, together with the event to emit when one is clicked
+    /// (`due-todo-open` / `lan-capture-open`). Only the path is kept: the toast
+    /// text is built by the frontend, and a click here must not have to read
+    /// the note again.
+    pub toast_targets: Mutex<Vec<(i32, String, &'static str)>>,
+    /// Notification id for the next system toast; Windows reports it back when
+    /// the toast is clicked, which is how a click finds its note. Shared by all
+    /// toast kinds so two live toasts never share an id.
+    pub toast_seq: std::sync::atomic::AtomicI32,
     /// The phone capture listener, when it is switched on. `None` means the port
     /// is closed — the server is stopped and dropped, not merely flagged.
     pub lan: Mutex<Option<lan::LanServer>>,
@@ -789,19 +792,19 @@ pub fn run() {
                         return;
                     };
                     // One shot: the same toast cannot open a note twice.
-                    let rel_path = {
-                        let mut toasts = crate::lock(&state.due_toasts);
+                    let target = {
+                        let mut toasts = crate::lock(&state.toast_targets);
                         toasts
                             .iter()
-                            .position(|(other, _)| *other == id)
-                            .map(|index| toasts.remove(index).1)
+                            .position(|(other, _, _)| *other == id)
+                            .map(|index| toasts.remove(index))
                     };
-                    let Some(rel_path) = rel_path else {
+                    let Some((_, rel_path, event)) = target else {
                         return;
                     };
                     touch_activity(&state);
                     show_main_window(&toast_handle);
-                    let _ = toast_handle.emit("due-todo-open", rel_path);
+                    let _ = toast_handle.emit(event, rel_path);
                 })
             {
                 eprintln!("注册通知点击处理失败：{err}");
@@ -820,8 +823,8 @@ pub fn run() {
                 work_note: Mutex::new(None),
                 work_geometry: Mutex::new(None),
                 work_geometry_saved_at: Mutex::new(None),
-                due_toasts: Mutex::new(Vec::new()),
-                due_toast_seq: std::sync::atomic::AtomicI32::new(1),
+                toast_targets: Mutex::new(Vec::new()),
+                toast_seq: std::sync::atomic::AtomicI32::new(1),
                 lan: Mutex::new(None),
             });
 
@@ -922,6 +925,7 @@ pub fn run() {
             commands::review_mark_opened,
             commands::review_snooze,
             commands::notify_due_todo,
+            commands::notify_lan_capture,
             commands::duplicate_groups,
             commands::vault_status,
             commands::vault_set_password,

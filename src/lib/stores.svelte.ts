@@ -912,6 +912,8 @@ export async function saveSettings(settings: AppSettings): Promise<boolean> {
 
 export async function openNote(relPath: string): Promise<void> {
   store.error = null;
+  // Opening the note a phone-capture notice pointed at counts as seeing it.
+  if (store.lanNotice?.relPath === relPath) store.lanNotice = null;
   // The work window already holds this note: focus that window instead of
   // opening a second editor for the same file. Two editable faces would race
   // each other's autosaves, and the last writer would silently win.
