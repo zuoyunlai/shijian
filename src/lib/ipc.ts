@@ -260,6 +260,11 @@ export interface AppSettings {
   trashPurgeDays: number;
   /** Clear the clipboard 30s after copying sensitive content. */
   clipboardClear: boolean;
+  /**
+   * Serve the phone capture page on the local network. Off by default: it opens
+   * a listening socket, so turning it on is a deliberate, explained choice.
+   */
+  lanCapture: boolean;
   ai: AiSettings;
 }
 
@@ -630,6 +635,37 @@ export function getSettings(): Promise<AppSettings> {
 
 export function saveSettings(settings: AppSettings): Promise<void> {
   return invoke<void>("save_settings", { settings });
+}
+
+/**
+ * The phone capture page as the settings screen sees it.
+ *
+ * `enabled` describes the socket, not the stored preference: a machine with no
+ * LAN address cannot listen even if the switch was left on, and the screen has
+ * to say so instead of showing an address that answers nothing.
+ */
+export interface LanStatus {
+  enabled: boolean;
+  /** `192.168.1.5:17600`; empty while the page is off. */
+  address: string;
+  /** `http://192.168.1.5:17600/`; empty while the page is off. */
+  url: string;
+  /** The one-time code, absent once a device has used it. */
+  pairingCode: string | null;
+  /** Devices holding a valid session token right now. */
+  devices: number;
+  /** Local time of the last note written from the page. */
+  lastWrite: string | null;
+}
+
+/** Address, pairing code and counters for the phone capture page. */
+export function lanStatus(): Promise<LanStatus> {
+  return invoke<LanStatus>("lan_status");
+}
+
+/** Issues a fresh one-time code; devices already paired keep working. */
+export function lanNewPairingCode(): Promise<LanStatus> {
+  return invoke<LanStatus>("lan_new_pairing_code");
 }
 
 /** Native folder picker; `null` when the user cancels. */

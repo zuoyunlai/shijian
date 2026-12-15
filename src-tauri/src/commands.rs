@@ -548,6 +548,25 @@ pub fn get_settings(state: State<'_, AppState>) -> AppSettings {
     crate::lock(&state.settings).clone()
 }
 
+/// 手机捕获状态：是否监听、当前地址、一次性配对码与已配对设备数。
+#[tauri::command]
+pub fn lan_status(state: State<'_, AppState>) -> crate::lan::LanStatus {
+    match crate::lock(&state.lan).as_ref() {
+        Some(server) => server.status(),
+        None => crate::lan::LanStatus::off(),
+    }
+}
+
+/// 换一枚新的配对码。已配对设备不受影响——这用来添加第二台手机，不是用来踢掉第一台。
+#[tauri::command]
+pub fn lan_new_pairing_code(state: State<'_, AppState>) -> Result<crate::lan::LanStatus, String> {
+    let slot = crate::lock(&state.lan);
+    let server = slot
+        .as_ref()
+        .ok_or_else(|| "手机捕获未开启 / LAN capture is off".to_string())?;
+    server.new_pairing_code()
+}
+
 /// Merge a full settings payload into the authoritative state.
 ///
 /// `data_dir` and the outbound notice acks are owned by dedicated commands
@@ -649,7 +668,25 @@ pub fn save_settings(
         };
     }
 
+    // The LAN page owns a socket: start it before persisting, so a failure (no
+    // LAN address, port unavailable) leaves the setting off instead of claiming
+    // a listener that does not exist.
+    let lan_enabled = merged.lan_capture && !old.lan_capture;
+    if lan_enabled && let Err(err) = crate::start_lan_capture(&app) {
+        for key in &registered {
+            crate::hotkey::unregister(&app, key);
+        }
+        restore(&released);
+        if autostart_changed {
+            let _ = crate::set_autostart(&app, old.autostart);
+        }
+        return Err(err);
+    }
+
     if let Err(err) = settings::save(&settings::settings_path(), &merged) {
+        if lan_enabled {
+            crate::stop_lan_capture(&app);
+        }
         for key in &registered {
             crate::hotkey::unregister(&app, key);
         }
@@ -663,6 +700,10 @@ pub fn save_settings(
     // The old combinations are already released; nothing left to unregister.
     if autostart_changed {
         crate::set_autostart_checked(&app, settings.autostart);
+    }
+    // Turning the page off must release the port, not merely stop answering.
+    if old.lan_capture && !merged.lan_capture {
+        crate::stop_lan_capture(&app);
     }
     // The capture tracker consults this flag on every foreground event.
     crate::capture::set_capture_enabled(settings.capture_source);
@@ -899,6 +940,28 @@ pub async fn init_data_dir(
     }
 
     crate::watch_root(&app, target.clone());
+    // The listener belongs to a data root: tear it down (closing the port and
+    // invalidating every token issued for the old root) and rebind for the new
+    // one with a fresh one-time code.
+    if crate::lock(&state.settings).lan_capture {
+        crate::stop_lan_capture(&app);
+        if let Err(err) = crate::start_lan_capture(&app) {
+            eprintln!("手机捕获未能在新数据目录上重启：{err}");
+        }
+    }
+    // The new root may already hold pending inbox files (for example a
+    // migration copied them). The watcher only sees future changes, so sweep
+    // once now; anything still being written is retried.
+    let inbox_report = {
+        let mut core = crate::lock(&state.core);
+        core.import_inbox(crate::core::INBOX_STABLE_AGE)
+    };
+    for issue in &inbox_report.issues {
+        eprintln!("inbox 未导入 {}：{}", issue.file, issue.reason);
+    }
+    if inbox_report.deferred > 0 {
+        crate::schedule_inbox_retry(app.clone(), 1);
+    }
     let _ = app.emit("notes-changed", ());
 
     Ok(crate::core::scan(&target))
@@ -917,6 +980,9 @@ pub fn cancel_quit(state: State<'_, AppState>) {
 /// `quit-requested` event.
 #[tauri::command]
 pub fn finish_quit(app: tauri::AppHandle) {
+    // Close the LAN page first: the port is an outward-facing surface, and the
+    // process is about to disappear.
+    crate::stop_lan_capture(&app);
     // Stop the foreground tracker before the process goes away: its thread is
     // parked in a message loop, and WM_QUIT lets it unhook the WinEvent hook.
     crate::capture::stop_tracker();

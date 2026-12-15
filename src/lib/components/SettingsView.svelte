@@ -5,6 +5,7 @@
   import StickyImport from "./StickyImport.svelte";
   import VaultSettings from "./VaultSettings.svelte";
   import AiSettings from "./AiSettings.svelte";
+  import MobileCapture from "./MobileCapture.svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { writeText } from "@tauri-apps/plugin-clipboard-manager";
   import { pickDirectory, scanDataDir } from "#lib/ipc.ts";
@@ -580,6 +581,8 @@
       {t("settings.captureSourceHint")}
     </span>
   </section>
+
+  <MobileCapture />
 
   <section class="field">
     <span class="label">{t("settings.cleanup")}</span>

@@ -10,6 +10,7 @@ mod fsutil;
 mod hotkey;
 mod import;
 mod index;
+mod lan;
 mod note;
 mod session;
 mod settings;
@@ -113,6 +114,9 @@ pub struct AppState {
     /// Notification id for the next due toast; Windows reports it back when
     /// the toast is clicked, which is how a click finds its note.
     pub due_toast_seq: std::sync::atomic::AtomicI32,
+    /// The phone capture listener, when it is switched on. `None` means the port
+    /// is closed — the server is stopped and dropped, not merely flagged.
+    pub lan: Mutex<Option<lan::LanServer>>,
 }
 
 /// Handle to the tray's checkable autostart item so settings changes made from
@@ -461,6 +465,9 @@ fn create_tray(app: &AppHandle, autostart: bool, locale: &str) -> tauri::Result<
                     {
                         return;
                     }
+                    // Quitting must not leave a listener behind, even for the
+                    // moment the process needs to unwind.
+                    stop_lan_capture(&handle);
                     handle.exit(0);
                 });
             }
@@ -509,6 +516,52 @@ pub(crate) fn refresh_tray(app: &AppHandle, autostart: bool, locale: &str) {
             eprintln!("更新托盘菜单失败：{err}");
         }
         let _ = tray.set_tooltip(Some(tray_strings(locale).tooltip));
+    }
+}
+
+/// Starts the phone capture page for the current data root.
+///
+/// Idempotent: the listener lives in `AppState`, so a repeated "on" cannot open
+/// a second socket. Failures are returned to the settings save rather than
+/// swallowed — a switch that says "on" while nothing is listening is worse than
+/// an error message.
+pub(crate) fn start_lan_capture(app: &AppHandle) -> Result<(), String> {
+    if crate::lock(&app.state::<AppState>().lan).is_some() {
+        return Ok(());
+    }
+    let interface = lan::discover().ok_or_else(|| {
+        "没有找到局域网 IPv4 地址，请先连上 Wi-Fi 或网线 / no LAN IPv4 address found; connect to Wi-Fi or Ethernet first"
+            .to_string()
+    })?;
+    let handle = app.clone();
+    // The page writes through the same core call the inbox uses; the event makes
+    // the panel reload so the note is visible without waiting for the watcher.
+    let sink: lan::NoteSink = std::sync::Arc::new(move |text: &str| {
+        let state = handle.state::<AppState>();
+        let outcome = crate::lock(&state.core).import_lan_capture(text);
+        if matches!(outcome, Ok(crate::core::LanCapture::Created { .. })) {
+            let _ = handle.emit("notes-changed", ());
+        }
+        outcome
+    });
+    let server = lan::LanServer::start(interface, sink)?;
+    *crate::lock(&app.state::<AppState>().lan) = Some(server);
+    Ok(())
+}
+
+/// Stops the page and releases the port.
+///
+/// The server is taken out of the state *before* it is stopped, so the join
+/// never happens while that mutex is held: a request in flight holds the core
+/// lock, and a command that needed both would otherwise deadlock.
+pub(crate) fn stop_lan_capture(app: &AppHandle) {
+    let previous = {
+        let state = app.state::<AppState>();
+        let mut slot = crate::lock(&state.lan);
+        slot.take()
+    };
+    if let Some(mut server) = previous {
+        server.stop();
     }
 }
 
@@ -653,6 +706,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let always_on_top = settings.always_on_top;
             let capture_source = settings.capture_source;
+            let lan_capture = settings.lan_capture;
 
             if let Err(err) = set_autostart(&handle, settings.autostart) {
                 eprintln!("{err}");
@@ -724,6 +778,7 @@ pub fn run() {
                 work_geometry_saved_at: Mutex::new(None),
                 due_toasts: Mutex::new(Vec::new()),
                 due_toast_seq: std::sync::atomic::AtomicI32::new(1),
+                lan: Mutex::new(None),
             });
 
             // External edits (another device syncing the folder, an outside
@@ -733,6 +788,12 @@ pub fn run() {
             watch_root(&handle, watch_path);
             if inbox_report.deferred > 0 {
                 schedule_inbox_retry(handle.clone(), 1);
+            }
+            // Opt-in and off by default. A machine with no LAN address is the
+            // normal case here (no Wi-Fi, no cable), so this only logs: the
+            // settings screen reports the same reason when the user asks.
+            if lan_capture && let Err(err) = start_lan_capture(&handle) {
+                eprintln!("手机捕获未能开启：{err}");
             }
 
             // The window starts hidden; park it on its edge as a collapsed
@@ -825,6 +886,8 @@ pub fn run() {
             commands::copy_sensitive,
             commands::get_settings,
             commands::save_settings,
+            commands::lan_status,
+            commands::lan_new_pairing_code,
             commands::clipboard_source,
             commands::clipboard_excerpt,
             commands::default_data_dir,

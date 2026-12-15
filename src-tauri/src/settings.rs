@@ -217,6 +217,10 @@ pub struct AppSettings {
     pub trash_purge_days: u32,
     /// Clear the clipboard 30s after copying sensitive content.
     pub clipboard_clear: bool,
+    /// Serve the phone capture page on the local network. Off by default: it
+    /// opens a listening socket, so it is a deliberate, explained choice.
+    #[serde(default)]
+    pub lan_capture: bool,
     #[serde(default)]
     pub ai: AiSettings,
 }
@@ -240,6 +244,7 @@ impl Default for AppSettings {
             auto_lock_minutes: 5,
             trash_purge_days: 0,
             clipboard_clear: true,
+            lan_capture: false,
             ai: AiSettings::default(),
         }
     }
