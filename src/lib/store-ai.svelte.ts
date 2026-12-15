@@ -227,29 +227,62 @@ export async function askAi(text: string): Promise<AskAiOutcome> {
   store.error = null;
   const userMessage: ChatMessage = { role: "user", content };
   store.ai.messages.push(userMessage);
+  // 发给后端的消息快照要在占位之前取：空占位不该出现在模型上下文里。
+  const outgoing = [...store.ai.messages];
+  // 流式渲染：先 push 空占位，delta 逐段追加，resolve 后用完整 reply 覆盖。
+  // 不持有占位对象的引用：$state 数组会代理元素，持有的原始引用和数组里的
+  // 代理不是同一身份——改原始引用不反映到界面，indexOf 也匹配不上。
+  store.ai.messages.push({ role: "assistant", content: "" });
+  const replyIndex = store.ai.messages.length - 1;
+  const userIndex = replyIndex - 1;
   store.ai.busy = true;
   aiBusyOwner = "chat";
   store.ai.lastMeta = null;
   const seq = ++aiSeq;
   const relPaths = aiContextPaths();
   const rag = store.ai.context.kind === "notes";
+  // rAF 节流：delta 先堆 pending，下一帧一次性 flush 到占位消息。
+  // 标签页切到后台时 rAF 暂停，pending 不丢，恢复时一帧 flush 掉。
+  let pending = "";
+  let rafScheduled = false;
+  const flush = (): void => {
+    rafScheduled = false;
+    if (seq !== aiSeq || pending === "") return;
+    store.ai.messages[replyIndex].content += pending;
+    pending = "";
+  };
+  const scheduleFlush = (): void => {
+    if (rafScheduled) return;
+    rafScheduled = true;
+    requestAnimationFrame(flush);
+  };
+  const channel = new ipc.Channel<string>();
+  channel.onmessage = (delta: string) => {
+    if (seq !== aiSeq) return; // 已取消，忽略后续 delta
+    pending += delta;
+    scheduleFlush();
+  };
   try {
     const reply = await ipc.aiChat(
-      [...store.ai.messages],
+      outgoing,
       relPaths,
       // "不附带" already means ungrounded, so extension is implied there.
       store.ai.extend && (relPaths.length > 0 || rag),
       store.ai.web,
       rag,
+      channel,
     );
+    flush(); // 清掉最后一帧还没 flush 的 pending
     if (seq !== aiSeq) {
-      dropChatMessage(userMessage);
+      // 先删占位（大索引）再删 user（小索引），避免索引漂移。
+      store.ai.messages.splice(replyIndex, 1);
+      store.ai.messages.splice(userIndex, 1);
       return "aborted";
     }
-    store.ai.messages.push({ role: "assistant", content: reply.content });
+    // 权威回填：用完整 reply.content 覆盖占位（流式丢字、或端点降级一次性时以此为准）。
+    store.ai.messages[replyIndex].content = reply.content;
     // Citations belong to the reply that cited them, so they are keyed by its
     // index rather than kept as "the last reply's sources".
-    const replyIndex = store.ai.messages.length - 1;
     if (reply.citations?.length) {
       // One entry per source. The API can cite the same URL from several text
       // blocks, and a source list that repeats a link is both noisier to read
@@ -278,8 +311,9 @@ export async function askAi(text: string): Promise<AskAiOutcome> {
     };
     return "ok";
   } catch (error) {
-    // A failed or superseded send leaves no dangling user turn.
-    dropChatMessage(userMessage);
+    // A failed or superseded send leaves no dangling turn.
+    store.ai.messages.splice(replyIndex, 1);
+    store.ai.messages.splice(userIndex, 1);
     if (seq !== aiSeq) return "aborted";
     store.error = describeError(error);
     return "error";

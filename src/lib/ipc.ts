@@ -2,7 +2,10 @@
 // registered in `src-tauri/src/lib.rs`. Commands not listed here are not
 // registered yet (they arrive in later tasks).
 
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
+// Re-export so feature modules construct a stream channel without reaching into
+// @tauri-apps directly; the IPC layer stays the single seam to the backend.
+export { Channel };
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { t } from "./i18n.svelte";
@@ -1010,8 +1013,9 @@ export function aiChat(
   extend = false,
   web = false,
   rag = false,
+  channel?: Channel<string>,
 ): Promise<AiReply> {
-  return invoke<AiReply>("ai_chat", { messages, relPaths, extend, web, rag });
+  return invoke<AiReply>("ai_chat", { messages, relPaths, extend, web, rag, channel });
 }
 
 /** Summarize and extract keywords/todos from one note. */

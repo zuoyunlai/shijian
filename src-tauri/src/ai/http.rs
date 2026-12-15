@@ -20,7 +20,7 @@ use super::client::AiError;
 
 /// Cap on a reply body. Real replies are kilobytes; anything past this is not
 /// a completion we can use.
-const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 

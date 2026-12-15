@@ -659,10 +659,23 @@ async fn send_chat(
     temperature: f32,
     max_tokens: u32,
 ) -> Result<client::ChatReply, String> {
-    send_chat_with_tools(role, key, messages, temperature, max_tokens, None, &[]).await
+    send_chat_with_tools(
+        role,
+        key,
+        messages,
+        temperature,
+        max_tokens,
+        None,
+        &[],
+        None,
+    )
+    .await
 }
 
-/// 同上，但可以声明服务端工具（联网搜索 / 读链接）。
+/// 同上，但可以声明服务端工具（联网搜索 / 读链接）。`stream` 为 `Some` 时走 SSE
+/// 流式：每个正文增量推到 channel；失败且尚未推过任何 delta 时降级回一次性，
+/// 保证不支持 stream 的端点用户无感知。
+#[allow(clippy::too_many_arguments)]
 async fn send_chat_with_tools(
     role: &AiRoleConfig,
     key: &Option<AiKey>,
@@ -671,12 +684,13 @@ async fn send_chat_with_tools(
     max_tokens: u32,
     tools: Option<&[serde_json::Value]>,
     extra_body: &[(&str, serde_json::Value)],
+    stream: Option<&tauri::ipc::Channel<String>>,
 ) -> Result<client::ChatReply, String> {
     let api_key = key
         .as_ref()
         .map(|key| key.api_key.as_str())
         .filter(|secret| !secret.is_empty());
-    client::chat(client::ChatParams {
+    let params = client::ChatParams {
         base_url: &role.base_url,
         model: &role.model,
         api_key,
@@ -693,9 +707,27 @@ async fn send_chat_with_tools(
                 .any(|tool| tool["type"] == "deepseek_web_search")
         }),
         extra_body,
-    })
-    .await
-    .map_err(|err| err.to_string())
+    };
+    // 没有 channel：走原一次性路径，行为与流式引入前完全一致。
+    let Some(tx) = stream else {
+        return client::chat(params).await.map_err(|err| err.to_string());
+    };
+    // 有 channel：流式推送；失败且尚未推过任何 delta 时降级回一次性。
+    // 用 AtomicBool 而非 Cell：闭包要跨 await，Future 必须 Send。
+    let emitted = std::sync::atomic::AtomicBool::new(false);
+    let on_delta = |text: &str| {
+        emitted.store(true, std::sync::atomic::Ordering::SeqCst);
+        // 前端取消时 channel 已关闭，send 失败忽略——不影响后端聚合。
+        let _ = tx.send(text.to_string());
+    };
+    match client::chat_stream(params, on_delta).await {
+        Ok(reply) => Ok(reply),
+        // 还没推过 delta：多半是端点不支持 stream（或回了非 SSE 内容），降级。
+        Err(_) if !emitted.load(std::sync::atomic::Ordering::SeqCst) => {
+            client::chat(params).await.map_err(|err| err.to_string())
+        }
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 /// 一条便签是否允许进入 RAG 检索结果（与普通上下文同一道安全闸门）。
@@ -814,6 +846,10 @@ pub async fn ai_chat(
     web: Option<bool>,
     // Ask across all notes through retrieval-augmented generation.
     rag: Option<bool>,
+    // SSE stream: reply text deltas are pushed here as they arrive; the command
+    // still returns the complete AiReply (citations / usage) for authoritative
+    // backfill. 端点不支持 stream 时后端自动降级回一次性，前端无需关心。
+    channel: tauri::ipc::Channel<String>,
 ) -> Result<AiReply, String> {
     // 同步块内复制 settings/key 并组装上下文，所有 guard 在此释放后再 await。
     let (ai, cfg, key, bundle) = {
@@ -939,6 +975,7 @@ pub async fn ai_chat(
         1024,
         send_tools,
         &declaration.body,
+        Some(&channel),
     )
     .await?;
     // 自己搜来的来源优先；服务商自己报的（DeepSeek）在没有时才用。

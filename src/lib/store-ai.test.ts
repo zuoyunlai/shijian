@@ -1,0 +1,141 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { askAi, cancelAiChat } from "./store-ai.svelte";
+import { store } from "./store-state.svelte";
+import type { AiReply } from "./ipc";
+
+const mocks = vi.hoisted(() => {
+  // Minimal stand-in for the Tauri `Channel` the real IPC layer exports.
+  // Defined inside `hoisted` because `vi.mock` factories run before the
+  // module body, so a top-level class would still be uninitialized.
+  class FakeChannel {
+    onmessage: ((message: string) => void) | null = null;
+  }
+  return {
+    aiChat: vi.fn(),
+    FakeChannel,
+  };
+});
+type FakeChannel = InstanceType<typeof mocks.FakeChannel>;
+
+vi.mock("#lib/ipc.ts", () => ({
+  Channel: mocks.FakeChannel,
+  aiChat: mocks.aiChat,
+}));
+
+vi.mock("#lib/i18n.svelte.ts", () => ({
+  t: (path: string, ...args: unknown[]) =>
+    args.length ? `${path}:${args.join(",")}` : path,
+  detectLocale: () => "zh",
+  setLocale: () => {},
+}));
+
+function fullReply(content: string): AiReply {
+  return {
+    content,
+    citations: [],
+    noteCitations: [],
+    usage: { promptTokens: 1, completionTokens: 2 },
+    skippedEncrypted: 0,
+    skippedLocked: 0,
+    truncated: false,
+    searches: 0,
+    searchFailed: false,
+    imagesSent: 0,
+    imagesSkipped: 0,
+    imagesSkippedReason: "",
+    ragMode: "",
+  } as AiReply;
+}
+
+describe("askAi streaming", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    store.ai.messages = [];
+    store.ai.citations = {};
+    store.ai.noteCitations = {};
+    store.ai.busy = false;
+    store.ai.lastMeta = null;
+    store.error = null;
+    // jsdom has no real rAF loop: run the flush synchronously so a pushed
+    // delta lands in the placeholder before the next assertion.
+    vi.stubGlobal(
+      "requestAnimationFrame",
+      (cb: FrameRequestCallback): number => {
+        cb(0);
+        return 0;
+      },
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it("appends deltas to a placeholder and backfills with the full reply", async () => {
+    let captured: FakeChannel | undefined;
+    let resolveReply: (r: AiReply) => void = () => {};
+    mocks.aiChat.mockImplementation((_m, _p, _e, _w, _r, channel) => {
+      captured = channel;
+      return new Promise<AiReply>((resolve) => {
+        resolveReply = resolve;
+      });
+    });
+
+    const done = askAi("你好");
+
+    // user turn + 空占位 assistant 已就位。
+    expect(store.ai.messages).toHaveLength(2);
+    expect(store.ai.messages[1].role).toBe("assistant");
+    expect(store.ai.messages[1].content).toBe("");
+
+    captured!.onmessage!("你");
+    expect(store.ai.messages[1].content).toBe("你");
+    captured!.onmessage!("好");
+    expect(store.ai.messages[1].content).toBe("你好");
+
+    resolveReply(fullReply("你好，世界"));
+    const outcome = await done;
+
+    expect(outcome).toBe("ok");
+    // 权威回填：用完整 reply.content 覆盖占位（流式期间只累积到 "你好"）。
+    expect(store.ai.messages[1].content).toBe("你好，世界");
+  });
+
+  it("drops the placeholder when the request errors", async () => {
+    mocks.aiChat.mockRejectedValue(new Error("boom"));
+    const outcome = await askAi("你好");
+    expect(outcome).toBe("error");
+    // user 与占位 assistant 都不留 dangling turn。
+    expect(store.ai.messages).toHaveLength(0);
+    expect(store.error).toContain("boom");
+  });
+
+  it("drops both turns on cancel and ignores late deltas", async () => {
+    let captured: FakeChannel | undefined;
+    let resolveReply: (r: AiReply) => void = () => {};
+    mocks.aiChat.mockImplementation((_m, _p, _e, _w, _r, channel) => {
+      captured = channel;
+      return new Promise<AiReply>((resolve) => {
+        resolveReply = resolve;
+      });
+    });
+
+    const done = askAi("你好");
+    captured!.onmessage!("半句");
+    expect(store.ai.messages[1].content).toBe("半句");
+
+    cancelAiChat();
+    // 取消后再推 delta 不应再改动占位。
+    captured!.onmessage!("不应出现");
+    expect(store.ai.messages[1].content).toBe("半句");
+
+    resolveReply(fullReply("完整回复"));
+    const outcome = await done;
+
+    expect(outcome).toBe("aborted");
+    expect(store.ai.messages).toHaveLength(0);
+  });
+});

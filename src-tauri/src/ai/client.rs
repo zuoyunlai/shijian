@@ -223,6 +223,10 @@ pub enum AiError {
     Timeout,
     #[error("返回格式无效：{0}")]
     Parse(String),
+    /// 流式响应结束但正文为空：端点可能忽略了 `stream` 字段回了非 SSE 内容，
+    /// 或生成被截断在第一个字之前。调用方据此降级回一次性请求。
+    #[error("流式响应无正文")]
+    EmptyStream,
     #[error("读写失败：{0}")]
     Io(String),
 }
@@ -290,12 +294,8 @@ pub fn parse_reply(body: &str) -> Result<ChatReply, AiError> {
         serde_json::from_str(body).map_err(|_| AiError::Parse(INVALID_REPLY.into()))?;
     // 生成中途失败时状态码仍是 200，错误在 body 里；不认这一层就会被当成
     // “格式无效”，用户只看到一句无从下手的话。
-    if let Some(error) = value.get("error") {
-        let message = error
-            .get("message")
-            .and_then(|text| text.as_str())
-            .unwrap_or("未知错误");
-        return Err(AiError::ServerError(super::http::redact_secrets(message)));
+    if let Some(message) = server_error_message(&value) {
+        return Err(AiError::ServerError(super::http::redact_secrets(&message)));
     }
     let choice = value.get("choices").and_then(|choices| choices.get(0));
     let message = choice.and_then(|choice| choice.get("message"));
@@ -307,23 +307,7 @@ pub fn parse_reply(body: &str) -> Result<ChatReply, AiError> {
         .ok_or_else(|| AiError::Parse(empty_content_reason(choice, message)))?;
     let citations = message
         .and_then(|message| message.get("annotations"))
-        .and_then(|annotations| annotations.as_array())
-        .map(|annotations| {
-            annotations
-                .iter()
-                .filter_map(|annotation| annotation.get("url_citation"))
-                .filter_map(|citation| {
-                    Some(Citation {
-                        url: citation.get("url")?.as_str()?.to_string(),
-                        title: citation
-                            .get("title")
-                            .and_then(|title| title.as_str())
-                            .map(str::to_string)
-                            .filter(|title| !title.is_empty()),
-                    })
-                })
-                .collect()
-        })
+        .map(parse_citations)
         .unwrap_or_default();
     let usage = value.get("usage");
     let searches = usage
@@ -385,6 +369,10 @@ fn empty_content_reason(
 /// POST 到 `{base_url}/chat/completions`。`api_key` 为 `None`（如 Ollama）时
 /// 不带 `Authorization` 头。
 /// 一次聊天请求的参数。参数较多，集中成结构体而不是长参数列表。
+///
+/// 派生 `Copy`：流式失败降级时要把同一组参数再喂给一次性 [`chat`]，字段全是
+/// 引用 / 标量，复制零成本。
+#[derive(Copy, Clone)]
 pub struct ChatParams<'a> {
     pub base_url: &'a str,
     pub model: &'a str,
@@ -404,22 +392,17 @@ pub struct ChatParams<'a> {
     pub extra_body: &'a [(&'a str, serde_json::Value)],
 }
 
-/// POST 到 `{base_url}/chat/completions`。`api_key` 为 `None`（如 Ollama）时
-/// 不带 `Authorization` 头。
-pub async fn chat(params: ChatParams<'_>) -> Result<ChatReply, AiError> {
-    let ChatParams {
-        base_url,
-        model,
-        api_key,
-        messages,
-        temperature,
-        max_tokens,
-        tools,
-        disable_thinking,
-        extra_body,
-    } = params;
+/// 构造一条 `/chat/completions` 请求（不含发送）。`stream` 为真时在请求体里
+/// 加 `"stream": true`，供 [`chat_stream`] 逐块解析。
+///
+/// `chat` 与 `chat_stream` 共享这段构造：超时、鉴权头、请求体形状必须一致，
+/// 否则两条路径会悄悄漂移（比如一边忘了带 `tools`）。
+fn prepare_request(
+    params: &ChatParams<'_>,
+    stream: bool,
+) -> Result<reqwest::RequestBuilder, AiError> {
     // 搜索可能由工具触发，也可能由请求体字段触发（百炼），两者都要放宽超时。
-    let searching = tools.is_some() || !extra_body.is_empty();
+    let searching = params.tools.is_some() || !params.extra_body.is_empty();
     let timeout = if searching {
         WEB_TIMEOUT_SECS
     } else {
@@ -427,23 +410,33 @@ pub async fn chat(params: ChatParams<'_>) -> Result<ChatReply, AiError> {
     };
     let client = super::http::client()?;
 
-    let mut request = super::http::with_timeout(
-        client.post(endpoint(base_url)).json(&build_request(
-            model,
-            messages,
-            temperature,
-            max_tokens,
-            tools,
-            disable_thinking,
-            extra_body,
-        )),
-        timeout,
+    let mut body = build_request(
+        params.model,
+        params.messages,
+        params.temperature,
+        params.max_tokens,
+        params.tools,
+        params.disable_thinking,
+        params.extra_body,
     );
-    if let Some(key) = api_key {
+    if stream {
+        body["stream"] = serde_json::json!(true);
+    }
+    let mut request =
+        super::http::with_timeout(client.post(endpoint(params.base_url)).json(&body), timeout);
+    if let Some(key) = params.api_key {
         request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"));
     }
+    Ok(request)
+}
 
-    let response = request.send().await.map_err(map_request_error)?;
+/// POST 到 `{base_url}/chat/completions`，一次性读取完整回复。`api_key` 为
+/// `None`（如 Ollama）时不带 `Authorization` 头。
+pub async fn chat(params: ChatParams<'_>) -> Result<ChatReply, AiError> {
+    let response = prepare_request(&params, false)?
+        .send()
+        .await
+        .map_err(map_request_error)?;
     let status = response.status().as_u16();
     let body = super::http::read_body(response).await?;
     if !(200..300).contains(&status) {
@@ -451,6 +444,216 @@ pub async fn chat(params: ChatParams<'_>) -> Result<ChatReply, AiError> {
         return Err(AiError::Http(status, super::http::redact_secrets(&snippet)));
     }
     parse_reply(&body)
+}
+
+/// POST 到 `{base_url}/chat/completions` 并逐块解析 SSE：每收到一段正文增量
+/// 就调一次 `on_delta`，结束时返回聚合后的完整 [`ChatReply`]（citations /
+/// usage 一并补齐，供调用方做权威回填）。
+///
+/// 解析规则只认 OpenAI 兼容形状：事件以空行分隔，`data:` 行是 JSON，增量在
+/// `choices[0].delta.content`，`data: [DONE]` 结束。所有 provider 都走同一端点
+/// 形状（见 `capability` 模块），所以这里不需要协议分流。
+///
+/// 返回 [`AiError::EmptyStream`] 时表示流结束但正文为空——端点多半忽略了
+/// `stream` 字段回了非 SSE 内容，调用方应据此降级回一次性 [`chat`]。
+pub async fn chat_stream(
+    params: ChatParams<'_>,
+    mut on_delta: impl FnMut(&str),
+) -> Result<ChatReply, AiError> {
+    let mut response = prepare_request(&params, true)?
+        .send()
+        .await
+        .map_err(map_request_error)?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        // 非 2xx 的错误体可能是一段 JSON/HTML，读完取 snippet（与 chat 一致）。
+        let body = super::http::read_body(response).await?;
+        let snippet: String = body.chars().take(ERROR_BODY_CHARS).collect();
+        return Err(AiError::Http(status, super::http::redact_secrets(&snippet)));
+    }
+
+    let mut content = String::new();
+    let mut citations: Vec<Citation> = Vec::new();
+    let mut usage: Option<Usage> = None;
+    let mut searches: u32 = 0;
+    // 累积未消费的原始字节。SSE 事件以空行（\n\n）分隔，粘包时余数留到下一轮；
+    // 用字节而非 String 累积，避免 chunk 边界切断多字节 UTF-8 字符。
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut received: usize = 0;
+    let mut done = false;
+
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => break,
+            Err(err) => return Err(AiError::Io(err.to_string())),
+        };
+        received += chunk.len();
+        if received > super::http::MAX_BODY_BYTES {
+            return Err(AiError::Parse(format!(
+                "响应过大（超过 {} 字节）",
+                super::http::MAX_BODY_BYTES
+            )));
+        }
+        buffer.extend_from_slice(&chunk);
+        // 消费所有完整事件（以 \n\n 结尾）。
+        while let Some(sep) = buffer.windows(2).position(|w| w == b"\n\n") {
+            let event = match std::str::from_utf8(&buffer[..sep]) {
+                Ok(s) => s.to_string(),
+                // 跨 chunk 被截断的多字节字符：保留到下一轮凑齐，不消费。
+                Err(_) => break,
+            };
+            buffer.drain(..sep + 2);
+            if process_sse_event(
+                &event,
+                &mut content,
+                &mut citations,
+                &mut usage,
+                &mut searches,
+                &mut on_delta,
+            )? {
+                done = true;
+                break;
+            }
+        }
+        if done {
+            break;
+        }
+    }
+
+    if content.is_empty() {
+        // 没有正文：端点多半忽略了 stream 回了非 SSE 内容，或生成在第一个字
+        // 之前就断了。让调用方降级回一次性请求。
+        return Err(AiError::EmptyStream);
+    }
+    Ok(ChatReply {
+        content,
+        usage,
+        citations,
+        searches,
+    })
+}
+
+/// 解析一个 SSE 事件（空行分隔的一块，不含尾部空行）。返回 `true` 表示遇到了
+/// `data: [DONE]`，调用方应结束读取。
+fn process_sse_event(
+    event: &str,
+    content: &mut String,
+    citations: &mut Vec<Citation>,
+    usage: &mut Option<Usage>,
+    searches: &mut u32,
+    on_delta: &mut impl FnMut(&str),
+) -> Result<bool, AiError> {
+    // 收集本事件所有 `data:` 行的值。SSE 规范允许多个 data 行，按 \n 拼接；
+    // OpenAI 兼容实现通常每个事件一个 data，但拼接逻辑按规范来不会错。
+    let mut data = String::new();
+    for line in event.lines() {
+        let Some(rest) = line.strip_prefix("data:") else {
+            continue;
+        };
+        // `data:` 后规范允许一个可选空格。
+        let value = rest.strip_prefix(' ').unwrap_or(rest);
+        if !data.is_empty() {
+            data.push('\n');
+        }
+        data.push_str(value);
+    }
+    if data.is_empty() {
+        return Ok(false);
+    }
+    if data == "[DONE]" {
+        return Ok(true);
+    }
+    let value: serde_json::Value = match serde_json::from_str(&data) {
+        Ok(v) => v,
+        // 无法解析的 data 行（如心跳注释）忽略，不让整个流报废。
+        Err(_) => return Ok(false),
+    };
+    // 生成中途失败：状态码 200 但 body 带 `error`，与 parse_reply 同一道闸门。
+    if let Some(message) = server_error_message(&value) {
+        return Err(AiError::ServerError(super::http::redact_secrets(&message)));
+    }
+    let Some(choice) = value.get("choices").and_then(|c| c.get(0)) else {
+        return Ok(false);
+    };
+    let Some(delta) = choice.get("delta") else {
+        return Ok(false);
+    };
+    if let Some(text) = delta
+        .get("content")
+        .and_then(|c| c.as_str())
+        .filter(|t| !t.is_empty())
+    {
+        content.push_str(text);
+        on_delta(text);
+    }
+    // 引用（联网搜索）：delta.annotations 里的 url_citation，与非流式同一解析。
+    if let Some(annotations) = delta.get("annotations") {
+        citations.extend(parse_citations(annotations));
+    }
+    // usage：部分实现把用量放在最后一个 chunk。
+    if let Some(u) = value.get("usage") {
+        let prompt_tokens = u
+            .get("prompt_tokens")
+            .and_then(|t| t.as_u64())
+            .map(|t| t as u32);
+        let completion_tokens = u
+            .get("completion_tokens")
+            .and_then(|t| t.as_u64())
+            .map(|t| t as u32);
+        if prompt_tokens.is_some() || completion_tokens.is_some() {
+            *usage = Some(Usage {
+                prompt_tokens,
+                completion_tokens,
+            });
+        }
+        if let Some(count) = u
+            .get("server_tool_use")
+            .and_then(|s| s.get("tool_search"))
+            .and_then(|c| c.as_u64())
+        {
+            *searches = count as u32;
+        }
+    }
+    Ok(false)
+}
+
+/// 从 200 响应体里的 `{"error": {"message": ...}}` 取出错误文案；没有则 None。
+/// 非流式（parse_reply）与流式共用同一判定，避免一边认一边不认。
+fn server_error_message(value: &serde_json::Value) -> Option<String> {
+    // 有 `error` 字段就一定返回 Some：message 缺失时回退「未知错误」，与
+    // parse_reply 原逻辑一致。
+    value.get("error").map(|error| {
+        error
+            .get("message")
+            .and_then(|message| message.as_str())
+            .unwrap_or("未知错误")
+            .to_string()
+    })
+}
+
+/// 从一条 annotations 数组解析 url_citation 列表。非流式 message.annotations
+/// 与流式 delta.annotations 结构相同，共用此函数保证两边行为一致。
+fn parse_citations(annotations: &serde_json::Value) -> Vec<Citation> {
+    annotations
+        .as_array()
+        .map(|annotations| {
+            annotations
+                .iter()
+                .filter_map(|annotation| annotation.get("url_citation"))
+                .filter_map(|citation| {
+                    Some(Citation {
+                        url: citation.get("url")?.as_str()?.to_string(),
+                        title: citation
+                            .get("title")
+                            .and_then(|title| title.as_str())
+                            .map(str::to_string)
+                            .filter(|title| !title.is_empty()),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn map_request_error(err: reqwest::Error) -> AiError {
@@ -680,5 +883,220 @@ mod tests {
         .unwrap();
         assert_eq!(reply.content, "pong");
         server.join().unwrap();
+    }
+
+    /// 起一个本地 mock HTTP 端点：消费请求后调用 `write` 写响应。
+    fn spawn_mock_server<F>(
+        listener: std::net::TcpListener,
+        write: F,
+    ) -> std::thread::JoinHandle<()>
+    where
+        F: FnOnce(std::net::TcpStream) + Send + 'static,
+    {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            write(stream);
+        })
+    }
+
+    const SSE_OK: &str =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+
+    fn stream_params<'a>(base: &'a str, msgs: &'a [ChatMessage]) -> ChatParams<'a> {
+        ChatParams {
+            base_url: base,
+            model: "m",
+            api_key: None,
+            messages: msgs,
+            temperature: 0.2,
+            max_tokens: 16,
+            tools: None,
+            disable_thinking: false,
+            extra_body: &[],
+        }
+    }
+
+    #[test]
+    fn chat_stream_collects_deltas_in_order() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = spawn_mock_server(listener, |mut stream| {
+            stream.write_all(SSE_OK.as_bytes()).unwrap();
+            let chunks = [
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"lo \"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"world\",\"annotations\":[{\"url_citation\":{\"url\":\"https://example.com\",\"title\":\"Ex\"}}]}}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\n",
+                "data: [DONE]\n\n",
+            ];
+            for c in chunks {
+                stream.write_all(c.as_bytes()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        let msgs = vec![ChatMessage::text("user", "ping")];
+        let base = format!("http://{}/v1", addr);
+        let deltas = std::sync::Mutex::new(Vec::new());
+        let reply =
+            tauri::async_runtime::block_on(chat_stream(stream_params(&base, &msgs), |text| {
+                deltas.lock().unwrap().push(text.to_string());
+            }))
+            .unwrap();
+        let deltas = deltas.into_inner().unwrap();
+        assert_eq!(deltas, vec!["Hel", "lo ", "world"]);
+        assert_eq!(reply.content, "Hello world");
+        assert_eq!(reply.citations.len(), 1);
+        assert_eq!(reply.citations[0].url, "https://example.com");
+        let usage = reply.usage.as_ref().unwrap();
+        assert_eq!(usage.prompt_tokens, Some(3));
+        assert_eq!(usage.completion_tokens, Some(2));
+    }
+
+    #[test]
+    fn chat_stream_handles_split_data_line() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // 一个完整事件被拆到两次 write：第一次只写到一半，第二次补齐。
+        let _server = spawn_mock_server(listener, |mut stream| {
+            stream.write_all(SSE_OK.as_bytes()).unwrap();
+            stream
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"")
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            stream.write_all(b"OK\"}}]}\n\ndata: [DONE]\n\n").unwrap();
+        });
+        let msgs = vec![ChatMessage::text("user", "ping")];
+        let base = format!("http://{}/v1", addr);
+        let deltas = std::sync::Mutex::new(Vec::new());
+        let reply =
+            tauri::async_runtime::block_on(chat_stream(stream_params(&base, &msgs), |text| {
+                deltas.lock().unwrap().push(text.to_string());
+            }))
+            .unwrap();
+        assert_eq!(deltas.into_inner().unwrap(), vec!["OK"]);
+        assert_eq!(reply.content, "OK");
+    }
+
+    #[test]
+    fn chat_stream_reassembles_split_utf8_char() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // 「中」的 UTF-8 是 E4 B8 AD，拆在 E4 之后：第一次 write 以半个中文字符结尾，
+        // 第二次补齐。buffer 必须保留不完整字节到下一轮，不能用 lossy 替换丢字。
+        let first = b"data: {\"choices\":[{\"delta\":{\"content\":\"\xE4".to_vec();
+        let rest = b"\xB8\xAD\"}}]}\n\ndata: [DONE]\n\n";
+        let _server = spawn_mock_server(listener, move |mut stream| {
+            stream.write_all(SSE_OK.as_bytes()).unwrap();
+            stream.write_all(&first).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            stream.write_all(rest).unwrap();
+        });
+        let msgs = vec![ChatMessage::text("user", "ping")];
+        let base = format!("http://{}/v1", addr);
+        let reply =
+            tauri::async_runtime::block_on(chat_stream(stream_params(&base, &msgs), |_| {}))
+                .unwrap();
+        assert_eq!(reply.content, "中");
+    }
+
+    #[test]
+    fn chat_stream_ignores_data_after_done() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = spawn_mock_server(listener, |mut stream| {
+            stream.write_all(SSE_OK.as_bytes()).unwrap();
+            stream
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n")
+                .unwrap();
+            stream.write_all(b"data: [DONE]\n\n").unwrap();
+            // [DONE] 之后这段不该被消费。
+            stream
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n")
+                .unwrap();
+        });
+        let msgs = vec![ChatMessage::text("user", "ping")];
+        let base = format!("http://{}/v1", addr);
+        let deltas = std::sync::Mutex::new(Vec::new());
+        let reply =
+            tauri::async_runtime::block_on(chat_stream(stream_params(&base, &msgs), |text| {
+                deltas.lock().unwrap().push(text.to_string());
+            }))
+            .unwrap();
+        assert_eq!(deltas.into_inner().unwrap(), vec!["a"]);
+        assert_eq!(reply.content, "a");
+    }
+
+    #[test]
+    fn chat_stream_reports_server_error() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = spawn_mock_server(listener, |mut stream| {
+            stream.write_all(SSE_OK.as_bytes()).unwrap();
+            stream
+                .write_all(b"data: {\"error\":{\"message\":\"model overloaded\"}}\n\n")
+                .unwrap();
+            stream.write_all(b"data: [DONE]\n\n").unwrap();
+        });
+        let msgs = vec![ChatMessage::text("user", "ping")];
+        let base = format!("http://{}/v1", addr);
+        let err = tauri::async_runtime::block_on(chat_stream(stream_params(&base, &msgs), |_| {}))
+            .unwrap_err();
+        assert_eq!(err.to_string(), "服务端出错：model overloaded");
+    }
+
+    #[test]
+    fn chat_stream_returns_empty_stream_for_non_sse_body() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // 端点忽略 stream 字段，回了一段普通 JSON（没有 data: 行）。
+        let _server = spawn_mock_server(listener, |mut stream| {
+            let body = "{\"choices\":[{\"message\":{\"content\":\"ignored\"}}]}";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        let msgs = vec![ChatMessage::text("user", "ping")];
+        let base = format!("http://{}/v1", addr);
+        let err = tauri::async_runtime::block_on(chat_stream(stream_params(&base, &msgs), |_| {}))
+            .unwrap_err();
+        assert!(matches!(err, AiError::EmptyStream), "got {err:?}");
+    }
+
+    #[test]
+    fn chat_stream_rejects_oversized_response() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // 单块正文 > 4 MiB 上限。
+        let huge = "a".repeat(crate::ai::http::MAX_BODY_BYTES + 1024);
+        let _server = spawn_mock_server(listener, move |mut stream| {
+            stream.write_all(SSE_OK.as_bytes()).unwrap();
+            let chunk =
+                format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{huge}\"}}}}]}}\n\n");
+            stream.write_all(chunk.as_bytes()).unwrap();
+        });
+        let msgs = vec![ChatMessage::text("user", "ping")];
+        let base = format!("http://{}/v1", addr);
+        let err = tauri::async_runtime::block_on(chat_stream(stream_params(&base, &msgs), |_| {}))
+            .unwrap_err();
+        assert!(err.to_string().contains("响应过大"), "got {err:?}");
     }
 }
