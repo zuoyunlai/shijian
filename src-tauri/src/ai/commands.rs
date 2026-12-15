@@ -672,7 +672,7 @@ pub fn note_send_gate(record: &NoteRecord, allow_encrypted: bool) -> Result<(), 
 }
 
 /// 调用聊天接口，`api_key` 为空（如 Ollama）时不带鉴权头。
-async fn send_chat(
+pub(super) async fn send_chat(
     role: &AiRoleConfig,
     key: &Option<AiKey>,
     messages: &[ChatMessage],
@@ -751,7 +751,7 @@ async fn send_chat_with_tools(
 }
 
 /// 一条便签是否允许进入 RAG 检索结果（与普通上下文同一道安全闸门）。
-fn rag_allowed(record: &NoteRecord, allow_encrypted: bool) -> bool {
+pub(super) fn rag_allowed(record: &NoteRecord, allow_encrypted: bool) -> bool {
     !record.locked
         && !super::is_blocked_secret(record)
         && (!record.encrypted || allow_encrypted)
@@ -1097,10 +1097,6 @@ pub async fn ai_extract_todos(
     })
 }
 
-/// 一次批量扫描默认检查多少条便签。
-const SCAN_DEFAULT: usize = 12;
-/// 一次批量扫描最多检查多少条便签：每次都是一次计费请求，必须封顶。
-const SCAN_MAX: usize = 30;
 /// 正文至少这么长才值得为它发一次请求。
 const SCAN_MIN_CHARS: usize = 20;
 /// 便签里已经有这么多条未完成任务就跳过：作者自己会拆，不必 AI 再补。
@@ -1109,7 +1105,7 @@ const SCAN_MAX_OPEN_TASKS: usize = 5;
 /// 扫描最近更新的便签，抽出「写着要做、但没有写成任务行」的隐含待办。
 ///
 /// 只产出候选，不写库：哪一条真的要做，由用户在候选列表里点「接受」。
-/// 顺序逐条调用而不是并发：一次扫描就是 N 次计费请求，宁可慢也不要被限流。
+/// 挑目标、限流与失败计数都交给 [`super::scan`] 的统一通路。
 #[tauri::command]
 pub async fn ai_scan_todos(
     state: State<'_, AppState>,
@@ -1125,68 +1121,48 @@ pub async fn ai_scan_todos(
         let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         (cfg, key, ai.allow_encrypted)
     };
-    let limit = limit.unwrap_or(SCAN_DEFAULT).clamp(1, SCAN_MAX);
-    // 多取几倍候选：正文太短或任务已够多的便签会被跳过，不能占满名额。
-    let targets = {
-        let core = crate::lock(&state.core);
-        pick_scan_targets(&core, limit.saturating_mul(4))
-    };
+    let outcome = super::scan::run(
+        &state,
+        &cfg,
+        &key,
+        allow_encrypted,
+        super::scan::ScanTask {
+            limit: limit
+                .unwrap_or(super::scan::SCAN_DEFAULT)
+                .clamp(1, super::scan::SCAN_MAX),
+            // 密钥便签本来就不外发，巡检它们没有意义。
+            include_secret: false,
+            worth: worth_scanning,
+            prompt: prompt::todos_messages,
+            parse: prompt::parse_todos,
+            // 便签里已经写着同一件事的，不必再建议一次。
+            keep: todo_not_already_written,
+            temperature: 0.2,
+            max_tokens: 800,
+        },
+    )
+    .await;
 
-    let mut reply = ScanTodosReply::default();
-    let mut scanned = 0usize;
-    for rel_path in targets {
-        if scanned >= limit {
-            break;
-        }
-        // 锁内取正文并判定能不能发出去；await 期间不持锁。
-        let note = {
-            let core = crate::lock(&state.core);
-            core.get(&rel_path).ok().and_then(|record| {
-                (rag_allowed(&record, allow_encrypted) && worth_scanning(&record.body))
-                    .then(|| (record.note.source_title.clone(), record.body.clone()))
+    Ok(ScanTodosReply {
+        candidates: outcome
+            .candidates
+            .into_iter()
+            .map(|hit| TodoCandidate {
+                rel_path: hit.rel_path,
+                title: hit.title,
+                text: hit.item.text,
+                due: hit.item.due,
             })
-        };
-        let Some((title, body)) = note else {
-            reply.skipped += 1;
-            continue;
-        };
-        scanned += 1;
-        reply.scanned += 1;
-        let messages = prompt::todos_messages(title.as_deref(), &body);
-        let todos = match send_chat(&cfg, &key, &messages, 0.2, 800).await {
-            Ok(chat) => prompt::parse_todos(&chat.content).unwrap_or_default(),
-            // 单条失败不中断整轮：其余便签照常扫。
-            Err(_) => {
-                reply.failed += 1;
-                continue;
-            }
-        };
-        let existing = task_texts(&body);
-        for todo in todos {
-            if existing.contains(&normalize_task(&todo.text)) {
-                continue;
-            }
-            reply.candidates.push(TodoCandidate {
-                rel_path: rel_path.clone(),
-                title: super::display_title(title.as_deref()).to_string(),
-                text: todo.text,
-                due: todo.due,
-            });
-        }
-    }
-    Ok(reply)
+            .collect(),
+        scanned: outcome.scanned,
+        skipped: outcome.skipped,
+        failed: outcome.failed,
+    })
 }
 
-/// 从索引里挑出候选便签：最近更新的在前，密钥便签永远不参与。
-fn pick_scan_targets(core: &crate::core::Core, limit: usize) -> Vec<String> {
-    core.index
-        .list_all()
-        .into_iter()
-        .filter(|note| note.category != "Secret")
-        .filter(|note| !note.rel_path.is_empty())
-        .take(limit)
-        .map(|note| note.rel_path)
-        .collect()
+/// 便签正文里还没有这条任务（比对时忽略行尾 `@date`）。
+fn todo_not_already_written(body: &str, todo: &prompt::ExtractedTodo) -> bool {
+    !task_texts(body).contains(&normalize_task(&todo.text))
 }
 
 /// 正文够长、且已有未完成任务不多，才值得为它发一次请求。
