@@ -2,9 +2,17 @@
 
 use crate::core::{Core, NoteRecord};
 
-use super::context::MAX_NOTE_CHARS;
 #[cfg(test)]
 use super::vector;
+
+/// 每块正文的最大字符数。整篇长便签只取一个向量会让后半段几乎不出现在
+/// 检索结果里；按块建向量后，命中的是具体段落而不是整篇的「平均主题」。
+pub const CHUNK_CHARS: usize = 800;
+/// 相邻块之间保留的重叠字符数，避免一个跨段的句子被切开后两边都检索不到。
+pub const CHUNK_OVERLAP: usize = 100;
+/// 单条便签参与分块索引的最大字符数。远超正常便签长度，只是防止极端文件
+/// 把一次索引变成几百次嵌入请求。
+pub const MAX_INDEX_CHARS: usize = 48_000;
 
 /// `provider|normalized-base-url|model`：向量按此键隔离，换模型后旧向量不会
 /// 混入搜索结果。
@@ -17,9 +25,81 @@ pub fn model_key(provider: &str, base_url: &str, model: &str) -> String {
     )
 }
 
-/// 可索引的明文便签：`(rel_path, body)`。加密便签、未加密密钥便签与空白正文
-/// 均被跳过，正文截断到 [`MAX_NOTE_CHARS`]。
-pub fn indexable(core: &Core) -> Vec<(String, String)> {
+/// 一条待索引便签及其按块切好的正文。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChunkCandidate {
+    pub rel_path: String,
+    pub chunks: Vec<String>,
+}
+
+/// 把正文切成带少量重叠的块。
+///
+/// 切点优先落在段落/换行处，其次句末标点，再其次空白；都没有时硬切。
+/// 纯空白文本不产生块；短文本保持单块且内容不变（因此短便签的检索行为与
+/// 整篇向量时代一致）。
+pub fn chunk_text(body: &str) -> Vec<String> {
+    let chars: Vec<char> = body.chars().take(MAX_INDEX_CHARS).collect();
+    if chars.is_empty() || chars.iter().all(|c| c.is_whitespace()) {
+        return Vec::new();
+    }
+    if chars.len() <= CHUNK_CHARS {
+        let text = chars.iter().collect::<String>().trim().to_string();
+        return if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![text]
+        };
+    }
+
+    let mut chunks: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    while start < chars.len() {
+        let hard_end = (start + CHUNK_CHARS).min(chars.len());
+        let split = if hard_end == chars.len() {
+            hard_end
+        } else {
+            split_point(&chars, start, hard_end)
+        };
+        let text: String = chars[start..split].iter().collect();
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            chunks.push(trimmed.to_string());
+        }
+        if split >= chars.len() {
+            break;
+        }
+        let next = split.saturating_sub(CHUNK_OVERLAP);
+        start = if next > start { next } else { split };
+    }
+    chunks
+}
+
+/// 在 `[start + 2/3*CHUNK_CHARS, hard_end]` 里从后往前找最自然的切点。
+fn split_point(chars: &[char], start: usize, hard_end: usize) -> usize {
+    let min = start + (CHUNK_CHARS * 2) / 3;
+    let mut line = None;
+    let mut sentence = None;
+    let mut space = None;
+    for i in (min..hard_end).rev() {
+        let ch = chars[i];
+        if ch == '\n' {
+            // 保留换行自身，下一块从后面开始；重叠由调用方负责。
+            if i > min && chars[i - 1] == '\n' {
+                return i + 1;
+            }
+            line.get_or_insert(i + 1);
+        } else if matches!(ch, '。' | '！' | '？' | '.' | '!' | '?' | '；' | ';') {
+            sentence.get_or_insert(i + 1);
+        } else if ch.is_whitespace() {
+            space.get_or_insert(i + 1);
+        }
+    }
+    line.or(sentence).or(space).unwrap_or(hard_end)
+}
+
+/// 可索引的明文便签：加密便签、未加密密钥便签与空白正文均被跳过；
+/// 每条便签的正文按 [`chunk_text`] 切块。
+pub fn indexable(core: &Core) -> Vec<ChunkCandidate> {
     core.index
         .list_all()
         .into_iter()
@@ -28,9 +108,16 @@ pub fn indexable(core: &Core) -> Vec<(String, String)> {
                 && !super::is_blocked_secret_indexed(indexed)
                 && !indexed.note.body.trim().is_empty()
         })
-        .map(|indexed| {
-            let body: String = indexed.note.body.chars().take(MAX_NOTE_CHARS).collect();
-            (indexed.rel_path, body)
+        .filter_map(|indexed| {
+            let chunks = chunk_text(&indexed.note.body);
+            if chunks.is_empty() {
+                None
+            } else {
+                Some(ChunkCandidate {
+                    rel_path: indexed.rel_path,
+                    chunks,
+                })
+            }
         })
         .collect()
 }
@@ -71,7 +158,6 @@ pub fn hit_visible(record: &NoteRecord) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::context::MAX_NOTE_CHARS;
     use super::*;
     use crate::core::Core;
 
@@ -104,9 +190,8 @@ mod tests {
 
         let notes = indexable(&core);
         assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].0, alpha.rel_path);
-        assert_eq!(notes[0].1, "alpha");
-        assert!(notes[0].1.chars().count() <= MAX_NOTE_CHARS);
+        assert_eq!(notes[0].rel_path, alpha.rel_path);
+        assert_eq!(notes[0].chunks, vec!["alpha"]);
     }
 
     #[test]
@@ -143,20 +228,83 @@ mod tests {
 
         let notes = indexable(&core);
         assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].0, plain.rel_path);
-        assert!(!notes.iter().any(|(rel, _)| *rel == token.rel_path));
-        assert!(!notes.iter().any(|(rel, _)| *rel == marked.rel_path));
-        assert!(!notes.iter().any(|(rel, _)| *rel == overridden.rel_path));
+        assert_eq!(notes[0].rel_path, plain.rel_path);
+        assert!(
+            !notes
+                .iter()
+                .any(|candidate| candidate.rel_path == token.rel_path)
+        );
+        assert!(
+            !notes
+                .iter()
+                .any(|candidate| candidate.rel_path == marked.rel_path)
+        );
+        assert!(
+            !notes
+                .iter()
+                .any(|candidate| candidate.rel_path == overridden.rel_path)
+        );
     }
 
     #[test]
-    fn indexable_truncates_long_bodies() {
+    fn long_bodies_are_split_into_overlapping_chunks() {
+        let body: String = (0..200)
+            .map(|i| format!("第{i}段文字。\n"))
+            .collect::<String>();
+        let chunks = chunk_text(&body);
+        assert!(
+            chunks.len() > 2,
+            "expected multiple chunks, got {}",
+            chunks.len()
+        );
+        assert!(
+            chunks
+                .iter()
+                .all(|chunk| chunk.chars().count() <= CHUNK_CHARS)
+        );
+        // The tail of the note survives: chunking exists so long notes are not
+        // reduced to their first few paragraphs.
+        assert!(chunks.last().unwrap().contains("第199段"));
+        // Adjacent chunks overlap so a sentence across the cut is not lost.
+        let first_lines: Vec<&str> = chunks[0].lines().collect();
+        let overlap_line = first_lines[first_lines.len() - 1];
+        assert!(chunks[1].contains(overlap_line));
+    }
+
+    #[test]
+    fn whitespace_only_bodies_have_no_chunks() {
+        assert!(chunk_text(" \n\t ").is_empty());
+        assert_eq!(chunk_text("  hello  "), vec!["hello".to_string()]);
+    }
+
+    #[test]
+    fn indexable_keeps_the_whole_long_note_as_chunks() {
         let (_d, mut core) = temp_core();
-        core.create(Some("x".repeat(MAX_NOTE_CHARS + 50)), None)
-            .unwrap();
+        // 20k chars is well past the old 6k truncation and must all be indexed.
+        core.create(Some("x".repeat(20_000)), None).unwrap();
         let notes = indexable(&core);
         assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].1.chars().count(), MAX_NOTE_CHARS);
+        assert!(notes[0].chunks.len() > 1);
+        let covered: usize = notes[0].chunks.iter().map(|c| c.chars().count()).sum();
+        assert!(covered >= 20_000);
+    }
+
+    #[test]
+    fn indexable_caps_extremely_long_notes() {
+        let (_d, mut core) = temp_core();
+        core.create(Some("y".repeat(MAX_INDEX_CHARS + 5000)), None)
+            .unwrap();
+        let notes = indexable(&core);
+        // The input is capped at MAX_INDEX_CHARS; overlapping chunks may sum to
+        // more than that, but the number of chunks stays bounded.
+        let max_chunks = MAX_INDEX_CHARS / (CHUNK_CHARS - CHUNK_OVERLAP) + 2;
+        assert!(notes[0].chunks.len() <= max_chunks);
+        assert!(
+            notes[0]
+                .chunks
+                .iter()
+                .all(|c| c.chars().count() <= CHUNK_CHARS)
+        );
     }
 
     #[test]

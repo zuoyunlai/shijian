@@ -63,12 +63,14 @@ impl Core {
             .map(|loaded_note| {
                 loaded_paths.insert(loaded_note.rel_path.clone());
                 let mut note = loaded_note.note;
-                // Encrypted bodies never reach SQLite, not even in a rebuild:
-                // the row keeps its metadata and a per-note sentinel hash so
-                // masked notes are not all seen as the same content.
+                // Encrypted bodies never reach the text columns of SQLite, not
+                // even in a rebuild: the row keeps its metadata, the ciphertext
+                // in its own columns, and a per-note sentinel hash so masked
+                // notes are not all seen as the same content. Keeping the
+                // ciphertext is what lets an unlock rebuild the search cache
+                // without reading the file again.
                 if note.encrypted {
                     let sentinel = format!("encrypted:{}", loaded_note.rel_path);
-                    note.body.clear();
                     return (
                         loaded_note.rel_path,
                         note,
@@ -101,6 +103,15 @@ impl Core {
         if preserve_unreadable && !skipped.is_empty() {
             let skipped_paths: HashSet<&str> =
                 skipped.iter().map(|file| file.rel_path.as_str()).collect();
+            // A row whose file cannot be read right now still owns the
+            // ciphertext indexed earlier; a rebuild must not drop it, or the
+            // note would become unsearchable after the next unlock.
+            let preserved_encrypted: HashMap<String, crate::index::EncryptedRow> = self
+                .index
+                .encrypted_rows()
+                .into_iter()
+                .map(|row| (row.rel_path.clone(), row))
+                .collect();
             // Only files that still exist but could not be read this round
             // keep their row. A row whose file is gone (deleted or renamed
             // outside the app) must not survive.
@@ -108,6 +119,21 @@ impl Core {
                 if loaded_paths.contains(&indexed.rel_path)
                     || !skipped_paths.contains(indexed.rel_path.as_str())
                 {
+                    continue;
+                }
+                if indexed.note.encrypted {
+                    let rel_path = indexed.rel_path;
+                    let mut note = indexed.note;
+                    if let Some(encrypted) = preserved_encrypted.get(&rel_path) {
+                        note.body.clone_from(&encrypted.ciphertext);
+                        note.crypto = Some(NoteCrypto {
+                            alg: encrypted.alg.clone(),
+                            nonce: encrypted.nonce.clone(),
+                            aad_version: encrypted.aad_version,
+                        });
+                    }
+                    let sentinel = format!("encrypted:{rel_path}");
+                    rows.push((rel_path, note, "secret".to_owned(), String::new(), sentinel));
                     continue;
                 }
                 // The unreadable file may be a secret note whose plaintext the
@@ -254,15 +280,14 @@ impl Core {
         // WAL after the masking write; flush it once the note became a secret.
         let had_body = withheld && self.index.row_has_body(rel);
         let ok = if note.encrypted {
-            // R11: ciphertext bodies never reach SQLite. The metadata stays
-            // searchable (titles, source); Task 7 adds the unlocked in-memory
-            // index that lets search cover decrypted bodies. A per-note
-            // sentinel hash keeps masked rows out of content-duplicate groups
-            // (a shared empty hash would make them all look identical).
-            let mut masked = note.clone();
-            masked.body.clear();
+            // The index keeps the *ciphertext* (`body_enc`) and leaves the text
+            // columns empty, so nothing readable lands in SQLite while an
+            // unlocked session can still rebuild its searchable text from the
+            // row. A per-note sentinel hash keeps these rows out of
+            // content-duplicate groups (a shared empty hash would make them all
+            // look identical).
             let sentinel = format!("encrypted:{rel}");
-            self.index.upsert(rel, &masked, "secret", "", &sentinel)
+            self.index.upsert(rel, note, "secret", "", &sentinel)
         } else if withheld {
             // Same masking for "filed as a secret but not encrypted": the
             // category is a user promise the index must not quietly break.
@@ -368,17 +393,47 @@ impl Core {
             .map_err(|err| anyhow::anyhow!("解密便签失败：{err}"))
     }
 
-    /// Rebuilds the unlocked plaintext cache from disk; empty while locked.
+    /// Rebuilds the unlocked plaintext cache from the index; empty while locked.
+    ///
+    /// This is the "temporary index" of the unlocked session: the ciphertext
+    /// stored in the index is decrypted with the vault key, so unlocking no
+    /// longer parses the whole library from disk. A row without usable
+    /// ciphertext falls back to its file, which is the truth.
     pub(super) fn populate_decrypted(&mut self) {
         self.decrypted.clear();
         if !self.vault.is_unlocked() {
             return;
         }
-        let (loaded, _skipped) = self.store.load_all();
-        for LoadedNote { rel_path, note } in loaded {
-            if note.encrypted {
-                self.cache_decrypted(&rel_path, &note);
+        for row in self.index.encrypted_rows() {
+            let rel_path = row.rel_path;
+            let note = Note {
+                id: row.note_id,
+                encrypted: true,
+                crypto: Some(NoteCrypto {
+                    alg: row.alg,
+                    nonce: row.nonce,
+                    aad_version: row.aad_version,
+                }),
+                body: row.ciphertext,
+                ..Default::default()
+            };
+            match self.decrypt_note_body(&note) {
+                Ok(text) => {
+                    self.decrypted.insert(rel_path, text);
+                }
+                Err(_) => self.cache_decrypted_from_disk(&rel_path),
             }
+        }
+    }
+
+    /// Fallback for a row whose ciphertext cannot be decrypted: read the file
+    /// and let the normal per-note path decide (it removes the entry again when
+    /// the file is unreadable or no longer encrypted).
+    fn cache_decrypted_from_disk(&mut self, rel: &str) {
+        if let Ok(note) = self.store.load(rel)
+            && note.encrypted
+        {
+            self.cache_decrypted(rel, &note);
         }
     }
 

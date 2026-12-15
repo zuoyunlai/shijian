@@ -103,6 +103,25 @@ describe("Markdown XSS & protocol hardening (P0-1)", () => {
     expect(html).toContain(`<img src="${dataUrl}" alt="pic">`);
   });
 
+  it("renders [[wikilinks]] as internal anchors with optional aliases", () => {
+    const html = renderMarkdownWith(
+      "见 [[会议记录]] 与 [[Target Note|别名]]",
+      () => "",
+    );
+    expect(html).toContain('class="wikilink"');
+    expect(html).toContain(
+      'href="#wikilink:%E4%BC%9A%E8%AE%AE%E8%AE%B0%E5%BD%95"',
+    );
+    expect(html).toContain(">会议记录</a>");
+    expect(html).toContain(
+      'href="#wikilink:Target%20Note"',
+    );
+    expect(html).toContain(">别名</a>");
+    // No target=_blank on internal links.
+    const wiki = html.slice(html.indexOf("wikilink"), html.indexOf("</a>"));
+    expect(wiki).not.toContain("target=");
+  });
+
   it("strips disallowed tags and attributes directly in sanitizeRenderedHtml", () => {
     const dirty =
       '<p onclick="evil()">ok</p><svg onload="x()"></svg><img src="data:image/svg+xml;base64,AAA" alt="svg">';

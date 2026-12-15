@@ -345,6 +345,26 @@ fn start_auto_lock_thread(app: AppHandle) {
     });
 }
 
+/// Prunes `.history` once an hour while the app runs.
+///
+/// Startup covers a machine that was off for weeks; this covers a long session.
+/// A failed pass is silent: retention is housekeeping and must never interrupt
+/// the user or the save path that produced the versions.
+fn start_history_purge_thread(app: AppHandle) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3_600));
+            let Some(state) = app.try_state::<AppState>() else {
+                return;
+            };
+            let dropped = crate::lock(&state.core).purge_history();
+            if dropped > 0 {
+                eprintln!("已按保留规则清理 {dropped} 个历史版本");
+            }
+        }
+    });
+}
+
 /// Enable or disable launch-at-login, surfacing a readable error.
 pub(crate) fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
     let manager = app.autolaunch();
@@ -683,17 +703,19 @@ pub fn run() {
                 eprintln!("允许附件目录访问失败：{err}");
             }
             migrate_legacy_index();
-            let core = Core::open(&root, &index_path()).map_err(|err| err.to_string())?;
+            let mut core = Core::open(&root, &index_path()).map_err(|err| err.to_string())?;
+            core.set_filename_template(&settings.note_filename_template);
             // Opt-in trash retention: 0 keeps everything forever.
-            let purged_trash = {
-                let mut core = core;
-                let purged = core.purge_old_trash(u64::from(settings.trash_purge_days));
-                if purged > 0 {
-                    eprintln!("已按保留期清理 {purged} 条回收站便签");
-                }
-                core
-            };
-            let mut core = purged_trash;
+            let purged = core.purge_old_trash(u64::from(settings.trash_purge_days));
+            if purged > 0 {
+                eprintln!("已按保留期清理 {purged} 条回收站便签");
+            }
+            // Version history is pruned on the same schedule as the trash:
+            // once at startup and then hourly (see `start_history_purge_thread`).
+            let dropped_versions = core.purge_history();
+            if dropped_versions > 0 {
+                eprintln!("已按保留规则清理 {dropped_versions} 个历史版本");
+            }
             // Run once at startup: files may have been dropped into `inbox/`
             // while the app was closed. The watcher handles later arrivals.
             let inbox_report = core.import_inbox(crate::core::INBOX_STABLE_AGE);
@@ -820,6 +842,7 @@ pub fn run() {
             capture::start_tracker();
 
             start_auto_lock_thread(handle);
+            start_history_purge_thread(app.handle().clone());
             session::start(app.handle());
 
             Ok(())
@@ -867,9 +890,15 @@ pub fn run() {
             commands::list_trash,
             commands::restore_note,
             commands::purge_trash_entry,
+            commands::note_history,
+            commands::note_history_read,
+            commands::note_history_delete,
+            commands::note_history_clear,
             commands::search_notes,
+            commands::resolve_note_link,
             commands::review_digest,
             commands::review_mark_opened,
+            commands::review_snooze,
             commands::notify_due_todo,
             commands::duplicate_groups,
             commands::vault_status,

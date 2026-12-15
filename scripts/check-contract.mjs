@@ -88,6 +88,7 @@ const aiCommands = readFileSync(
 const settingsRs = readFileSync(join(root, "src-tauri/src/settings.rs"), "utf8");
 const sntRs = readFileSync(join(root, "src-tauri/src/import/snt.rs"), "utf8");
 const reviewRs = readFileSync(join(root, "src-tauri/src/core/review.rs"), "utf8");
+const historyRs = readFileSync(join(root, "src-tauri/src/core/history.rs"), "utf8");
 const commandsRs = readFileSync(join(root, "src-tauri/src/commands.rs"), "utf8");
 const lanRs = readFileSync(join(root, "src-tauri/src/lan/mod.rs"), "utf8");
 const libRs = readFileSync(join(root, "src-tauri/src/lib.rs"), "utf8");
@@ -103,12 +104,15 @@ const pairs = [
   { name: "ScanResult", source: coreRs },
   { name: "NotePatch", source: coreRs },
   { name: "TrashEntry", source: coreRs, rustName: "TrashEntryDto" },
+  { name: "NoteVersion", source: historyRs },
+  { name: "NoteVersionContent", source: historyRs },
   { name: "ScanHealth", source: coreRs, rustName: "ScanHealthDto" },
   { name: "AppSettings", source: settingsRs },
   { name: "AiSettings", source: settingsRs },
   { name: "AiRoleSettings", source: settingsRs },
   { name: "AiStatus", source: aiCommands },
   { name: "AiReply", source: aiCommands },
+  { name: "NoteCitation", source: aiCommands },
   { name: "OrganizeReply", source: aiCommands },
   { name: "TodosReply", source: aiCommands },
   { name: "ClassifyReply", source: aiCommands },
@@ -125,6 +129,10 @@ const pairs = [
   { name: "ReviewCaptured", source: reviewRs },
   { name: "ReviewTodo", source: reviewRs },
   { name: "ReviewOlder", source: reviewRs },
+  { name: "WeeklyDigest", source: reviewRs },
+  { name: "WeeklyCategory", source: reviewRs },
+  { name: "WeeklySource", source: reviewRs },
+  { name: "ReviewHistoryEntry", source: reviewRs },
   { name: "LanStatus", source: lanRs },
 ];
 

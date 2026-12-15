@@ -18,9 +18,13 @@ impl Core {
         let category = indexed.category.clone();
         let withheld = body_withheld(&indexed.note, &category);
         let mut record = if indexed.note.encrypted {
-            // The index never stores `crypto.nonce`; encrypted rows are
-            // completed from their file.
-            self.record_from_disk(&indexed.rel_path).ok()?
+            // An encrypted row is self-sufficient now: metadata from the index,
+            // plaintext from the unlocked cache (`record` returns a locked,
+            // empty body while the vault is locked). The file is only a
+            // fallback for a cold cache, e.g. a body that failed to decrypt.
+            self.record(indexed.rel_path.clone(), indexed.note.clone())
+                .or_else(|_| self.record_from_disk(&indexed.rel_path))
+                .ok()?
         } else if withheld {
             // Neither does it store the body of a note filed as a secret; the
             // file (plaintext, no vault involved) is the truth. If the file is
@@ -36,6 +40,20 @@ impl Core {
             record.category = category;
         }
         Some(record)
+    }
+
+    /// Resolves a `[[wikilink]]` target to a note path, if the note exists.
+    pub fn resolve_wikilink(&self, target: &str) -> Option<String> {
+        self.index.find_note_link(target)
+    }
+
+    /// Record for one path, preferring the index row (self-sufficient for an
+    /// encrypted note) and falling back to the file when the row is missing.
+    fn record_for_path(&self, rel: &str) -> Option<NoteRecord> {
+        self.index
+            .get(rel)
+            .and_then(|indexed| self.indexed_record(indexed))
+            .or_else(|| self.record_from_disk(rel).ok())
     }
 
     pub fn search(&self, q: &str) -> Vec<NoteRecord> {
@@ -76,7 +94,7 @@ impl Core {
                     continue;
                 }
                 if body.to_lowercase().contains(&needle)
-                    && let Ok(record) = self.record_from_disk(rel)
+                    && let Some(record) = self.record_for_path(rel)
                 {
                     records.push(record);
                 }

@@ -1,5 +1,147 @@
 use super::*;
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+
+/// Default filename template: keeps the historical `<ULID>.md` path.
+pub const DEFAULT_FILENAME_TEMPLATE: &str = "{id}";
+const MAX_FILENAME_STEM_CHARS: usize = 96;
+
+/// Renders a new note's file stem (without `.md`) from the configured template.
+///
+/// Supported tokens: `{id}` (ULID), `{date}` (local `YYYY-MM-DD`), `{time}`
+/// (local `HHmm`) and `{slug}`/`{title}` (a short slug from the note title or
+/// first body line). Unsafe characters are replaced and invalid/empty results
+/// fall back to the note id, so a template can never escape `notes/` or produce
+/// a Windows device name.
+pub fn render_note_stem(
+    template: &str,
+    id: &str,
+    body: &str,
+    title: Option<&str>,
+    now: Timestamp,
+    tz: &TimeZone,
+) -> String {
+    let template = if template.trim().is_empty() {
+        DEFAULT_FILENAME_TEMPLATE
+    } else {
+        template.trim()
+    };
+    let zoned = now.to_zoned_datetime(tz.clone());
+    let date = zoned.date();
+    let time = zoned.time();
+    let date_text = format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day());
+    let time_text = format!("{:02}{:02}", time.hour(), time.minute());
+    let slug = slug_from(body, title);
+    let rendered = template
+        .replace("{id}", id)
+        .replace("{date}", &date_text)
+        .replace("{time}", &time_text)
+        .replace("{slug}", &slug)
+        .replace("{title}", &slug);
+    let rendered = rendered
+        .strip_suffix(".md")
+        .or_else(|| rendered.strip_suffix(".MD"))
+        .unwrap_or(&rendered);
+
+    let mut stem = String::new();
+    for ch in rendered.chars() {
+        if stem.chars().count() >= MAX_FILENAME_STEM_CHARS {
+            break;
+        }
+        if ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            stem.push(ch);
+        } else if !stem.ends_with('-') {
+            stem.push('-');
+        }
+    }
+    let stem = stem
+        .trim_matches(|ch: char| ch == '-' || ch == '.' || ch == ' ')
+        .to_string();
+    if stem.is_empty() || stem == "." || stem == ".." {
+        return id.to_string();
+    }
+    if !crate::store::is_safe_note_filename(&format!("{stem}.md")) {
+        return id.to_string();
+    }
+    stem
+}
+
+/// A short filename slug from an explicit title or the first body line.
+fn slug_from(body: &str, title: Option<&str>) -> String {
+    let line = title
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            body.lines()
+                .map(|line| line.trim())
+                .find(|line| !line.is_empty())
+        })
+        .unwrap_or("");
+    let line = line
+        .trim_start_matches(['#', '>', '-', '*', ' ', '\t'])
+        .trim();
+    let mut slug = String::new();
+    let mut last_dash = false;
+    let mut count = 0usize;
+    for ch in line.chars() {
+        if count >= 40 {
+            break;
+        }
+        if ch.is_alphanumeric() || ch == '_' {
+            slug.push(ch);
+            last_dash = false;
+            count += 1;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+            count += 1;
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() { "note".into() } else { slug }
+}
+
+impl Core {
+    /// Sets the filename template used by subsequently created notes.
+    pub fn set_filename_template(&mut self, template: &str) {
+        self.filename_template = if template.trim().is_empty() {
+            DEFAULT_FILENAME_TEMPLATE.to_string()
+        } else {
+            template.trim().to_string()
+        };
+    }
+
+    /// Picks a collision-free `notes/...md` path for a new note.
+    pub(super) fn allocate_note_path(
+        &self,
+        id: &str,
+        body: &str,
+        title: Option<&str>,
+        now: Timestamp,
+    ) -> String {
+        let stem = render_note_stem(
+            &self.filename_template,
+            id,
+            body,
+            title,
+            now,
+            &TimeZone::system(),
+        );
+        let mut rel = format!("notes/{stem}.md");
+        if !self.store.abs_path(&rel).exists() {
+            return rel;
+        }
+        for n in 2..=9999 {
+            rel = format!("notes/{stem}-{n}.md");
+            if !self.store.abs_path(&rel).exists() {
+                return rel;
+            }
+        }
+        self.store.new_note_path(id)
+    }
+}
+
 impl Core {
     /// Opens the store rooted at `root` and the index at `index_path`. An empty
     /// index is rebuilt from the files on disk so pre-existing notes show up.
@@ -31,6 +173,7 @@ impl Core {
             decrypted: HashMap::new(),
             acked: HashSet::new(),
             self_writes: HashMap::new(),
+            filename_template: DEFAULT_FILENAME_TEMPLATE.to_string(),
         };
         // Rows written by an older version can still hold the plaintext of
         // notes filed as secrets. Clear them here rather than only on the next
@@ -185,7 +328,8 @@ impl Core {
             anyhow::bail!("保险箱已锁定");
         }
         let id = ulid::Ulid::generate().to_string();
-        let now = now_rfc3339();
+        let stamp = Timestamp::now();
+        let now = time::rfc3339(stamp);
         let (source_title, source_app) = match source {
             Some(source) => (
                 (!source.title.is_empty()).then_some(source.title),
@@ -193,6 +337,12 @@ impl Core {
             ),
             None => (None, None),
         };
+        let rel_path = self.allocate_note_path(
+            &id,
+            body.as_deref().unwrap_or(""),
+            source_title.as_deref(),
+            stamp,
+        );
         let plaintext = body.unwrap_or_default();
         let mut note = Note {
             id: id.clone(),
@@ -219,7 +369,6 @@ impl Core {
         } else {
             note.body = plaintext;
         }
-        let rel_path = self.store.new_note_path(&id);
         self.store
             .save(&rel_path, &note)
             .with_context(|| format!("write new note {rel_path}"))?;
@@ -245,7 +394,17 @@ impl Core {
         }
 
         let id = ulid::Ulid::generate().to_string();
-        let now = now_rfc3339();
+        let stamp = Timestamp::now();
+        let now = time::rfc3339(stamp);
+        let name_body: String = if source.encrypted {
+            self.decrypt_note_body(&source)
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            source.body.clone()
+        };
+        let rel_path =
+            self.allocate_note_path(&id, &name_body, source.source_title.as_deref(), stamp);
         let mut copy = Note {
             id: id.clone(),
             created: now.clone(),
@@ -285,7 +444,6 @@ impl Core {
             copy.body = source.body;
         }
 
-        let rel_path = self.store.new_note_path(&id);
         self.store
             .save(&rel_path, &copy)
             .with_context(|| format!("write duplicate note {rel_path}"))?;
@@ -302,7 +460,13 @@ impl Core {
     /// timestamps and metadata so the original creation time and provenance
     /// survive the import instead of collapsing into "imported today".
     pub fn import_note(&mut self, note: Note) -> Result<NoteRecord> {
-        let rel_path = self.store.new_note_path(&note.id);
+        let stamp = note
+            .created
+            .parse::<Timestamp>()
+            .unwrap_or_else(|_| Timestamp::now());
+        let name_body = if note.encrypted { "" } else { &note.body };
+        let rel_path =
+            self.allocate_note_path(&note.id, name_body, note.source_title.as_deref(), stamp);
         self.store
             .save(&rel_path, &note)
             .with_context(|| format!("write imported note {rel_path}"))?;
@@ -310,5 +474,93 @@ impl Core {
         self.record_write(written);
         self.upsert(&rel_path, &note);
         Ok(NoteRecord::new(rel_path, note))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timestamp(text: &str) -> Timestamp {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn filename_template_renders_local_tokens_and_rejects_unsafe_results() {
+        let now = timestamp("2026-12-15T06:30:00Z");
+        let tz = jiff::tz::offset(8).to_time_zone();
+        assert_eq!(
+            render_note_stem(
+                "{date}-{time}-{slug}",
+                "01ABC",
+                "# 会议记录\n正文",
+                None,
+                now,
+                &tz
+            ),
+            "2026-12-15-1430-会议记录"
+        );
+        assert_eq!(
+            render_note_stem("{id}", "01ABC", "", None, now, &tz),
+            "01ABC"
+        );
+        // Empty template and Windows device names fall back to the stable id.
+        assert_eq!(render_note_stem("", "01ABC", "", None, now, &tz), "01ABC");
+        assert_eq!(
+            render_note_stem("CON", "01ABC", "", None, now, &tz),
+            "01ABC"
+        );
+        // Path separators cannot survive into the file name.
+        let unsafe_stem = render_note_stem("../a\\b", "01ABC", "", None, now, &tz);
+        assert!(!unsafe_stem.contains('/') && !unsafe_stem.contains('\\'));
+        assert!(!unsafe_stem.contains(".."));
+    }
+
+    #[test]
+    fn new_notes_follow_the_template_and_avoid_collisions() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = Core::open(d.path(), &d.path().join("index.sqlite")).unwrap();
+        c.set_filename_template("{date}-{slug}");
+        let first = c.create(Some("hello world".into()), None).unwrap();
+        assert!(first.rel_path.ends_with("-hello-world.md"));
+        let second = c.create(Some("hello world".into()), None).unwrap();
+        assert!(second.rel_path.ends_with("-hello-world-2.md"));
+        assert_ne!(first.note.id, second.note.id);
+        // The id stays in front matter as the stable identity.
+        let loaded = c.get(&second.rel_path).unwrap();
+        assert_eq!(loaded.note.id, second.note.id);
+    }
+
+    #[test]
+    fn resolve_wikilink_matches_stem_title_or_id() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = Core::open(d.path(), &d.path().join("index.sqlite")).unwrap();
+        let rec = c.create(Some("meeting notes".into()), None).unwrap();
+        let id = rec.note.id.clone();
+        c.save(
+            &rec.rel_path,
+            NotePatch {
+                source_title: Some("会议记录".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let stem = rec
+            .rel_path
+            .trim_start_matches("notes/")
+            .trim_end_matches(".md");
+        assert_eq!(
+            c.resolve_wikilink(stem).as_deref(),
+            Some(rec.rel_path.as_str())
+        );
+        assert_eq!(
+            c.resolve_wikilink("会议记录").as_deref(),
+            Some(rec.rel_path.as_str())
+        );
+        assert_eq!(
+            c.resolve_wikilink(&id).as_deref(),
+            Some(rec.rel_path.as_str())
+        );
+        assert_eq!(c.resolve_wikilink("no such note"), None);
     }
 }

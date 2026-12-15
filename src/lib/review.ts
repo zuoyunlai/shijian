@@ -44,8 +44,12 @@ export function hasReviewContent(digest: {
   captured: unknown[];
   todos: unknown[];
   older: unknown[];
+  weekly?: unknown | null;
 }): boolean {
-  return digest.captured.length + digest.todos.length + digest.older.length > 0;
+  return (
+    digest.captured.length + digest.todos.length + digest.older.length > 0 ||
+    digest.weekly != null
+  );
 }
 
 /**

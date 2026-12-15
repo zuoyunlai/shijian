@@ -60,4 +60,13 @@ describe("hasReviewContent", () => {
     expect(hasReviewContent({ captured: [], todos: [1], older: [] })).toBe(true);
     expect(hasReviewContent({ captured: [], todos: [], older: [1] })).toBe(true);
   });
+
+  it("shows the card on weekly review days even with empty blocks", () => {
+    expect(
+      hasReviewContent({ captured: [], todos: [], older: [], weekly: {} }),
+    ).toBe(true);
+    expect(
+      hasReviewContent({ captured: [], todos: [], older: [], weekly: null }),
+    ).toBe(false);
+  });
 });

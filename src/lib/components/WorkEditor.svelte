@@ -9,7 +9,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onDestroy, onMount } from "svelte";
-  import { closeWorkWindow, type NoteRecord } from "#lib/ipc.ts";
+  import { closeWorkWindow, resolveNoteLink, type NoteRecord } from "#lib/ipc.ts";
   import { NoteDraft } from "#lib/note-draft.svelte.ts";
   import {
     markdownPreview,
@@ -21,6 +21,7 @@
   import {
     confirmTranslationNotice,
     dismissTranslation,
+    openWorkWindow,
     retranslate,
     store,
     translateNote,
@@ -223,6 +224,21 @@
     if (next === draft.body) return;
     draft.body = next;
     await draft.flush();
+  }
+
+  /** Resolve a `[[wikilink]]` target and retarget the work window to it. */
+  async function openWikiLink(target: string): Promise<void> {
+    try {
+      const relPath = await resolveNoteLink(target);
+      if (relPath) {
+        await openWorkWindow(relPath);
+        return;
+      }
+    } catch (error) {
+      store.error = error instanceof Error ? error.message : String(error);
+      return;
+    }
+    store.error = t("noteEditor.wikiNotFound", target);
   }
 
   async function requestClose(): Promise<void> {
@@ -533,6 +549,7 @@
           class="preview"
           use:markdownPreview={{
             onToggleTask: (index: number) => void togglePreviewTask(index),
+            onOpenWikiLink: (target: string) => void openWikiLink(target),
           }}
         >
           {@html previewHtml}

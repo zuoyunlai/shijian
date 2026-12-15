@@ -7,7 +7,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { documentDir, join } from "@tauri-apps/api/path";
 import DOMPurify from "dompurify";
-import { Marked } from "marked";
+import { Marked, type TokenizerAndRendererExtension } from "marked";
 import { getSettings, savePastedImage } from "./ipc";
 
 /** Clipboard MIME type -> saved file extension. Anything else is ignored. */
@@ -148,11 +148,15 @@ function stripControlChars(raw: string): string {
   return raw.replace(/[\u0000-\u001f\u007f]/g, "").trim();
 }
 
-/** Allow only http(s) and mailto links; everything else degrades to `#`. */
+/** Allow only http(s), mailto and internal fragment links; everything else degrades to `#`. */
 export function sanitizeLinkHref(raw: string): string {
   const cleaned = stripControlChars(raw);
   if (!cleaned) return "#";
   if (/^(?:https?:\/\/|mailto:)/i.test(cleaned)) {
+    return cleaned;
+  }
+  // Internal preview anchors: "#" plus URL-encoded `[[wikilink]]` targets.
+  if (/^#[A-Za-z0-9%_.!~'()*:@-]*$/.test(cleaned)) {
     return cleaned;
   }
   return "#";
@@ -238,7 +242,15 @@ function configurePurifier(): void {
     if (!(node instanceof Element)) return;
     const tag = node.tagName.toLowerCase();
     if (tag === "a") {
-      const href = sanitizeLinkHref(node.getAttribute("href") ?? "");
+      const rawHref = node.getAttribute("href") ?? "";
+      // Internal wikilinks stay in the app; the preview click handler resolves
+      // them. They must not open in a browser tab.
+      if (node.classList.contains("wikilink") && rawHref.startsWith("#wikilink:")) {
+        node.removeAttribute("target");
+        node.setAttribute("rel", "noopener noreferrer");
+        return;
+      }
+      const href = sanitizeLinkHref(rawHref);
       node.setAttribute("href", href);
       node.setAttribute("target", "_blank");
       node.setAttribute("rel", "noopener noreferrer");
@@ -283,6 +295,37 @@ export function sanitizeRenderedHtml(html: string): string {
 // A private instance so the raw-HTML escape does not leak into other users of
 // the global `marked` singleton.
 const markdownRenderer = new Marked();
+
+/**
+ * Obsidian-style `[[Target]]` / `[[Target|Alias]]` internal links.
+ *
+ * Rendered as safe fragment anchors (`#wikilink:<encoded target>`) rather than
+ * custom protocols or data attributes: DOMPurify accepts fragments, and the
+ * preview click handler resolves the target through the backend index.
+ */
+const wikiLinkExtension: TokenizerAndRendererExtension = {
+  name: "wikiLink",
+  level: "inline",
+  start(src: string) {
+    return src.indexOf("[[");
+  },
+  tokenizer(src: string) {
+    const match = /^\[\[([^\[\]|]+)(?:\|([^\[\]]+))?\]\]/.exec(src);
+    if (!match) return undefined;
+    const target = match[1].trim();
+    if (!target) return undefined;
+    const label = (match[2] ?? match[1]).trim();
+    return { type: "wikiLink", raw: match[0], target, text: label };
+  },
+  renderer(token) {
+    const data = token as unknown as { target?: string; text?: string };
+    const target = String(data.target ?? "");
+    const label = String(data.text ?? target);
+    return `<a class="wikilink" href="#wikilink:${encodeURIComponent(target)}" title="${escapeHtml(target)}">${escapeHtml(label)}</a>`;
+  },
+};
+
+markdownRenderer.use({ extensions: [wikiLinkExtension] });
 markdownRenderer.use({
   renderer: {
     html({ text }) {

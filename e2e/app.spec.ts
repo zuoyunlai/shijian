@@ -38,8 +38,9 @@ function installTauriMock(config: {
   label?: string;
   workNote?: string | null;
   review?: Record<string, unknown>;
+  aiReady?: boolean;
 }) {
-  const { notes, label = "main" } = config;
+  const { notes, label = "main", aiReady = false } = config;
   const workNote =
     config.workNote === undefined
       ? label === "work"
@@ -91,10 +92,11 @@ function installTauriMock(config: {
     locale: "zh",
     autoLockMinutes: 5,
     trashPurgeDays: 0,
+    noteFilenameTemplate: "{id}",
     clipboardClear: true,
     lanCapture: false,
     ai: {
-      enabled: false,
+      enabled: aiReady,
       provider: "deepseek",
       baseUrl: "https://api.deepseek.com/v1",
       model: "deepseek-chat",
@@ -108,13 +110,13 @@ function installTauriMock(config: {
     },
   };
   const aiStatus = {
-    enabled: false,
+    enabled: aiReady,
     provider: "deepseek",
     baseUrl: "https://api.deepseek.com/v1",
     model: "deepseek-chat",
     allowEncrypted: false,
-    keyState: "none",
-    ready: false,
+    keyState: aiReady ? "session" : "none",
+    ready: aiReady,
     vaultLocked: false,
     embeddingReady: false,
     fastReady: false,
@@ -130,6 +132,16 @@ function installTauriMock(config: {
   let callbackId = 100;
   let eventId = 1;
   let nextNote = notes.length;
+  // Mirrors the backend: a version of the previous body is kept on each real
+  // body change, so the history panel has something faithful to list.
+  const versions: Array<{
+    relPath: string;
+    version: string;
+    capturedAt: string;
+    size: number;
+    body: string;
+  }> = [];
+  let versionSeq = 0;
 
   (window as unknown as Record<string, unknown>).__E2E__ = { calls };
 
@@ -195,6 +207,53 @@ function installTauriMock(config: {
           return null;
         case "duplicate_groups":
           return [];
+        case "note_history": {
+          const relPath = String(args.relPath ?? "");
+          return versions
+            .filter((entry) => entry.relPath === relPath)
+            .map(({ version, capturedAt, size }) => ({
+              version,
+              capturedAt,
+              size,
+            }))
+            .reverse();
+        }
+        case "note_history_read": {
+          const found = versions.find(
+            (entry) =>
+              entry.relPath === String(args.relPath ?? "") &&
+              entry.version === String(args.version ?? ""),
+          );
+          if (!found) throw new Error("version not found");
+          return {
+            version: found.version,
+            capturedAt: found.capturedAt,
+            size: found.size,
+            body: found.body,
+            encrypted: false,
+            locked: false,
+          };
+        }
+        case "note_history_delete": {
+          const index = versions.findIndex(
+            (entry) =>
+              entry.relPath === String(args.relPath ?? "") &&
+              entry.version === String(args.version ?? ""),
+          );
+          if (index >= 0) versions.splice(index, 1);
+          return null;
+        }
+        case "note_history_clear": {
+          const relPath = String(args.relPath ?? "");
+          let removed = 0;
+          for (let index = versions.length - 1; index >= 0; index--) {
+            if (versions[index].relPath === relPath) {
+              versions.splice(index, 1);
+              removed += 1;
+            }
+          }
+          return removed;
+        }
         case "clipboard_source":
           return null;
         case "clipboard_excerpt":
@@ -230,7 +289,17 @@ function installTauriMock(config: {
           const found = state.find((entry) => entry.record.relPath === args.relPath);
           if (!found) throw new Error("note not found");
           const patch = (args.patch ?? {}) as Record<string, unknown>;
-          if (typeof patch.body === "string") found.record.body = patch.body;
+          if (typeof patch.body === "string" && patch.body !== found.record.body) {
+            versionSeq += 1;
+            versions.push({
+              relPath: found.record.relPath,
+              version: `v${versionSeq}`,
+              capturedAt: new Date().toISOString(),
+              size: found.record.body.length,
+              body: found.record.body,
+            });
+            found.record.body = patch.body;
+          }
           const now = new Date().toISOString();
           found.record.note.updated = now;
           found.summary.note.updated = now;
@@ -238,6 +307,21 @@ function installTauriMock(config: {
         }
         case "search_notes":
           return [];
+        case "resolve_note_link": {
+          const target = String(args.target ?? "");
+          const match = state.find((entry) => {
+            const stem = entry.record.relPath
+              .split("/")
+              .pop()
+              ?.replace(/\.md$/, "");
+            return (
+              stem === target ||
+              entry.record.note.id === target ||
+              (entry.record.note.sourceTitle ?? "") === target
+            );
+          });
+          return match?.record.relPath ?? null;
+        }
         case "review_digest":
           // Empty by default, so tests that do not care about the review see
           // the plain card list.
@@ -251,10 +335,34 @@ function installTauriMock(config: {
           );
         case "review_mark_opened":
           return null;
+        case "review_snooze":
+          return null;
         case "semantic_search":
           return [];
         case "semantic_update":
           return { indexed: 0, skipped: 1, failed: 0 };
+        case "ai_chat":
+          return {
+            content: "根据你的便签，季度报表在周五前完成 [1]。",
+            usage: { promptTokens: 120, completionTokens: 24 },
+            citations: [],
+            searches: 0,
+            searchFailed: false,
+            skippedLocked: 0,
+            skippedEncrypted: 0,
+            truncated: false,
+            imagesSent: 0,
+            imagesSkipped: 0,
+            imagesSkippedReason: "",
+            noteCitations: [
+              {
+                relPath: "notes/note-000.md",
+                title: "季度报表",
+                snippet: "季度报表在周五前完成",
+              },
+            ],
+            ragMode: "semantic",
+          };
         case "ai_translate": {
           const found = state.find(
             (entry) => entry.record.relPath === args.relPath,
@@ -288,12 +396,14 @@ async function boot(
   label = "main",
   workNote?: string | null,
   review?: Record<string, unknown>,
+  aiReady = false,
 ): Promise<void> {
   await page.addInitScript(installTauriMock, {
     notes,
     label,
     workNote,
     review,
+    aiReady,
   });
   await page.goto("/");
 }
@@ -345,6 +455,48 @@ test("cards use summaries and fetch the full body only when opened", async ({ pa
     .toBe(1);
   // Our own autosave must not be mistaken for an external edit.
   await expect(page.locator(".conflict-bar")).toHaveCount(0);
+});
+
+test("version history keeps the previous body and restores it", async ({
+  page,
+}) => {
+  await boot(page, seedNotes(1));
+  await page.locator(".card .open").first().click();
+  const textarea = page.locator("textarea").first();
+  await expect(textarea).toHaveValue("# Note 0\n\nFull body of note 0.");
+
+  await textarea.fill("改过的一句。");
+  await expect
+    .poll(
+      async () =>
+        (await invoked(page)).filter((call) => call.cmd === "save_note").length,
+      { timeout: 5000 },
+    )
+    .toBe(1);
+
+  await page.locator(".more-trigger").click();
+  await page.getByRole("menuitem", { name: "历史版本" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+
+  const restore = dialog.getByRole("button", { name: "恢复此版本" });
+  await expect(restore).toHaveCount(1);
+  await restore.first().click();
+
+  // Restoring writes the old body through the same save path…
+  await expect
+    .poll(
+      async () =>
+        (await invoked(page)).filter((call) => call.cmd === "save_note").length,
+      { timeout: 5000 },
+    )
+    .toBe(2);
+  await expect(textarea).toHaveValue("# Note 0\n\nFull body of note 0.");
+  // …and keeps the text it replaced, so the restore itself can be undone.
+  await expect(restore).toHaveCount(2);
+
+  await page.getByRole("button", { name: "关闭" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
 test("the list loads the next page on demand", async ({ page }) => {
@@ -701,4 +853,121 @@ test("the daily review card starts collapsed and can be put off", async ({
   // "稍后再看" hides the card for the rest of the local day.
   await card.getByRole("button", { name: "稍后再看" }).click();
   await expect(page.locator(".review")).toHaveCount(0);
+});
+
+test("wikilinks in the preview open the linked note", async ({ page }) => {
+  const notes = seedNotes(2);
+  notes[0].body = "# Note 0\n\nSee [[note-001|next note]].";
+  await boot(page, notes);
+
+  await page.locator(".card .open").first().click();
+  await page.getByRole("button", { name: "预览" }).click();
+  const link = page.locator(".preview a.wikilink");
+  await expect(link).toBeVisible();
+  await expect(link).toHaveText("next note");
+  await link.click();
+  await expect(page.locator("textarea").first()).toHaveValue(
+    "# Note 1\n\nFull body of note 1.",
+  );
+});
+
+test("weekly review shows its stats and snoozes a dormant note for seven days", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  const stamp = "2026-12-15T02:00:00.000Z";
+  const review = {
+    day: "2026-12-15",
+    captured: [],
+    todos: [],
+    older: [
+      {
+        relPath: "notes/note-000.md",
+        preview: "很久以前的便签",
+        category: "note",
+        created: stamp,
+        updated: stamp,
+        pinned: false,
+        categoryOverride: null,
+      },
+    ],
+    weekly: {
+      weekStart: "2026-12-14",
+      weekEnd: "2026-12-20",
+      newCount: 3,
+      categories: [{ category: "note", count: 3 }],
+      topSources: [
+        { source: "Chrome", count: 2 },
+        { source: "", count: 1 },
+      ],
+      completedTodos: 2,
+      awakened: 1,
+      history: [{ day: "2026-12-15", captured: 1, todos: 0 }],
+    },
+  };
+  await boot(page, seedNotes(2), "main", undefined, review);
+
+  const card = page.locator(".review");
+  await expect(card).toBeVisible();
+  // The collapsed header mentions the weekly review too.
+  await expect(card).toContainText("本周回顾");
+  await card.getByRole("button", { name: "今日回顾" }).click();
+
+  const weekly = card.locator(".weekly");
+  await expect(weekly.getByRole("heading", { name: "本周回顾" })).toBeVisible();
+  await expect(weekly).toContainText("2026-12-14 – 2026-12-20");
+  await expect(weekly.locator(".weekly-metrics")).toContainText("3");
+  await expect(weekly.locator(".weekly-metrics")).toContainText("新增");
+  await expect(weekly.locator(".weekly-metrics")).toContainText("完成待办");
+  await expect(weekly).toContainText("Chrome 2");
+  await expect(weekly).toContainText("直接创建 1");
+  await expect(weekly).toContainText("2026-12-15");
+  await expect(weekly).toContainText("1 捕获 · 0 待办");
+  // No horizontal overflow at the 360px panel width.
+  const box = await weekly.evaluate((node) => ({
+    scrollWidth: node.scrollWidth,
+    clientWidth: node.clientWidth,
+  }));
+  expect(box.scrollWidth).toBeLessThanOrEqual(box.clientWidth);
+
+  // Snooze the dormant note: it disappears and the backend is told.
+  await card.getByRole("button", { name: "轻操作" }).click();
+  await card.getByRole("button", { name: "延后 7 天" }).click();
+  await expect(card.getByText("很久以前的便签")).toHaveCount(0);
+  const snooze = (await invoked(page)).find(
+    (call) => call.cmd === "review_snooze",
+  );
+  expect(snooze?.args.relPath).toBe("notes/note-000.md");
+});
+
+test("ask my notes retrieves passages and links the source notes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  const notes = seedNotes(2);
+  notes[0].preview = "季度报表在周五前完成";
+  notes[0].body = "# 季度报表\n\n季度报表在周五前完成。";
+  await boot(page, notes, "main", null, undefined, true);
+
+  await page.getByRole("button", { name: "AI 助手" }).click();
+  await page.getByRole("button", { name: "问我的笔记" }).click();
+  await expect(
+    page.getByText("从全部便签中检索相关片段作答"),
+  ).toBeVisible();
+  await page.getByPlaceholder(/问点什么/).fill("季度报表什么时候完成？");
+  await page.getByPlaceholder(/问点什么/).press("Enter");
+
+  await expect(page.getByText("来源笔记")).toBeVisible();
+  const source = page.getByRole("button", { name: /1\. 季度报表/ });
+  await expect(source).toBeVisible();
+  await expect(page.getByText("已按语义检索相关便签片段")).toBeVisible();
+
+  const chat = (await invoked(page)).find((call) => call.cmd === "ai_chat");
+  expect(chat?.args.rag).toBe(true);
+
+  // Clicking a source opens the note it came from.
+  await source.click();
+  await expect(page.locator("textarea").first()).toHaveValue(
+    "# 季度报表\n\n季度报表在周五前完成。",
+  );
 });

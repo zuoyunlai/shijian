@@ -87,6 +87,8 @@
 
   /** Trash retention in days; 0 keeps trashed notes forever. */
   let trashPurgeDays = $state(0);
+  /** Template for new note file names; `{id}` keeps the default ULID names. */
+  let noteFilenameTemplate = $state("{id}");
 
   /**
    * Whether this is Windows.
@@ -214,6 +216,7 @@
       edge = settings.edge;
       collapseOnBlur = settings.collapseOnBlur;
       alwaysOnTop = settings.alwaysOnTop;
+      noteFilenameTemplate = settings.noteFilenameTemplate?.trim() || "{id}";
       if (settings.locale) {
         setLocale(settings.locale);
       }
@@ -293,6 +296,7 @@
       alwaysOnTop,
       locale: locale.current,
       trashPurgeDays,
+      noteFilenameTemplate: noteFilenameTemplate.trim() || "{id}",
     });
     saving = false;
     saved = ok;
@@ -434,6 +438,22 @@
         </div>
       </div>
     {/if}
+  </section>
+
+  <section class="field">
+    <label class="label" for="note-filename-template">
+      {t("settings.filenameTemplate")}
+    </label>
+    <input
+      id="note-filename-template"
+      class="input"
+      type="text"
+      bind:value={noteFilenameTemplate}
+      spellcheck="false"
+      autocomplete="off"
+      placeholder={"{id}"}
+    />
+    <span class="hint">{t("settings.filenameTemplateHint")}</span>
   </section>
 
   <section class="field">

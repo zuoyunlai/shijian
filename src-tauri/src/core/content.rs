@@ -50,6 +50,35 @@ impl Core {
             });
         }
 
+        // A body change may tick open tasks. Record only the count (path +
+        // timestamp), never the task text, so encrypted notes stay private.
+        // The stored plaintext is computed once: change detection below needs
+        // the same value.
+        let previous: Option<String> = if note.encrypted {
+            self.decrypt_note_body(&note)
+                .ok()
+                .map(|text| text.to_string())
+        } else {
+            Some(note.body.clone())
+        };
+        let body_changed = match (body_update.as_deref(), previous.as_deref()) {
+            (Some(next), Some(old)) => next != old,
+            // A body write we cannot compare against (an encrypted note that no
+            // longer decrypts): keep a copy rather than assume nothing changed.
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        let newly_completed = if body_update.is_some() {
+            previous
+                .as_deref()
+                .zip(body_update.as_deref())
+                .map_or(0, |(old, new)| {
+                    super::review::count_newly_completed(old, new)
+                })
+        } else {
+            0
+        };
+
         // The plaintext of the new body, when encrypted notes need a re-wrap.
         let mut plaintext: Option<String> = None;
         if let Some(new_body) = body_update {
@@ -105,12 +134,23 @@ impl Core {
             note.body = ciphertext;
         }
 
+        // Keep the version that is about to be replaced. Metadata-only edits
+        // (colour, pin, category) leave the body alone and are not versioned:
+        // a snapshot is meant to be "the text before this change".
+        if body_changed {
+            self.snapshot_before_write(rel, &note.id);
+        }
+
         self.store
             .save(rel, &note)
             .with_context(|| format!("write note {rel}"))?;
         let written = self.store.abs_path(rel);
         self.record_write(written);
         self.upsert(rel, &note);
+        if newly_completed > 0 {
+            self.index
+                .record_todo_completions(rel, newly_completed, &note.updated);
+        }
         self.cache_decrypted(rel, &note);
 
         let duplicate = if body_empty || self.acked.contains(rel) {

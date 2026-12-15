@@ -19,6 +19,7 @@ import type {
   ClassifyReply,
   DataDirMode,
   DuplicateInfo,
+  NoteCitation,
   NotePatch,
   NoteRecord,
   NoteSummary,
@@ -36,8 +37,8 @@ import { dismissedReviewDay } from "./review";
 
 export type PanelView = "list" | "timeline" | "todo";
 export type PanelScreen = "notes" | "settings" | "ai";
-/** What the AI chat sends along: nothing, the open note, or the search hits. */
-export type AiContextKind = "none" | "note" | "search";
+/** What the AI chat sends along: nothing, the open note, the search hits, or retrieval across all notes. */
+export type AiContextKind = "none" | "note" | "search" | "notes";
 /** Category filter for the note list; defined in `filter.ts`, re-exported here. */
 export type { CategoryFilter };
 
@@ -55,6 +56,8 @@ export interface AiChatMeta {
   /** Images the model never saw, and why (an i18n key). */
   imagesSkipped: number;
   imagesSkippedReason: string;
+  /** Retrieval mode for "ask my notes": "" off, else semantic / keyword / none. */
+  ragMode: string;
 }
 
 export const store = $state({
@@ -151,6 +154,8 @@ export const store = $state({
     web: false,
     /** Citations of each assistant reply, keyed by its index in `messages`. */
     citations: {} as Record<number, Citation[]>,
+    /** Source notes of each "ask my notes" reply, keyed by its message index. */
+    noteCitations: {} as Record<number, NoteCitation[]>,
     busy: false,
     result: null as OrganizeReply | null,
     /** `relPath` of the note `result` was generated from; guards apply. */

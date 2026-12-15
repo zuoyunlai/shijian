@@ -12,7 +12,7 @@ use super::client::{self, AiError, ChatMessage, Usage};
 use super::config::{self, AiKey, normalize_base_url};
 use super::context::{self, ContextBundle};
 use super::prompt::{self, OrganizeResult};
-use super::{embedding, semantic, translate};
+use super::{embedding, rag, semantic, translate};
 use crate::AppState;
 use crate::core::NoteRecord;
 use crate::settings::{AiRoleConfig, AiRoleKind, AiSettings};
@@ -23,8 +23,10 @@ const USE_CHAT_HINT: &str = "该角色使用通用模型的服务商，请设置
 const EMBEDDING_HINT: &str = "未配置语义检索模型";
 const SEMANTIC_NOTICE_HINT: &str = "请先确认语义索引的外发提示";
 const NOTICE_HINT: &str = "请先确认内容外发提示";
-/// 单次 `/embeddings` 请求最多带这么多条正文。
+/// 单次 `/embeddings` 请求最多带这么多条正文/分块。
 const EMBED_BATCH: usize = 16;
+/// RAG 检索先取这么多分块候选，再按便签去重、限额整理成来源。
+const RAG_CANDIDATE_CHUNKS: usize = 24;
 
 /// Settings 界面看到的 AI 状态。`key_state` 为 `session` / `stored` /
 /// `locked` / `none`。
@@ -54,6 +56,16 @@ pub struct AiStatus {
     pub search_count_supported: bool,
 }
 
+/// 「问我的笔记」引用的一条来源便签。
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteCitation {
+    pub rel_path: String,
+    pub title: String,
+    /// 来源片段的一行摘要，供界面展示；完整片段只在提示词里。
+    pub snippet: String,
+}
+
 /// 对话回复，附带上下文组装时的跳过/截断统计。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +88,10 @@ pub struct AiReply {
     pub images_skipped: usize,
     /// 图片没发出的原因（i18n key）；为空表示没有需要解释的跳过。
     pub images_skipped_reason: String,
+    /// 「问我的笔记」检索到的来源便签；未启用该模式时为空。
+    pub note_citations: Vec<NoteCitation>,
+    /// RAG 检索方式：`none` / `semantic` / `keyword`。
+    pub rag_mode: String,
 }
 
 /// 整理回复：解析成功给出结构化结果，失败只返回原始文本。
@@ -682,8 +698,111 @@ async fn send_chat_with_tools(
     .map_err(|err| err.to_string())
 }
 
+/// 一条便签是否允许进入 RAG 检索结果（与普通上下文同一道安全闸门）。
+fn rag_allowed(record: &NoteRecord, allow_encrypted: bool) -> bool {
+    !record.locked
+        && !super::is_blocked_secret(record)
+        && (!record.encrypted || allow_encrypted)
+        && !record.body.trim().is_empty()
+}
+
+fn rag_candidates_from_chunks(
+    core: &crate::core::Core,
+    hits: Vec<(String, usize, f32)>,
+    allow_encrypted: bool,
+) -> Vec<rag::RagCandidate> {
+    let mut candidates = Vec::new();
+    for (rel_path, chunk, _score) in hits {
+        let Ok(record) = core.get(&rel_path) else {
+            continue;
+        };
+        if !rag_allowed(&record, allow_encrypted) {
+            continue;
+        }
+        candidates.push(rag::RagCandidate {
+            rel_path,
+            title: record.note.source_title,
+            body: record.body,
+            chunk,
+        });
+    }
+    candidates
+}
+
+fn rag_candidates_from_records(
+    records: Vec<NoteRecord>,
+    query: &str,
+    allow_encrypted: bool,
+) -> Vec<rag::RagCandidate> {
+    records
+        .into_iter()
+        .filter(|record| rag_allowed(record, allow_encrypted))
+        .map(|record| rag::RagCandidate {
+            chunk: rag::best_chunk_for_query(&record.body, query),
+            rel_path: record.rel_path,
+            title: record.note.source_title,
+            body: record.body,
+        })
+        .collect()
+}
+
+/// 为「问我的笔记」检索相关片段：优先用 embedding 分块检索；embedding 未配置、
+/// 未确认、不可用或没有结果时退回关键词搜索，保证 Ollama 未启动或未建索引时
+/// 功能仍然可用。返回 `(来源, 模式)`，模式为 `semantic` / `keyword` / `none`。
+async fn retrieve_rag(
+    state: &AppState,
+    ai: &AiSettings,
+    query: Option<&str>,
+) -> (Vec<rag::RagSource>, String) {
+    let Some(query) = query.map(str::trim).filter(|query| !query.is_empty()) else {
+        return (Vec::new(), "none".into());
+    };
+
+    if let Some(embed_cfg) = ai.role(AiRoleKind::Embedding)
+        && ai.notice_accepted(&embed_cfg.provider, &embed_cfg.base_url)
+        && let Ok(key) = resolve_role_key(state, ai, AiRoleKind::Embedding)
+    {
+        let input: String = query.chars().take(context::MAX_NOTE_CHARS).collect();
+        if let Ok(mut vectors) = embedding::embed(
+            &embed_cfg.base_url,
+            &embed_cfg.model,
+            key_secret(&key),
+            &[input],
+        )
+        .await
+            && let Some(query_vector) = vectors.pop().filter(|vector| !vector.is_empty())
+        {
+            let model_key =
+                semantic::model_key(&embed_cfg.provider, &embed_cfg.base_url, &embed_cfg.model);
+            let core = crate::lock(&state.core);
+            let hits = core
+                .index
+                .search_chunks(&model_key, &query_vector, RAG_CANDIDATE_CHUNKS);
+            let candidates = rag_candidates_from_chunks(&core, hits, ai.allow_encrypted);
+            let sources = rag::select_sources(candidates);
+            if !sources.is_empty() {
+                return (sources, "semantic".into());
+            }
+        }
+    }
+
+    let core = crate::lock(&state.core);
+    let records = core.search(query);
+    let candidates = rag_candidates_from_records(records, query, ai.allow_encrypted);
+    let sources = rag::select_sources(candidates);
+    let mode = if sources.is_empty() {
+        "none"
+    } else {
+        "keyword"
+    };
+    (sources, mode.into())
+}
+
 /// 基于选中的便签进行多轮对话。客户端传入的 `system` 消息会被丢弃，统一用
 /// 服务端构造的系统提示，防止绕过“只依据便签回答”的约束。
+///
+/// `rag` 为真时启用「问我的笔记」：按最后一条用户消息在全部便签中检索片段，
+/// 以带编号来源的形式拼进系统提示，并把来源候选随回复返回供界面展示。
 #[tauri::command]
 pub async fn ai_chat(
     state: State<'_, AppState>,
@@ -693,9 +812,11 @@ pub async fn ai_chat(
     extend: Option<bool>,
     // Declare DeepSeek's server-side web tools for this turn.
     web: Option<bool>,
+    // Ask across all notes through retrieval-augmented generation.
+    rag: Option<bool>,
 ) -> Result<AiReply, String> {
     // 同步块内复制 settings/key 并组装上下文，所有 guard 在此释放后再 await。
-    let (cfg, key, bundle) = {
+    let (ai, cfg, key, bundle) = {
         let ai = current_settings(&state);
         require_enabled(&ai)?;
         let cfg = ai
@@ -707,7 +828,7 @@ pub async fn ai_chat(
             let core = crate::lock(&state.core);
             context::build_context(&core, &rel_paths, ai.allow_encrypted)
         };
-        (cfg, key, bundle)
+        (ai, cfg, key, bundle)
     };
 
     if rel_paths.len() == 1 && bundle.notes.is_empty() {
@@ -719,6 +840,12 @@ pub async fn ai_chat(
     // The whole transcript stays on screen; the request only carries the
     // recent part that fits the budget.
     let messages = context::trim_history(messages);
+    let rag_active = rag.unwrap_or(false);
+    let (rag_sources, rag_mode) = if rag_active {
+        retrieve_rag(&state, &ai, search_query.as_deref()).await
+    } else {
+        (Vec::new(), String::new())
+    };
     let kind = crate::ai::capability::search_kind(&cfg.provider, &cfg.base_url, &cfg.model);
     let want_search = web.unwrap_or(false) && kind != crate::ai::capability::SearchKind::None;
 
@@ -755,7 +882,11 @@ pub async fn ai_chat(
     }
 
     let mut request = Vec::with_capacity(messages.len() + 2);
-    request.push(context::system_message(&bundle, extend.unwrap_or(false)));
+    if rag_active {
+        request.push(rag::system_message(&rag_sources, extend.unwrap_or(false)));
+    } else {
+        request.push(context::system_message(&bundle, extend.unwrap_or(false)));
+    }
     request.extend(injected);
     request.extend(
         messages
@@ -816,6 +947,14 @@ pub async fn ai_chat(
     } else {
         reply.citations
     };
+    let note_citations = rag_sources
+        .iter()
+        .map(|source| NoteCitation {
+            rel_path: source.rel_path.clone(),
+            title: source.title.clone(),
+            snippet: source.snippet.clone(),
+        })
+        .collect();
     Ok(AiReply {
         content: reply.content,
         usage: reply.usage,
@@ -828,6 +967,8 @@ pub async fn ai_chat(
         images_sent,
         images_skipped,
         images_skipped_reason,
+        note_citations,
+        rag_mode,
     })
 }
 
@@ -1017,11 +1158,6 @@ fn key_secret(key: &Option<AiKey>) -> Option<&str> {
         .filter(|secret| !secret.is_empty())
 }
 
-/// 单条正文按 [`context::MAX_NOTE_CHARS`] 截断后再送去嵌入。
-fn embed_body(body: &str) -> String {
-    body.chars().take(context::MAX_NOTE_CHARS).collect()
-}
-
 /// 语义索引命令共用的同步前置检查：启用、embedding 角色、外发确认与密钥。
 /// 返回的配置/密钥都是拥有的值，调用方可以安全地跨 `.await`。
 fn embedding_setup(state: &AppState) -> Result<(AiRoleConfig, Option<AiKey>, String), String> {
@@ -1062,8 +1198,63 @@ pub fn semantic_status(state: State<'_, AppState>) -> SemanticStatus {
     }
 }
 
-/// 重建当前 embedding 模型的全部向量。每批最多 16 条；数量或维度不一致的批次
-/// 整批计为失败且不写入，单个请求失败同样跳过。
+/// 把所有便签的分块放在同一批请求里嵌入（每批最多 16 块），再按便签归组。
+/// 任何一块所在的批次失败，它所属的便签整条记为失败——不把新旧块混写。
+/// 返回的 `Vec` 与 `candidates` 一一对应：`Some` 是完整分块向量，`None` 是失败。
+async fn embed_candidates(
+    cfg: &AiRoleConfig,
+    api_key: Option<&str>,
+    candidates: &[semantic::ChunkCandidate],
+) -> (Vec<Option<Vec<Vec<f32>>>>, Option<String>) {
+    let mut per_note: Vec<Vec<Vec<f32>>> = vec![Vec::new(); candidates.len()];
+    let mut failed = vec![false; candidates.len()];
+    let mut flat: Vec<(usize, String)> = Vec::new();
+    for (note_index, candidate) in candidates.iter().enumerate() {
+        for chunk in &candidate.chunks {
+            flat.push((note_index, chunk.clone()));
+        }
+    }
+    let mut first_error: Option<String> = None;
+    for batch in flat.chunks(EMBED_BATCH) {
+        let inputs: Vec<String> = batch.iter().map(|(_, text)| text.clone()).collect();
+        match embedding::embed(&cfg.base_url, &cfg.model, api_key, &inputs).await {
+            Ok(vectors) if semantic::validate_batch(&vectors, batch.len()) => {
+                for ((note_index, _), vector) in batch.iter().zip(vectors) {
+                    if !failed[*note_index] {
+                        per_note[*note_index].push(vector);
+                    }
+                }
+            }
+            Ok(_) => {
+                first_error.get_or_insert_with(|| "模型返回的向量数量或维度不一致".into());
+                for (note_index, _) in batch {
+                    failed[*note_index] = true;
+                }
+            }
+            Err(err) => {
+                first_error.get_or_insert_with(|| err.to_string());
+                for (note_index, _) in batch {
+                    failed[*note_index] = true;
+                }
+            }
+        }
+    }
+    let results = per_note
+        .into_iter()
+        .enumerate()
+        .map(|(note_index, vectors)| {
+            if failed[note_index] || vectors.len() != candidates[note_index].chunks.len() {
+                None
+            } else {
+                Some(vectors)
+            }
+        })
+        .collect();
+    (results, first_error)
+}
+
+/// 重建当前 embedding 模型的全部向量。所有便签的分块按每批最多 16 块合并
+/// 嵌入；一条便签的任何一块失败都整条计为失败并清掉旧向量。
 #[tauri::command]
 pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResult, String> {
     let (cfg, key, model_key, candidates, all) = {
@@ -1082,37 +1273,28 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
 
     let api_key = key_secret(&key);
     let updated = crate::core::time::now_rfc3339();
+    let (results, first_error) = embed_candidates(&cfg, api_key, &candidates).await;
     let mut indexed = 0usize;
     let mut failed = 0usize;
-    let mut first_error: Option<String> = None;
-
-    for chunk in candidates.chunks(EMBED_BATCH) {
-        let inputs: Vec<String> = chunk.iter().map(|(_, body)| body.clone()).collect();
-        match embedding::embed(&cfg.base_url, &cfg.model, api_key, &inputs).await {
-            Ok(vectors) if semantic::validate_batch(&vectors, chunk.len()) => {
-                let core = crate::lock(&state.core);
-                for ((rel, _), vector) in chunk.iter().zip(&vectors) {
-                    core.index.put_vector(rel, &model_key, vector, &updated);
-                }
-                indexed += chunk.len();
-            }
-            Ok(_) => {
-                failed += chunk.len();
-                first_error.get_or_insert_with(|| "模型返回的向量数量或维度不一致".into());
-            }
-            Err(err) => {
-                failed += chunk.len();
-                first_error.get_or_insert_with(|| err.to_string());
-            }
-        }
-    }
-
-    // A note may have been encrypted or deleted while we waited on the
-    // network; the notes table already reflects that, so drop any vector the
-    // batch writes just resurrected. Also covers a mid-run `switch_root`,
-    // whose notes table no longer holds the old root's paths.
     {
         let core = crate::lock(&state.core);
+        for (candidate, result) in candidates.iter().zip(results) {
+            match result {
+                Some(vectors) => {
+                    core.index
+                        .put_vectors(&candidate.rel_path, &model_key, &vectors, &updated);
+                    indexed += 1;
+                }
+                None => {
+                    failed += 1;
+                    core.index.remove_vector(&candidate.rel_path);
+                }
+            }
+        }
+        // A note may have been encrypted or deleted while we waited on the
+        // network; the notes table already reflects that, so drop any vector the
+        // batch writes just resurrected. Also covers a mid-run `switch_root`,
+        // whose notes table no longer holds the old root's paths.
         core.index.prune_vectors();
     }
 
@@ -1127,7 +1309,7 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
 }
 
 /// 更新指定便签的向量。读取用 `store.load`（不解密）：读取失败、加密或空正文
-/// 的便签删除旧向量并计入 `skipped`；批量嵌入失败时删除该批旧向量。
+/// 的便签删除旧向量并计入 `skipped`；分块嵌入失败时删除该条旧向量。
 #[tauri::command]
 pub async fn semantic_update(
     state: State<'_, AppState>,
@@ -1136,7 +1318,7 @@ pub async fn semantic_update(
     let (cfg, key, model_key, prepared, skipped) = {
         let (cfg, key, model_key) = embedding_setup(&state)?;
         let core = crate::lock(&state.core);
-        let mut prepared: Vec<(String, String)> = Vec::new();
+        let mut prepared: Vec<semantic::ChunkCandidate> = Vec::new();
         let mut skipped = 0usize;
         for rel in &rel_paths {
             let Ok(note) = core.store.load(rel) else {
@@ -1157,41 +1339,43 @@ pub async fn semantic_update(
                 skipped += 1;
                 continue;
             }
-            prepared.push((rel.clone(), embed_body(&note.body)));
+            let chunks = semantic::chunk_text(&note.body);
+            if chunks.is_empty() {
+                core.index.remove_vector(rel);
+                skipped += 1;
+                continue;
+            }
+            prepared.push(semantic::ChunkCandidate {
+                rel_path: rel.clone(),
+                chunks,
+            });
         }
         (cfg, key, model_key, prepared, skipped)
     };
 
     let api_key = key_secret(&key);
     let updated = crate::core::time::now_rfc3339();
+    let (results, _) = embed_candidates(&cfg, api_key, &prepared).await;
     let mut indexed = 0usize;
     let mut failed = 0usize;
-
-    for chunk in prepared.chunks(EMBED_BATCH) {
-        let inputs: Vec<String> = chunk.iter().map(|(_, body)| body.clone()).collect();
-        match embedding::embed(&cfg.base_url, &cfg.model, api_key, &inputs).await {
-            Ok(vectors) if semantic::validate_batch(&vectors, chunk.len()) => {
-                let core = crate::lock(&state.core);
-                for ((rel, _), vector) in chunk.iter().zip(&vectors) {
-                    core.index.put_vector(rel, &model_key, vector, &updated);
+    {
+        let core = crate::lock(&state.core);
+        for (candidate, result) in prepared.iter().zip(results) {
+            match result {
+                Some(vectors) => {
+                    core.index
+                        .put_vectors(&candidate.rel_path, &model_key, &vectors, &updated);
+                    indexed += 1;
                 }
-                indexed += chunk.len();
-            }
-            Ok(_) | Err(_) => {
-                failed += chunk.len();
-                // A failed batch must not leave stale vectors behind.
-                let core = crate::lock(&state.core);
-                for (rel, _) in chunk {
-                    core.index.remove_vector(rel);
+                None => {
+                    failed += 1;
+                    // A failed note must not leave stale or half-new vectors behind.
+                    core.index.remove_vector(&candidate.rel_path);
                 }
             }
         }
-    }
-
-    // Same post-run guard as `semantic_reindex`: encryption/deletion or a root
-    // switch during the network calls must not leave a resurrected vector.
-    {
-        let core = crate::lock(&state.core);
+        // Same post-run guard as `semantic_reindex`: encryption/deletion or a root
+        // switch during the network calls must not leave a resurrected vector.
         core.index.prune_vectors();
     }
 
@@ -1427,5 +1611,77 @@ mod tests {
             key_role: "chat",
         };
         assert!(require_notice(&ai, &other).is_err());
+    }
+
+    #[test]
+    fn rag_gate_matches_the_send_rules() {
+        let rec = |locked: bool, encrypted: bool, secret: bool, body: &str| NoteRecord {
+            rel_path: "notes/x.md".into(),
+            note: crate::note::Note {
+                secret,
+                ..Default::default()
+            },
+            body: body.into(),
+            category: "note".into(),
+            encrypted,
+            locked,
+        };
+        assert!(rag_allowed(
+            &rec(false, false, false, "quarterly report"),
+            false
+        ));
+        // Locked, secret and (unless allowed) encrypted notes stay out of RAG.
+        assert!(!rag_allowed(&rec(true, true, false, "quarterly"), true));
+        assert!(!rag_allowed(&rec(false, false, true, "quarterly"), true));
+        assert!(!rag_allowed(&rec(false, true, false, "quarterly"), false));
+        assert!(rag_allowed(&rec(false, true, false, "quarterly"), true));
+        // A token-looking body is a secret even when filed as a note.
+        assert!(!rag_allowed(
+            &rec(
+                false,
+                false,
+                false,
+                "ghp_abcdefghijklmnopqrstuvwx1234567890"
+            ),
+            true
+        ));
+    }
+
+    #[test]
+    fn rag_keyword_candidates_skip_secrets_and_blank_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core =
+            crate::core::Core::open(dir.path(), &dir.path().join("index.sqlite")).unwrap();
+        let plain = core
+            .create(Some("季度报表的结论在这里".into()), None)
+            .unwrap();
+        core.create(Some("   ".into()), None).unwrap();
+        // A token note must never enter the RAG candidate list.
+        core.create(Some("ghp_abcdefghijklmnopqrstuvwx1234567890".into()), None)
+            .unwrap();
+        let records = core.search("季度报表");
+        let candidates = rag_candidates_from_records(records, "季度报表", false);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].rel_path, plain.rel_path);
+        assert_eq!(candidates[0].chunk, 0);
+    }
+
+    #[test]
+    fn rag_chunk_candidates_keep_the_hit_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core =
+            crate::core::Core::open(dir.path(), &dir.path().join("index.sqlite")).unwrap();
+        let long: String = (0..200).map(|i| format!("段落{i}。\n")).collect();
+        let rec = core.create(Some(long), None).unwrap();
+        let candidates = rag_candidates_from_chunks(
+            &core,
+            vec![
+                (rec.rel_path.clone(), 1, 0.9),
+                ("notes/missing.md".into(), 0, 0.1),
+            ],
+            false,
+        );
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].chunk, 1);
     }
 }

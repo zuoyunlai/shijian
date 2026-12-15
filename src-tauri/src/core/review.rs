@@ -4,9 +4,11 @@
 // the IPC boundary: the digest is metadata plus a one-line preview, and the
 // frontend fetches a body only when the user actually acts on a note.
 
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use jiff::Timestamp;
+use jiff::civil::Weekday;
 use jiff::tz::TimeZone;
 use regex::Regex;
 use serde::Serialize;
@@ -71,7 +73,50 @@ pub struct ReviewOlder {
     pub category_override: Option<String>,
 }
 
-/// The three blocks of the daily review.
+/// One category's share of the week's newly created notes.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklyCategory {
+    pub category: String,
+    pub count: usize,
+}
+
+/// One source label's share of the week's newly created notes.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklySource {
+    /// App name or URL host; empty means the note was created directly.
+    pub source: String,
+    pub count: usize,
+}
+
+/// One cached local day of review counts (last week's history).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewHistoryEntry {
+    pub day: String,
+    pub captured: usize,
+    pub todos: usize,
+}
+
+/// The Friday/Sunday weekly review, computed from local data only.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklyDigest {
+    /// Monday of the week (`YYYY-MM-DD`, local).
+    pub week_start: String,
+    /// Sunday of the week (`YYYY-MM-DD`, local).
+    pub week_end: String,
+    pub new_count: usize,
+    pub categories: Vec<WeeklyCategory>,
+    pub top_sources: Vec<WeeklySource>,
+    pub completed_todos: usize,
+    pub awakened: usize,
+    /// Local review history for the week so far, newest day first.
+    pub history: Vec<ReviewHistoryEntry>,
+}
+
+/// The three blocks of the daily review plus the weekly digest on Fri/Sun.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewDigest {
@@ -80,6 +125,25 @@ pub struct ReviewDigest {
     pub captured: Vec<ReviewCaptured>,
     pub todos: Vec<ReviewTodo>,
     pub older: Vec<ReviewOlder>,
+    /// Present only on local Fridays and Sundays.
+    pub weekly: Option<WeeklyDigest>,
+}
+
+/// A task completion that happened between two saves: newly checked tasks in
+/// `new` that were not already checked in `old`. Pure text comparison, no
+/// persistence.
+pub(super) fn count_newly_completed(old: &str, new: &str) -> usize {
+    let old_tasks = scan_tasks(old);
+    let old_checked: HashSet<String> = old_tasks
+        .iter()
+        .filter(|task| task.checked)
+        .map(|task| task.text.clone())
+        .collect();
+    let new_tasks = scan_tasks(new);
+    new_tasks
+        .iter()
+        .filter(|task| task.checked && !old_checked.contains(&task.text))
+        .count()
 }
 
 /// A task line found in a note body, with the same rules as `todos.ts`.
@@ -207,9 +271,10 @@ impl Core {
                 captured: Vec::new(),
                 todos: Vec::new(),
                 older: Vec::new(),
+                weekly: None,
             };
         };
-        let captured = self
+        let captured: Vec<ReviewCaptured> = self
             .index
             .list_created_between(&today.start, &today.end, CAPTURED_LIMIT)
             .into_iter()
@@ -219,22 +284,92 @@ impl Core {
         // "超过 30 天未更新" is a duration, so it is measured from the instant
         // rather than from a calendar day (`Span::days` is a calendar unit and
         // does not apply to an absolute instant).
+        let now_text = time::rfc3339(now);
         let cutoff = now
             .checked_sub(jiff::SignedDuration::from_hours(DORMANT_AFTER_DAYS * 24))
             .map(time::rfc3339)
             .unwrap_or_else(|_| today.start.clone());
-        let older = self
+        let older: Vec<ReviewOlder> = self
             .index
-            .list_review_dormant(&cutoff, DORMANT_LIMIT)
+            .list_review_dormant(&cutoff, &now_text, DORMANT_LIMIT)
             .into_iter()
             .map(review_older)
             .collect();
+
+        // Local review history: one upsert per local day, never leaving the
+        // machine. Older than 120 days is dropped to keep the table bounded.
+        let keep_from = now
+            .checked_sub(jiff::SignedDuration::from_hours(120 * 24))
+            .ok()
+            .and_then(|past| time::local_day(past, tz))
+            .map(|day| day.key)
+            .unwrap_or_else(|| today.key.clone());
+        self.index.upsert_review_history(
+            &today.key,
+            &now_text,
+            captured.len(),
+            todos.len(),
+            older.len(),
+            &keep_from,
+        );
+
+        let weekly = self.weekly_digest_at(now, tz, &today.key);
+
         ReviewDigest {
             day: today.key,
             captured,
             todos,
             older,
+            weekly,
         }
+    }
+
+    /// The weekly review, present only on local Fridays and Sundays.
+    fn weekly_digest_at(&self, now: Timestamp, tz: &TimeZone, today: &str) -> Option<WeeklyDigest> {
+        let week = time::local_week(now, tz)?;
+        if !matches!(week.weekday, Weekday::Friday | Weekday::Sunday) {
+            return None;
+        }
+        let new_count = self.index.count_created_between(&week.start, &week.end);
+        let categories = self
+            .index
+            .category_counts_created_between(&week.start, &week.end)
+            .into_iter()
+            .map(|(category, count)| WeeklyCategory { category, count })
+            .collect();
+        let top_sources = self
+            .index
+            .source_counts_created_between(&week.start, &week.end)
+            .into_iter()
+            .take(5)
+            .map(|(source, count)| WeeklySource { source, count })
+            .collect();
+        let completed_todos = self
+            .index
+            .count_todo_completions_between(&week.start, &week.end);
+        let awakened = self
+            .index
+            .count_review_opened_between(&week.start, &week.end);
+        let history = self
+            .index
+            .review_history_between(&week.start_key, today, 7)
+            .into_iter()
+            .map(|(day, captured, todos)| ReviewHistoryEntry {
+                day,
+                captured,
+                todos,
+            })
+            .collect();
+        Some(WeeklyDigest {
+            week_start: week.start_key,
+            week_end: week.end_key,
+            new_count,
+            categories,
+            top_sources,
+            completed_todos,
+            awakened,
+            history,
+        })
     }
 
     fn review_captured(&self, indexed: IndexedNote) -> ReviewCaptured {
@@ -317,7 +452,24 @@ impl Core {
             self.index.mark_review_opened(rel, &at);
         }
     }
+
+    /// Pushes one note out of "旧事重提" for seven days.
+    pub fn snooze_review_note(&self, rel_path: &str) {
+        self.snooze_review_note_at(rel_path, Timestamp::now());
+    }
+
+    /// [`Self::snooze_review_note`] with an explicit instant, for tests.
+    pub(super) fn snooze_review_note_at(&self, rel_path: &str, now: Timestamp) {
+        let until = now
+            .checked_add(jiff::SignedDuration::from_hours(REVIEW_SNOOZE_DAYS * 24))
+            .map(time::rfc3339)
+            .unwrap_or_else(|_| now_rfc3339());
+        self.index.snooze_review(rel_path, &until);
+    }
 }
+
+/// How long "延后 7 天" keeps a dormant note out of the review.
+pub const REVIEW_SNOOZE_DAYS: i64 = 7;
 
 fn review_older(indexed: IndexedNote) -> ReviewOlder {
     let IndexedNote {
@@ -570,5 +722,170 @@ mod tests {
         assert_eq!(digest.captured[0].preview, "");
         // Its tasks stay out of the todo block as well: that would echo a body.
         assert!(digest.todos.is_empty());
+    }
+
+    #[test]
+    fn newly_completed_tasks_are_unchecked_to_checked_only() {
+        assert_eq!(
+            count_newly_completed("- [ ] a\n- [x] b", "- [x] a\n- [x] b"),
+            1
+        );
+        // Re-saving the same checked body is not a new completion.
+        assert_eq!(
+            count_newly_completed("- [x] a\n- [x] b", "- [x] a\n- [x] b"),
+            0
+        );
+        // Unchecking is not a completion, and code-block lookalikes are ignored.
+        assert_eq!(count_newly_completed("- [x] a", "- [ ] a"), 0);
+        assert_eq!(
+            count_newly_completed(
+                "```\n- [ ] code\n```\n- [ ] real",
+                "```\n- [x] code\n```\n- [x] real"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn ticking_a_task_through_save_records_a_completion() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let rec = c.create(Some("- [ ] 交季度报表".into()), None).unwrap();
+        c.save(
+            &rec.rel_path,
+            crate::core::NotePatch {
+                body: Some("- [x] 交季度报表".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // Re-saving the same body must not double count.
+        c.save(
+            &rec.rel_path,
+            crate::core::NotePatch {
+                body: Some("- [x] 交季度报表".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let count = c
+            .index
+            .count_todo_completions_between("1970-01-01T00:00:00.000Z", "2999-01-01T00:00:00.000Z");
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn weekly_digest_appears_only_on_friday_or_sunday() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let tz = jiff::tz::offset(8).to_time_zone();
+
+        let mut chrome = note(
+            "01WEEKLYCHROME00000000001",
+            "2026-12-16T04:00:00.000Z",
+            "2026-12-16T04:00:00.000Z",
+            "chrome clip",
+        );
+        chrome.source_app = Some("Chrome".into());
+        c.import_note(chrome).unwrap();
+        let mut link = note(
+            "01WEEKLYLINK000000000001",
+            "2026-12-17T04:00:00.000Z",
+            "2026-12-17T04:00:00.000Z",
+            "web clip",
+        );
+        link.source_url = Some("https://www.example.com/post".into());
+        c.import_note(link).unwrap();
+        c.import_note(note(
+            "01WEEKLYPLAIN00000000001",
+            "2026-12-17T05:00:00.000Z",
+            "2026-12-17T05:00:00.000Z",
+            "direct note",
+        ))
+        .unwrap();
+        // Outside the week: not counted.
+        c.import_note(note(
+            "01WEEKLYOLD0000000000001",
+            "2026-12-01T04:00:00.000Z",
+            "2026-12-01T04:00:00.000Z",
+            "old note",
+        ))
+        .unwrap();
+        c.index.record_todo_completions(
+            &c.store.new_note_path("01WEEKLYPLAIN00000000001"),
+            2,
+            "2026-12-17T05:00:00.000Z",
+        );
+        c.index.mark_review_opened(
+            &c.store.new_note_path("01WEEKLYLINK000000000001"),
+            "2026-12-17T06:00:00.000Z",
+        );
+
+        // Tuesday: no weekly digest.
+        let tuesday = "2026-12-15T04:00:00Z".parse::<Timestamp>().unwrap();
+        assert!(c.review_digest_at(tuesday, &tz).weekly.is_none());
+
+        // Friday 2026-12-18 12:00 +08:00.
+        let friday = "2026-12-18T04:00:00Z".parse::<Timestamp>().unwrap();
+        let digest = c.review_digest_at(friday, &tz);
+        let weekly = digest.weekly.expect("Friday has a weekly digest");
+        assert_eq!(weekly.week_start, "2026-12-14");
+        assert_eq!(weekly.week_end, "2026-12-20");
+        assert_eq!(weekly.new_count, 3);
+        assert_eq!(weekly.completed_todos, 2);
+        assert_eq!(weekly.awakened, 1);
+        assert_eq!(
+            weekly
+                .categories
+                .iter()
+                .map(|c| (c.category.as_str(), c.count))
+                .collect::<Vec<_>>(),
+            vec![("note", 3)]
+        );
+        let sources: Vec<(&str, usize)> = weekly
+            .top_sources
+            .iter()
+            .map(|s| (s.source.as_str(), s.count))
+            .collect();
+        assert!(sources.contains(&("Chrome", 1)));
+        assert!(sources.contains(&("example.com", 1)));
+        assert!(sources.contains(&("", 1)));
+        // Today's local review was recorded and is visible in the history.
+        assert_eq!(
+            weekly.history.first().map(|h| h.day.as_str()),
+            Some("2026-12-18")
+        );
+
+        // Sunday also has one; the local week is the same.
+        let sunday = "2026-12-20T04:00:00Z".parse::<Timestamp>().unwrap();
+        let sunday_weekly = c
+            .review_digest_at(sunday, &tz)
+            .weekly
+            .expect("Sunday has a weekly digest");
+        assert_eq!(sunday_weekly.week_start, "2026-12-14");
+        assert_eq!(sunday_weekly.new_count, 3);
+    }
+
+    #[test]
+    fn snoozing_a_dormant_note_hides_it_for_seven_days() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = core(d.path());
+        let old = "2026-10-01T00:00:00.000Z";
+        let id = "01SNOOZEDORMANT000000001";
+        c.import_note(note(id, old, old, "dormant plain note"))
+            .unwrap();
+        let rel = c.store.new_note_path(id);
+        let tz = jiff::tz::offset(8).to_time_zone();
+        let now = "2026-12-15T04:00:00Z".parse::<Timestamp>().unwrap();
+        assert_eq!(c.review_digest_at(now, &tz).older.len(), 1);
+
+        c.snooze_review_note_at(&rel, now);
+        // Hidden immediately and six days later.
+        assert!(c.review_digest_at(now, &tz).older.is_empty());
+        let six_days = "2026-12-21T04:00:00Z".parse::<Timestamp>().unwrap();
+        assert!(c.review_digest_at(six_days, &tz).older.is_empty());
+        // Comes back after the seven days are up.
+        let after = "2026-12-22T05:00:00Z".parse::<Timestamp>().unwrap();
+        assert_eq!(c.review_digest_at(after, &tz).older.len(), 1);
     }
 }

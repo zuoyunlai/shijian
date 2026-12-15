@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ai::config::AI_FILE;
 use crate::note::{Note, NoteParseError, parse, serialize};
@@ -17,6 +18,10 @@ pub(crate) const INBOX_DIR: &str = "inbox";
 /// the data root (not inside `inbox/`) so the watcher never sees a move and
 /// tries to import the archived copy again.
 pub(crate) const INBOX_ARCHIVE_DIR: &str = ".inbox-archive";
+/// Hidden per-note version archive. It sits at the data root, outside every
+/// scanned directory, so writing a snapshot never triggers an index rebuild and
+/// no snapshot is ever listed or searched as a note.
+pub(crate) const HISTORY_DIR: &str = ".history";
 
 /// Whether `id` is safe to use as a single path component under
 /// `attachments/`: non-empty, at most 64 chars, ASCII alphanumeric/`_`/`-`.
@@ -80,7 +85,7 @@ fn is_safe_attachment_name(name: &str) -> bool {
     is_safe_single_name(name)
 }
 
-fn is_safe_note_filename(name: &str) -> bool {
+pub(crate) fn is_safe_note_filename(name: &str) -> bool {
     is_safe_single_name(name) && name.len() > 3 && name.ends_with(".md")
 }
 
@@ -106,6 +111,15 @@ pub struct TrashEntry {
     pub trash_name: String,
     pub note: Option<Note>,
     pub deleted_at: SystemTime,
+}
+
+/// One snapshot under `.history/{id}/`: the file name to pass back to
+/// `read_history`/`purge_history_entry`, when it was captured and its size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryVersion {
+    pub name: String,
+    pub captured_at: SystemTime,
+    pub size: u64,
 }
 
 #[derive(Debug)]
@@ -504,6 +518,177 @@ impl NoteStore {
         Ok(())
     }
 
+    /// Directory holding one note's snapshots: `.history/{id}/`.
+    /// `None` when `id` is not a safe single path component.
+    pub fn history_dir(&self, id: &str) -> Option<PathBuf> {
+        is_safe_id(id).then(|| self.root.join(HISTORY_DIR).join(id))
+    }
+
+    /// Copies the note's current bytes into its history directory, before an
+    /// edit overwrites them. Returns the snapshot name, or `None` when there is
+    /// no file to copy (a note that has never been written).
+    ///
+    /// The copy is byte-for-byte on purpose: an encrypted note is snapshotted
+    /// as ciphertext, so versions of a locked note stay unreadable on disk and
+    /// restoring one goes through the same decryption path as the note itself.
+    pub fn snapshot_note(&self, rel: &str, id: &str) -> Result<Option<String>, StoreError> {
+        let source = self.resolve_note_path(rel)?;
+        let Ok(bytes) = std::fs::read(&source) else {
+            return Ok(None);
+        };
+        let dir = self
+            .history_dir(id)
+            .ok_or_else(|| invalid_input(format!("invalid note id: {id}")))?;
+        std::fs::create_dir_all(&dir)?;
+        let desired = format!("{}.md", history_stamp());
+        let destination = unique_target(&dir, OsStr::new(&desired));
+        crate::fsutil::atomic_write(&destination, &bytes)?;
+        Ok(destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned()))
+    }
+
+    /// Snapshots of one note, newest first.
+    pub fn list_history(&self, id: &str) -> Vec<HistoryVersion> {
+        let Some(dir) = self.history_dir(id) else {
+            return Vec::new();
+        };
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut versions: Vec<HistoryVersion> = read
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.ends_with(".md") || !is_safe_note_filename(&name) {
+                    return None;
+                }
+                let metadata = entry.metadata().ok()?;
+                if !metadata.is_file() {
+                    return None;
+                }
+                Some(HistoryVersion {
+                    name,
+                    captured_at: metadata.modified().unwrap_or(UNIX_EPOCH),
+                    size: metadata.len(),
+                })
+            })
+            .collect();
+        // Names carry a fixed-width UTC stamp, so string order is capture order.
+        versions.sort_by(|a, b| b.name.cmp(&a.name));
+        versions
+    }
+
+    /// Parses one snapshot.
+    pub fn read_history(&self, id: &str, name: &str) -> Result<Note, StoreError> {
+        let path = self.resolve_history_path(id, name)?;
+        Ok(parse(&std::fs::read_to_string(path)?)?)
+    }
+
+    /// Removes one snapshot file.
+    pub fn purge_history_entry(&self, id: &str, name: &str) -> Result<(), StoreError> {
+        std::fs::remove_file(self.resolve_history_path(id, name)?)?;
+        Ok(())
+    }
+
+    /// Drops every snapshot of one note; returns how many files went.
+    pub fn clear_history(&self, id: &str) -> usize {
+        let Some(dir) = self.history_dir(id) else {
+            return 0;
+        };
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for entry in read.flatten() {
+            if !entry.file_name().to_string_lossy().ends_with(".md") {
+                continue;
+            }
+            if std::fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            let _ = std::fs::remove_dir(&dir);
+        }
+        removed
+    }
+
+    /// Enforces the retention limits on `.history`, returning how many files
+    /// were removed: at most `per_note` versions per note, nothing older than
+    /// `max_age_days` (0 disables the age rule), and at most `max_total_bytes`
+    /// in total, oldest first.
+    pub fn prune_history(&self, per_note: usize, max_age_days: u64, max_total_bytes: u64) -> usize {
+        let Ok(notes) = std::fs::read_dir(self.root.join(HISTORY_DIR)) else {
+            return 0;
+        };
+        let mut by_note: HashMap<String, Vec<HistoryVersion>> = HashMap::new();
+        for entry in notes.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let id = entry.file_name().to_string_lossy().into_owned();
+            let versions = self.list_history(&id);
+            if !versions.is_empty() {
+                by_note.insert(id, versions);
+            }
+        }
+
+        let mut doomed: Vec<(String, String)> = Vec::new();
+        let mut retained: Vec<(String, HistoryVersion)> = Vec::new();
+        for (id, versions) in by_note {
+            for (index, version) in versions.into_iter().enumerate() {
+                if index >= per_note {
+                    doomed.push((id.clone(), version.name));
+                } else {
+                    retained.push((id.clone(), version));
+                }
+            }
+        }
+
+        let cutoff = (max_age_days > 0).then(|| {
+            SystemTime::now()
+                .checked_sub(Duration::from_secs(max_age_days.saturating_mul(86_400)))
+                .unwrap_or(UNIX_EPOCH)
+        });
+        let mut within_age: Vec<(String, HistoryVersion)> = Vec::new();
+        for (id, version) in retained {
+            if cutoff.is_some_and(|cutoff| version.captured_at < cutoff) {
+                doomed.push((id, version.name));
+            } else {
+                within_age.push((id, version));
+            }
+        }
+
+        within_age.sort_by_key(|entry| std::cmp::Reverse(entry.1.captured_at));
+        let mut total = 0u64;
+        for (id, version) in within_age {
+            if total.saturating_add(version.size) > max_total_bytes {
+                doomed.push((id, version.name));
+            } else {
+                total += version.size;
+            }
+        }
+
+        let mut removed = 0;
+        for (id, name) in doomed {
+            if self.purge_history_entry(&id, &name).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
+    fn resolve_history_path(&self, id: &str, name: &str) -> Result<PathBuf, StoreError> {
+        if !is_safe_note_filename(name) {
+            return Err(invalid_input(format!("invalid history name: {name}")).into());
+        }
+        let dir = self
+            .history_dir(id)
+            .ok_or_else(|| invalid_input(format!("invalid note id: {id}")))?;
+        Ok(dir.join(name))
+    }
+
     /// Whether `notes/` exists as a directory.
     ///
     /// A missing `notes/` is an empty library on a first run, but it can also
@@ -559,6 +744,13 @@ impl NoteStore {
         // The trash travels too: a migration that silently empties the recovery
         // window loses notes the user could still have restored.
         copy_tree(&self.trash_dir(), &target.join(TRASH_DIR), &mut copied)?;
+        // Version history follows as well: it is the other recovery window, and
+        // leaving it behind would silently start every note's history over.
+        copy_tree(
+            &self.root.join(HISTORY_DIR),
+            &target.join(HISTORY_DIR),
+            &mut copied,
+        )?;
         // The vault configuration travels with its notes: without it, copied
         // ciphertext could never be decrypted in the new directory.
         copy_vault_configs(&self.root, target, &mut copied)?;
@@ -655,6 +847,20 @@ impl NoteStore {
         // Names carry a full UTC date, so "newest" is a correct lexicographic pick.
         self.trashed_attachment_dirs(id).into_iter().max()
     }
+}
+
+/// A fixed-width UTC stamp for a snapshot file name, e.g.
+/// `2026-12-15T10-15-30-123Z`. Colons and the dot are replaced so the name is a
+/// plain file name on every platform, and the width keeps name order equal to
+/// capture order.
+fn history_stamp() -> String {
+    crate::core::time::now_rfc3339().replace([':', '.'], "-")
+}
+
+/// An `InvalidInput` store error, used where a caller-supplied id or file name
+/// would otherwise escape the directory it belongs to.
+fn invalid_input(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
 /// Sets a just-trashed path's mtime to now, the "deleted at" timestamp that

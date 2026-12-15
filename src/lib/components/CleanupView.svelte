@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
-  import { duplicateGroups } from "#lib/ipc.ts";
+  import { duplicateGroups, getNote } from "#lib/ipc.ts";
   import type { DuplicateGroup, IndexedNote, Note } from "#lib/ipc.ts";
   import { deleteNote } from "#lib/stores.svelte.ts";
+  import { diffLines } from "#lib/diff.ts";
   import { groupKindLabel } from "#lib/dup.ts";
   import { formatCardTime } from "#lib/format.ts";
   import { t } from "#lib/i18n.svelte.ts";
@@ -126,6 +127,69 @@
     if (paths.length === 0 || paths.length >= group.notes.length) return;
     await remove(paths);
   }
+
+  // Side-by-side comparison of two copies of the same note.
+  //
+  // The copies share a front-matter id but have no common ancestor, so the view
+  // is a plain two-way diff: it answers "what text differs" and never merges.
+  let comparing = $state<DuplicateGroup | null>(null);
+  let leftPath = $state("");
+  let rightPath = $state("");
+  /** Bodies fetched on demand, keyed by `relPath`. */
+  const bodies = $state<Record<string, { body: string; locked: boolean }>>({});
+  let compareError = $state<string | null>(null);
+  /** A side is still being read. */
+  let compareLoading = $state(false);
+
+  async function loadBody(relPath: string): Promise<void> {
+    if (!relPath || bodies[relPath]) return;
+    compareLoading = true;
+    try {
+      const record = await getNote(relPath);
+      bodies[relPath] = { body: record.body, locked: record.locked };
+    } catch (error) {
+      compareError = describeError(error);
+    } finally {
+      compareLoading = false;
+    }
+  }
+
+  async function openCompare(group: DuplicateGroup): Promise<void> {
+    if (busy || group.notes.length < 2) return;
+    compareError = null;
+    comparing = group;
+    leftPath = group.notes[0].relPath;
+    rightPath = group.notes[1].relPath;
+    await Promise.all([loadBody(leftPath), loadBody(rightPath)]);
+  }
+
+  function closeCompare(): void {
+    comparing = null;
+    compareError = null;
+  }
+
+  async function pickSide(side: "left" | "right", relPath: string): Promise<void> {
+    if (side === "left") leftPath = relPath;
+    else rightPath = relPath;
+    compareError = null;
+    await loadBody(relPath);
+  }
+
+  const comparison = $derived.by(() => {
+    if (!comparing) return null;
+    const left = bodies[leftPath];
+    const right = bodies[rightPath];
+    if (!left || !right) {
+      return { state: "loading" as const, rows: null, tooLarge: false };
+    }
+    if (left.locked || right.locked) {
+      return { state: "locked" as const, rows: null, tooLarge: false };
+    }
+    const rows = diffLines(left.body, right.body);
+    return rows === null
+      ? { state: "ready" as const, rows: null, tooLarge: true }
+      : { state: "ready" as const, rows, tooLarge: false };
+  });
 </script>
 
 <div class="cleanup">
@@ -206,6 +270,15 @@
               >
                 {t("cleanup.deleteSelected")}
               </button>
+              {#if group.kind === "conflict"}
+                <button
+                  type="button"
+                  onclick={() => void openCompare(group)}
+                  disabled={busy || group.notes.length < 2}
+                >
+                  {t("cleanup.compare")}
+                </button>
+              {/if}
             </div>
             {#if selectedIn(group).length >= group.notes.length}
               <p class="warn">{t("cleanup.keepAtLeastOne")}</p>
@@ -216,6 +289,85 @@
     {/each}
   {/if}
 </div>
+
+{#if comparing && comparison}
+  <div
+    class="overlay"
+    role="presentation"
+    onclick={(event) => {
+      if (event.target === event.currentTarget) closeCompare();
+    }}
+    onkeydown={(event) => {
+      if (event.key === "Escape") closeCompare();
+    }}
+  >
+    <div
+      class="diff-panel"
+      role="dialog"
+      aria-modal="true"
+      tabindex="-1"
+      aria-label={t("cleanup.compareTitle")}
+    >
+      <div class="diff-bar">
+        <h2>{t("cleanup.compareTitle")}</h2>
+        <button type="button" class="close" onclick={closeCompare}>
+          {t("cleanup.close")}
+        </button>
+      </div>
+      <p class="hint">{t("cleanup.compareHint")}</p>
+
+      <div class="pickers">
+        <select
+          value={leftPath}
+          onchange={(event) =>
+            void pickSide("left", event.currentTarget.value)}
+          disabled={compareLoading}
+        >
+          {#each comparing.notes as note (note.relPath)}
+            <option value={note.relPath}>{labelOf(note)}</option>
+          {/each}
+        </select>
+        <select
+          value={rightPath}
+          onchange={(event) =>
+            void pickSide("right", event.currentTarget.value)}
+          disabled={compareLoading}
+        >
+          {#each comparing.notes as note (note.relPath)}
+            <option value={note.relPath}>{labelOf(note)}</option>
+          {/each}
+        </select>
+      </div>
+
+      {#if compareError}
+        <p class="error" role="alert">{compareError}</p>
+      {/if}
+
+      {#if comparison.state === "loading"}
+        <p class="hint">{t("cleanup.checking")}</p>
+      {:else if comparison.state === "locked"}
+        <p class="warn">{t("cleanup.compareLocked")}</p>
+      {:else if comparison.tooLarge}
+        <p class="warn">{t("cleanup.compareTooLarge")}</p>
+      {:else}
+        <div class="diff">
+          {#each comparison.rows ?? [] as row}
+            <div class="row">
+              <div class="cell" class:del={row.kind === "del"}>
+                <span class="num">{row.leftLine ?? ""}</span>
+                <span class="text">{row.left ?? ""}</span>
+              </div>
+              <div class="cell" class:add={row.kind === "add"}>
+                <span class="num">{row.rightLine ?? ""}</span>
+                <span class="text">{row.right ?? ""}</span>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}
 
 <style>
   .cleanup {
@@ -424,5 +576,126 @@
     margin: var(--space-3) 0 0;
     color: var(--destructive);
     font-size: var(--text-xs);
+  }
+
+  /* Comparison overlay. The panel is only ~360px wide, so the two columns are
+     narrow by necessity; each line wraps inside its own column instead of
+     scrolling sideways, which keeps a row readable as one row. */
+  .overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: flex;
+    padding: var(--space-3);
+    background: color-mix(in oklab, var(--foreground) 30%, transparent);
+  }
+
+  .diff-panel {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--space-3);
+    min-height: 0;
+    padding: var(--space-5);
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--background);
+  }
+
+  .diff-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+  }
+
+  .diff-bar h2 {
+    flex: 1;
+    margin: 0;
+    color: var(--foreground);
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .close {
+    padding: var(--space-2) var(--space-4);
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+
+  .close:hover {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .pickers {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-3);
+  }
+
+  .pickers select {
+    min-width: 0;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--input);
+    border-radius: var(--radius-sm);
+    background: var(--card);
+    color: var(--foreground);
+    font: inherit;
+    font-size: var(--text-xs);
+  }
+
+  .diff {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    border-top: 1px solid var(--border);
+  }
+
+  .row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .cell {
+    display: flex;
+    gap: var(--space-2);
+    min-width: 0;
+    padding: 1px 0;
+  }
+
+  .cell.del {
+    background: color-mix(in oklab, var(--destructive) 12%, transparent);
+  }
+
+  .cell.add {
+    background: color-mix(in oklab, var(--primary) 12%, transparent);
+  }
+
+  .num {
+    flex: none;
+    width: 2.4em;
+    color: var(--muted-foreground);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    user-select: none;
+  }
+
+  .text {
+    flex: 1;
+    min-width: 0;
+    min-height: 1.5em;
+    color: var(--foreground);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 </style>

@@ -8,6 +8,7 @@ pub mod embedding;
 pub mod http;
 pub mod kimi;
 pub mod prompt;
+pub mod rag;
 pub mod semantic;
 pub mod translate;
 pub(crate) mod vector;

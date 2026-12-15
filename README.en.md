@@ -31,6 +31,33 @@ Grab the installer for your platform from [Releases](https://github.com/zuoyunla
 - The macOS build is unsigned; right-click → **Open** the first time.
 - On Linux, prefer an X11 session. Under Wayland, edge snapping and global hotkeys are limited.
 
+### Package managers (winget / scoop)
+
+Every release also ships manifests generated from the **SHA256 of that release's installer**:
+`ZuoYunlai.Shijian.yaml`, `ZuoYunlai.Shijian.installer.yaml`,
+`ZuoYunlai.Shijian.locale.en-US.yaml`, `ZuoYunlai.Shijian.locale.zh-CN.yaml` (winget) and
+`shijian.json` (scoop). There is no copy in the repository — the hash only exists once the build
+is done, so a committed copy would always be stale.
+
+```powershell
+# winget: put the four ZuoYunlai.Shijian*.yaml files in one folder
+winget install --manifest .\winget
+# scoop
+scoop install .\shijian.json
+```
+
+The two behave differently:
+
+- **winget** runs the NSIS installer silently, so the app still lands in `%LOCALAPPDATA%\拾笺`,
+  upgrades in place, and must be uninstalled from **Apps & features**.
+- **scoop** unpacks `shijian.exe` into the scoop directory and uninstalls through
+  `scoop uninstall shijian`. It skips the installer's WebView2 bootstrapper: Windows 11 ships
+  WebView2, Windows 10 needs it installed once.
+
+The manifests are not yet submitted to winget-pkgs or the official scoop bucket, so
+`winget install ZuoYunlai.Shijian` and `scoop install shijian` do not resolve yet — use the local
+manifests above. They are ready to be used as the basis of a pull request.
+
 ## Vault (0.2)
 
 Sensitive notes — tokens, API keys, passphrases — can live in the vault, encrypted under a master
@@ -92,6 +119,23 @@ questions:
 - **Cost**: token charges come from your provider. Shijian never calls in the background and never
   retries on its own.
 
+### Ask my notes (retrieval across notes)
+
+With the "Ask my notes" context selected, the assistant retrieves matching passages from all your
+notes for each question and sends them to the model as numbered sources:
+
+- **Chunked retrieval**: long notes are split into roughly 800-character passages with a small
+  overlap and embedded separately, so a hit points at the actual passage instead of the note's
+  "average topic". Legacy whole-note vectors are kept as chunk 0 until the next reindex.
+- **Traceable sources**: answers cite passages as `[1]`, `[2]`, and the source notes are listed
+  under the answer — click one to open it.
+- **Semantic first, keyword fallback**: when the `embedding` role is configured and consented,
+  retrieval is semantic; if embeddings are unavailable, unindexed or the request fails, it falls
+  back to keyword search and says which mode ran. Point the embedding role at local Ollama (e.g.
+  `nomic-embed-text`) to keep the whole retrieval path on this machine.
+- **Same safety gate**: locked encrypted notes, encrypted notes not allowed while unlocked, and
+  notes filed or classified as secrets never contribute passages.
+
 ### Web search
 
 With web search enabled, the assistant can look things up and cite sources under its answer.
@@ -118,7 +162,8 @@ then says "no search this turn", which is expected rather than a failure.
 Three optional features on top of the AI assistant. All of them require the assistant to be
 enabled and a model to be configured:
 
-- **Semantic search**: note bodies are embedded so you can search by meaning.
+- **Semantic search**: note bodies are embedded in roughly 800-character chunks (with a
+  100-character overlap) so you can search by meaning.
   - **Plaintext only**: the semantic index covers unencrypted notes only; encrypted notes are
     never indexed and never appear in semantic results.
   - **Consent before sending**: vectors stay on this machine, but (re)building the index sends
@@ -166,6 +211,33 @@ larger window", from the note editor header, moves the note into a centered wind
   once the source has changed, and the first outbound request still tells you which provider will
   receive the text.
 
+## Version history
+
+Every body edit keeps the version it replaced, so a bad edit can be undone:
+
+- **Only real body changes are versioned**: colour, pin, category, source and excerpt
+  are metadata and never create a version, and saving an unchanged body does not
+  pile versions up.
+- **Where it lives**: note editor → "···" → "Version history". Versions are listed
+  newest first with time and size, and can be previewed, restored, deleted
+  individually or cleared.
+- **Restoring is just saving the old text again**: the `id` and creation time stay,
+  and the body being replaced is itself kept as a version first, so a restore can be
+  undone too.
+- **Retention**: up to 20 versions per note, 90 days, 200 MB in total; the oldest go
+  first. Pruning runs at startup and once an hour.
+- **Encrypted notes keep ciphertext versions**: the snapshot is a byte copy of the
+  previous file, so a locked vault shows only time and size, and preview/restore
+  work after unlocking.
+- Versions live in the hidden `.history/<id>/` directory of the data folder, outside
+  the list and search, and travel with a data-directory migration. See the
+  [folder contract](docs/目录契约-拾笺-20261215.md).
+
+In "Clean up duplicates", two conflict copies of the same `id` can also be
+**compared side by side**: they share no common ancestor, so it is a read-only line
+diff (deletions on the left, additions on the right) with no automatic merge —
+you still decide which copy to keep.
+
 ## Daily review
 
 The first time the panel expands each day, a "Today's review" card appears above the list. It
@@ -181,10 +253,17 @@ tomorrow. Three blocks:
 
 Everything on the card is a light action: click a row to open the note, use the ⋯ menu to pin it or
 change its category (encrypted notes cannot be re-filed), or tick a todo to complete it in its own
-note without opening the editor. While the vault is locked, encrypted notes show "content hidden"
-and notes merely filed as secrets show "not shown here" — the review is never a second way to read
-a body the lock is protecting. The card steps aside while you search or switch to the timeline or
-todo view.
+note without opening the editor. Dormant rows also offer "Snooze 7 days", which keeps that note
+out of the archive block for a week. While the vault is locked, encrypted notes show "content
+hidden" and notes merely filed as secrets show "not shown here" — the review is never a second way
+to read a body the lock is protecting. The card steps aside while you search or switch to the
+timeline or todo view.
+
+**Weekly review**: on local Fridays and Sundays an expanded card also shows "This week" above the
+daily blocks: new notes, category breakdown, top 5 sources, completed todos (counted when a task
+goes from unchecked to checked; only the path and instant are recorded, never task text), dormant
+notes awakened from the review, and a local daily history (kept for 120 days). Everything is
+computed from the local index — no network, no AI.
 
 ## Todos and due dates
 
@@ -256,8 +335,14 @@ networks only.
 - The index is a rebuildable local cache, kept outside the data folder. Deleting it only triggers a
   rebuild; no note is lost.
 - **Secret notes leave no plaintext behind**: for notes filed as secrets but not encrypted, the body
-  is not written to the index or the full-text search. Encrypted bodies do not match while the vault
-  is locked, and once unlocked they are compared in memory rather than indexed.
+  is not written to the index or the full-text search. Encrypted notes are stored in the index as
+  **ciphertext** (dedicated columns); their text columns and full-text rows stay empty, so the
+  plaintext only ever exists in memory.
+- **Unlocking builds the temporary index**: the vault key decrypts the indexed ciphertext into
+  in-memory searchable text, instead of re-reading the whole library from disk. While locked the
+  index holds only metadata and ciphertext, and encrypted bodies cannot match. If the data folder is
+  temporarily unavailable (an unmounted cloud drive), indexed encrypted notes can still be listed
+  and searched.
 - So those notes remain findable, keyword search reads a bounded number of such files per query
   instead of writing their text back into the index. The fallback is capped, so search does not
   degrade into a full-library disk scan as the vault grows.
@@ -275,8 +360,14 @@ vault and both apps can use it:
   add elsewhere survives every save. Shijian only maintains the fields it owns.
 - You can rename notes freely: identity comes from `id` in the front matter, so the note and its
   attachment folder still line up after a rename.
-- `[[wikilinks]]`, `#tags` and `![[embeds]]` stay exactly as written; this version does not render
-  them as links.
+- **New-note filename template**: Settings → Data directory has "New note filename template",
+  default `{id}` (i.e. `<ULID>.md`). Change it to something like `{date}-{time}-{slug}`; tokens
+  are `{date}` (local `YYYY-MM-DD`), `{time}` (local `HHmm`), `{slug}`/`{title}` (title or first
+  line) and `{id}`. It only affects notes created afterwards, collisions get `-2`, `-3`; existing
+  files and ids are never renamed.
+- `[[wikilinks]]` / `[[Target|alias]]` are clickable in the editor preview: they resolve by file
+  stem (without `.md`), source title or `id` and open that note, with a message when nothing
+  matches. `#tags` and `![[embeds]]` stay verbatim (no embedding render).
 
 The full directory layout, field ownership (which keys Shijian manages and which formats outside
 writers should follow) and known limitations are documented in

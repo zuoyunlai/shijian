@@ -16,12 +16,13 @@ use crate::classify::classify;
 use crate::dedup::{content_hash, normalize_body};
 use crate::index::{DuplicateGroup, Index, IndexedNote};
 use crate::note::{Note, NoteCrypto};
-use crate::store::{LoadedNote, NoteStore, TrashEntry, is_safe_id};
+use crate::store::{NoteStore, TrashEntry, is_safe_id};
 use crate::vault::Vault;
 use crate::vault::crypto::VaultError;
 
 mod attachments;
 mod content;
+mod history;
 mod inbox;
 mod indexing;
 mod notes;
@@ -31,6 +32,7 @@ pub mod time;
 mod trash;
 mod vault_ops;
 
+pub use history::{NoteVersion, NoteVersionContent};
 pub use inbox::{INBOX_STABLE_AGE, InboxImportReport, LanCapture};
 pub use review::ReviewDigest;
 
@@ -261,6 +263,8 @@ pub struct Core {
     /// Absolute paths this process wrote recently, used to ignore the watcher
     /// events our own saves generate.
     self_writes: HashMap<PathBuf, Instant>,
+    /// Template for newly created note file names (see `core/notes.rs`).
+    filename_template: String,
 }
 
 impl From<TrashEntry> for TrashEntryDto {

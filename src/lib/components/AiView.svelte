@@ -16,6 +16,7 @@
     dismissAiResult,
     extractTodosCurrent,
     lockVault,
+    openNote,
     openSettings,
     organizeCurrent,
     refreshAiStatus,
@@ -262,6 +263,7 @@
     store.ai.web &&
       webSupported &&
       (store.ai.context.kind === "note" ||
+        store.ai.context.kind === "notes" ||
         (store.ai.context.kind === "search" &&
           store.ai.context.searchPaths.length > 0)),
   );
@@ -400,6 +402,15 @@
     <button
       type="button"
       class="segment"
+      class:active={store.ai.context.kind === "notes"}
+      aria-pressed={store.ai.context.kind === "notes"}
+      onclick={() => chooseContext("notes")}
+    >
+      {t("ai.contextNotes")}
+    </button>
+    <button
+      type="button"
+      class="segment"
       class:active={store.ai.context.kind === "search"}
       aria-pressed={store.ai.context.kind === "search"}
       onclick={() => chooseContext("search")}
@@ -450,6 +461,12 @@
       <span class="hint">{t("ai.readUrlHint")}</span>
     {/if}
   </label>
+
+  {#if store.ai.context.kind === "notes"}
+    <div class="context-meta">
+      <span>{t("ai.contextNotesHint")}</span>
+    </div>
+  {/if}
 
   {#if store.ai.context.kind === "search"}
     <div class="context-meta">
@@ -517,6 +534,21 @@
                     {position + 1}. {citation.title?.trim() || hostOf(citation.url)}
                   </span>
                 {/if}
+              {/each}
+            </div>
+          {/if}
+          {#if store.ai.noteCitations[index]?.length}
+            <div class="cites">
+              <span class="cites-label">{t("ai.noteSources")}</span>
+              {#each store.ai.noteCitations[index] as citation, position}
+                <button
+                  type="button"
+                  class="cite note-cite"
+                  title={citation.snippet}
+                  onclick={() => void openNote(citation.relPath)}
+                >
+                  {position + 1}. {citation.title}
+                </button>
               {/each}
             </div>
           {/if}
@@ -596,6 +628,13 @@
               t(lastMeta.imagesSkippedReason || "ai.imagesUnreadable"),
             )}
           </span>
+        {/if}
+        {#if lastMeta.ragMode === "semantic"}
+          <span>{t("ai.ragSemantic")}</span>
+        {:else if lastMeta.ragMode === "keyword"}
+          <span>{t("ai.ragKeyword")}</span>
+        {:else if lastMeta.ragMode === "none"}
+          <span>{t("ai.ragNoResults")}</span>
         {/if}
         {#if lastMeta.truncated}
           <span>{t("ai.truncated")}</span>
@@ -1053,6 +1092,15 @@
 
   .cite:hover {
     text-decoration: underline;
+  }
+
+  .note-cite {
+    padding: 0;
+    border: none;
+    background: none;
+    font: inherit;
+    cursor: pointer;
+    text-align: left;
   }
 
   .meta {

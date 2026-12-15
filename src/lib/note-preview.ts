@@ -64,7 +64,10 @@ export { toggleTask };
  */
 export function markdownPreview(
   node: HTMLElement,
-  options: { onToggleTask: (index: number) => void },
+  options: {
+    onToggleTask: (index: number) => void;
+    onOpenWikiLink?: (target: string) => void;
+  },
 ) {
   function onClick(event: MouseEvent): void {
     const target = event.target as HTMLElement | null;
@@ -81,6 +84,16 @@ export function markdownPreview(
     if (!anchor) return;
     event.preventDefault();
     const href = anchor.getAttribute("href") ?? "";
+    if (href.startsWith("#wikilink:")) {
+      let decoded = href.slice("#wikilink:".length);
+      try {
+        decoded = decodeURIComponent(decoded);
+      } catch {
+        // Keep the raw text if a malformed percent escape slipped through.
+      }
+      options.onOpenWikiLink?.(decoded);
+      return;
+    }
     if (/^(https?:|mailto:)/i.test(href)) {
       void openUrl(href).catch((error) => console.error("打开链接失败", error));
     }

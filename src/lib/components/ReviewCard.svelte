@@ -17,6 +17,7 @@
     openReviewNote,
     pinReviewNote,
     setReviewCategory,
+    snoozeReviewNote,
   } from "#lib/stores.svelte.ts";
   import { t } from "#lib/i18n.svelte.ts";
   import SummaryText from "./SummaryText.svelte";
@@ -56,6 +57,9 @@
   /** The collapsed header's one-line digest, counted from the loaded digest. */
   const summary = $derived.by(() => {
     const parts: string[] = [];
+    if (digest.weekly) {
+      parts.push(t("review.summaryWeekly"));
+    }
     if (digest.captured.length > 0) {
       parts.push(t("review.summaryCaptured", digest.captured.length));
     }
@@ -136,6 +140,18 @@
     await openReviewNote(item.relPath, dormant);
     if (dormant) relayout();
   }
+
+  async function snooze(relPath: string): Promise<void> {
+    if (busyKey) return;
+    busyKey = itemKey(relPath);
+    try {
+      await snoozeReviewNote(relPath);
+    } finally {
+      busyKey = null;
+      menuFor = null;
+      relayout();
+    }
+  }
 </script>
 
 {#snippet itemRow(item: ReviewItem, dormant: boolean)}
@@ -204,6 +220,16 @@
           {t(chip.labelKey)}
         </button>
       {/each}
+      {#if dormant}
+        <button
+          type="button"
+          class="action"
+          disabled={busyKey === itemKey(item.relPath)}
+          onclick={() => void snooze(item.relPath)}
+        >
+          {t("review.snooze")}
+        </button>
+      {/if}
     </li>
   {/if}
 {/snippet}
@@ -280,6 +306,63 @@
   </div>
 
   {#if !collapsed}
+    {#if digest.weekly}
+      <section class="block weekly">
+        <div class="weekly-head">
+          <h3>{t("review.weeklyTitle")}</h3>
+          <span class="weekly-range"
+            >{digest.weekly.weekStart} – {digest.weekly.weekEnd}</span
+          >
+        </div>
+        <div class="weekly-metrics">
+          <span>
+            <strong>{digest.weekly.newCount}</strong>
+            {t("review.weeklyNew")}
+          </span>
+          <span>
+            <strong>{digest.weekly.completedTodos}</strong>
+            {t("review.weeklyCompleted")}
+          </span>
+          <span>
+            <strong>{digest.weekly.awakened}</strong>
+            {t("review.weeklyAwakened")}
+          </span>
+        </div>
+        {#if digest.weekly.categories.length > 0}
+          <div class="weekly-line">
+            <span class="weekly-label">{t("review.weeklyCategories")}</span>
+            {#each digest.weekly.categories as category (category.category)}
+              <span class="tag">
+                {categoryLabel(category.category)} {category.count}
+              </span>
+            {/each}
+          </div>
+        {/if}
+        {#if digest.weekly.topSources.length > 0}
+          <div class="weekly-line">
+            <span class="weekly-label">{t("review.weeklySources")}</span>
+            {#each digest.weekly.topSources as source, sourceIndex (sourceIndex)}
+              <span class="tag">
+                {source.source.trim()
+                  ? source.source
+                  : t("review.weeklyDirect")} {source.count}
+              </span>
+            {/each}
+          </div>
+        {/if}
+        {#if digest.weekly.history.length > 0}
+          <div class="weekly-history">
+            <span class="weekly-label">{t("review.weeklyHistory")}</span>
+            {#each digest.weekly.history as day (day.day)}
+              <span class="history-row">
+                {day.day} · {t("review.historyCounts", day.captured, day.todos)}
+              </span>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {/if}
+
     <section class="block">
       <h3>{t("review.capturedTitle")}</h3>
       {#if digest.captured.length === 0}
@@ -431,6 +514,64 @@
     font-size: var(--text-xs);
     font-weight: 600;
     letter-spacing: 0.04em;
+  }
+
+  .weekly {
+    padding-bottom: var(--space-3);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .weekly-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .weekly-range {
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .weekly-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+  }
+
+  .weekly-metrics strong {
+    color: var(--foreground);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .weekly-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1);
+    font-size: var(--text-xs);
+  }
+
+  .weekly-label {
+    margin-right: var(--space-1);
+    color: var(--muted-foreground);
+  }
+
+  .weekly-history {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: var(--text-xs);
+  }
+
+  .history-row {
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
   }
 
   .items {

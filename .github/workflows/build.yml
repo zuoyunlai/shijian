@@ -267,6 +267,17 @@ jobs:
             echo "::error::dist/latest.json missing — the updater endpoint would 404"
             exit 1
           }
+      - name: Build the package-manager manifests
+        # winget and scoop both pin a SHA256 of the installer they download, and
+        # that hash only exists once the renamed assets are in dist/. Generating
+        # them here (rather than committing them) keeps a release from shipping
+        # a manifest whose hash belongs to some other build.
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          node scripts/make-package-manifests.mjs \
+            --version "$VERSION" \
+            --dir dist \
+            --repo "$GITHUB_REPOSITORY"
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:

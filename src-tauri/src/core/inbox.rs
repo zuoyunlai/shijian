@@ -254,7 +254,12 @@ impl Core {
             note.source_app = Some(INBOX_SOURCE_APP.into());
         }
 
-        let rel_path = self.store.new_note_path(&id);
+        let stamp = note
+            .created
+            .parse::<jiff::Timestamp>()
+            .unwrap_or_else(|_| jiff::Timestamp::now());
+        let rel_path =
+            self.allocate_note_path(&id, &note.body, note.source_title.as_deref(), stamp);
         if let Err(err) = self.store.save(&rel_path, &note) {
             return FileOutcome::Rejected(format!("写入便签失败：{err}"));
         }

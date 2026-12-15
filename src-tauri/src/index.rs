@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -15,6 +16,12 @@ struct AnnCache {
 
 /// Schema is fixed by the plan; `notes_fts` uses the trigram tokenizer so that
 /// substring search works for both CJK and Latin text.
+///
+/// An encrypted note stores its ciphertext in `body_enc` (with `body_nonce`,
+/// `body_alg`, `body_aad`) and leaves `body`/`norm_body` empty: the index holds
+/// a second copy of the *ciphertext*, never the plaintext, and an unlocked
+/// session can rebuild its searchable in-memory text from these rows instead of
+/// re-reading every file.
 const SCHEMA: &str = "\
 CREATE TABLE IF NOT EXISTS notes(
   path TEXT PRIMARY KEY, id TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL,
@@ -22,19 +29,61 @@ CREATE TABLE IF NOT EXISTS notes(
   pinned INTEGER NOT NULL DEFAULT 0, secret INTEGER NOT NULL DEFAULT 0,
   body TEXT NOT NULL, norm_body TEXT NOT NULL, content_hash TEXT NOT NULL, category TEXT NOT NULL,
   encrypted INTEGER NOT NULL DEFAULT 0, excerpt INTEGER NOT NULL DEFAULT 0,
-  category_override TEXT);
+  category_override TEXT,
+  body_enc TEXT, body_nonce TEXT, body_alg TEXT, body_aad INTEGER);
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_created ON notes(created DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_hash ON notes(content_hash);
 CREATE INDEX IF NOT EXISTS idx_notes_id ON notes(id);
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(path UNINDEXED, body, source_title, tokenize='trigram');
 CREATE TABLE IF NOT EXISTS note_vectors(
-  path TEXT PRIMARY KEY, model_key TEXT NOT NULL, dim INTEGER NOT NULL,
-  vector BLOB NOT NULL, updated TEXT NOT NULL);
+  path TEXT NOT NULL, chunk INTEGER NOT NULL, model_key TEXT NOT NULL,
+  dim INTEGER NOT NULL, vector BLOB NOT NULL, updated TEXT NOT NULL,
+  PRIMARY KEY(path, chunk));
 CREATE INDEX IF NOT EXISTS idx_vectors_model ON note_vectors(model_key);
 CREATE TABLE IF NOT EXISTS review_opened(
   path TEXT PRIMARY KEY, opened_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS review_snoozed(
+  path TEXT PRIMARY KEY, until TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS todo_completions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, completed_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_todo_completions_time ON todo_completions(completed_at);
+CREATE TABLE IF NOT EXISTS review_history(
+  day TEXT PRIMARY KEY, generated_at TEXT NOT NULL,
+  captured INTEGER NOT NULL, todos INTEGER NOT NULL, older INTEGER NOT NULL);
 ";
+
+/// Human-readable source label for a note: app name, else URL host, else "".
+fn source_label(app: Option<&str>, url: Option<&str>) -> String {
+    if let Some(app) = app.map(str::trim).filter(|value| !value.is_empty()) {
+        return app.to_string();
+    }
+    let Some(url) = url.map(str::trim).filter(|value| !value.is_empty()) else {
+        return String::new();
+    };
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once('@').map_or(host, |(_, value)| value);
+    let host = host.split(':').next().unwrap_or(host);
+    host.strip_prefix("www.").unwrap_or(host).to_lowercase()
+}
+
+/// Chunk 0 keeps the bare path so the note's primary vector keeps the old
+/// row-key shape; later chunks carry a unit separator and their index.
+fn vector_key(path: &str, chunk: usize) -> String {
+    if chunk == 0 {
+        path.to_string()
+    } else {
+        format!("{path}\u{1f}{chunk}")
+    }
+}
+
+fn split_vector_key(key: &str) -> (&str, usize) {
+    match key.rsplit_once('\u{1f}') {
+        Some((path, chunk)) => (path, chunk.parse().unwrap_or(0)),
+        None => (key, 0),
+    }
+}
 
 /// Columns selected for every `IndexedNote` query; `n` is the `notes` alias.
 const SELECT_COLUMNS: &str = "n.path, n.id, n.created, n.updated, n.source_url, \
@@ -45,6 +94,64 @@ const SELECT_COLUMNS: &str = "n.path, n.id, n.created, n.updated, n.source_url, 
 /// (explicit flag or effective category) but not encrypted. Matches
 /// `body_withheld` in `core`; the partial index above uses the same predicate.
 const WITHHELD_ROWS: &str = "encrypted = 0 AND (secret = 1 OR category = 'secret')";
+
+/// The body columns of one `notes` row.
+///
+/// An encrypted note keeps its ciphertext in `body_enc` and leaves the text
+/// columns empty. Deciding that shape in one place means neither a save nor a
+/// rebuild can put a plaintext body into an encrypted row — or a ciphertext into
+/// the full-text index.
+struct RowBody<'a> {
+    body: &'a str,
+    norm_body: &'a str,
+    body_enc: Option<&'a str>,
+    body_nonce: Option<&'a str>,
+    body_alg: Option<&'a str>,
+    body_aad: Option<u8>,
+}
+
+impl<'a> RowBody<'a> {
+    fn new(note: &'a Note, norm_body: &'a str) -> Self {
+        // `crypto` is required too: a note flagged encrypted without its AEAD
+        // parameters could never be decrypted from the row, so its body must not
+        // be stored as if it were ciphertext.
+        let crypto = if note.encrypted {
+            note.crypto.as_ref()
+        } else {
+            None
+        };
+        match crypto {
+            Some(crypto) => Self {
+                body: "",
+                norm_body: "",
+                body_enc: Some(note.body.as_str()),
+                body_nonce: Some(crypto.nonce.as_str()),
+                body_alg: Some(crypto.alg.as_str()),
+                body_aad: crypto.aad_version,
+            },
+            None => Self {
+                body: note.body.as_str(),
+                norm_body,
+                body_enc: None,
+                body_nonce: None,
+                body_alg: None,
+                body_aad: None,
+            },
+        }
+    }
+}
+
+/// One encrypted note row as the index stores it: everything the unlocked
+/// search cache needs to decrypt a body without touching the note file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EncryptedRow {
+    pub rel_path: String,
+    pub note_id: String,
+    pub alg: String,
+    pub nonce: String,
+    pub aad_version: Option<u8>,
+    pub ciphertext: String,
+}
 
 /// A note row as stored in the index, tagged with its derived category and
 /// content hash. Crosses the IPC boundary in Task 8, hence `Serialize`.
@@ -109,6 +216,7 @@ impl Index {
         let mut has_encrypted = false;
         let mut has_excerpt = false;
         let mut has_category_override = false;
+        let mut has_body_enc = false;
         {
             let mut stmt = conn.prepare("PRAGMA table_info(notes)")?;
             let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -117,6 +225,8 @@ impl Index {
                     "encrypted" => has_encrypted = true,
                     "excerpt" => has_excerpt = true,
                     "category_override" => has_category_override = true,
+                    // The four ciphertext columns were added together.
+                    "body_enc" => has_body_enc = true,
                     _ => {}
                 }
             }
@@ -135,6 +245,45 @@ impl Index {
         }
         if !has_category_override {
             conn.execute("ALTER TABLE notes ADD COLUMN category_override TEXT", [])?;
+        }
+        if !has_body_enc {
+            // The columns start empty; the startup rebuild fills them from the
+            // note files, so no backfill is needed here.
+            conn.execute_batch(
+                "ALTER TABLE notes ADD COLUMN body_enc TEXT;
+                 ALTER TABLE notes ADD COLUMN body_nonce TEXT;
+                 ALTER TABLE notes ADD COLUMN body_alg TEXT;
+                 ALTER TABLE notes ADD COLUMN body_aad INTEGER;",
+            )?;
+        }
+        // Chunk vectors replaced the old one-row-per-note table. Vectors are a
+        // rebuildable cache, so the old rows are dropped rather than migrated;
+        // the next index run recreates them as chunks.
+        let mut has_chunk = false;
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(note_vectors)")?;
+            let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            for column in columns {
+                if column? == "chunk" {
+                    has_chunk = true;
+                }
+            }
+        }
+        if !has_chunk {
+            // Keep the old whole-note vectors as chunk 0 so semantic search keeps
+            // working until the next reindex; new writes replace them with real
+            // chunk vectors.
+            conn.execute_batch(
+                "ALTER TABLE note_vectors RENAME TO note_vectors_legacy;
+                 CREATE TABLE note_vectors(
+                   path TEXT NOT NULL, chunk INTEGER NOT NULL, model_key TEXT NOT NULL,
+                   dim INTEGER NOT NULL, vector BLOB NOT NULL, updated TEXT NOT NULL,
+                   PRIMARY KEY(path, chunk));
+                 INSERT INTO note_vectors(path, chunk, model_key, dim, vector, updated)
+                   SELECT path, 0, model_key, dim, vector, updated FROM note_vectors_legacy;
+                 DROP TABLE note_vectors_legacy;
+                 CREATE INDEX IF NOT EXISTS idx_vectors_model ON note_vectors(model_key);",
+            )?;
         }
         // A partial index keeps the search fallback off a full table scan. It
         // has to be created after the migration: an old `notes` table has no
@@ -177,6 +326,7 @@ impl Index {
         norm_body: &str,
         content_hash: &str,
     ) -> rusqlite::Result<()> {
+        let row = RowBody::new(note, norm_body);
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM notes_fts WHERE path = ?1", params![rel])?;
         tx.execute(
@@ -185,12 +335,13 @@ impl Index {
             // branch searches. Indexing the raw body made the two branches
             // disagree: `png` matched every image note (the marker syntax lives
             // only in the raw body) while `pn` matched nothing.
-            params![rel, norm_body, note.source_title],
+            params![rel, row.norm_body, note.source_title],
         )?;
         tx.execute(
             "INSERT OR REPLACE INTO notes(path, id, created, updated, source_url, source_title, \
-             source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted, excerpt, category_override) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+             source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted, excerpt, category_override, \
+             body_enc, body_nonce, body_alg, body_aad) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             params![
                 rel,
                 note.id,
@@ -202,13 +353,17 @@ impl Index {
                 note.color,
                 note.pinned,
                 note.secret,
-                note.body,
-                norm_body,
+                row.body,
+                row.norm_body,
                 content_hash,
                 category,
                 note.encrypted,
                 note.excerpt,
-                note.category_override
+                note.category_override,
+                row.body_enc,
+                row.body_nonce,
+                row.body_alg,
+                row.body_aad
             ],
         )?;
         tx.commit()
@@ -232,6 +387,8 @@ impl Index {
         tx.execute("DELETE FROM notes WHERE path = ?1", params![rel])?;
         tx.execute("DELETE FROM note_vectors WHERE path = ?1", params![rel])?;
         tx.execute("DELETE FROM review_opened WHERE path = ?1", params![rel])?;
+        tx.execute("DELETE FROM review_snoozed WHERE path = ?1", params![rel])?;
+        tx.execute("DELETE FROM todo_completions WHERE path = ?1", params![rel])?;
         tx.commit()?;
         self.invalidate_ann();
         Ok(())
@@ -269,16 +426,18 @@ impl Index {
         tx.execute("DELETE FROM notes_fts", [])?;
         tx.execute("DELETE FROM notes", [])?;
         for (rel, note, category, norm_body, content_hash) in rows {
+            let row = RowBody::new(note, norm_body);
             tx.execute(
                 "INSERT INTO notes_fts(path, body, source_title) VALUES (?1, ?2, ?3)",
                 // Same text as `try_upsert`: a rebuild must not change what
                 // search can match.
-                params![rel, norm_body, note.source_title],
+                params![rel, row.norm_body, note.source_title],
             )?;
             tx.execute(
                 "INSERT INTO notes(path, id, created, updated, source_url, source_title, \
-                 source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted, excerpt, category_override) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                 source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted, excerpt, category_override, \
+                 body_enc, body_nonce, body_alg, body_aad) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
                 params![
                     rel,
                     note.id,
@@ -290,13 +449,17 @@ impl Index {
                     note.color,
                     note.pinned,
                     note.secret,
-                    note.body,
-                    norm_body,
+                    row.body,
+                    row.norm_body,
                     content_hash,
                     category,
                     note.encrypted,
                     note.excerpt,
-                    note.category_override
+                    note.category_override,
+                    row.body_enc,
+                    row.body_nonce,
+                    row.body_alg,
+                    row.body_aad
                 ],
             )?;
         }
@@ -310,6 +473,14 @@ impl Index {
         ) {
             eprintln!("回顾打开记录清理失败: {err}");
         }
+        for table in ["review_snoozed", "todo_completions"] {
+            if let Err(err) = self.conn.execute(
+                &format!("DELETE FROM {table} WHERE path NOT IN (SELECT path FROM notes)"),
+                [],
+            ) {
+                eprintln!("回顾辅助表清理失败（{table}）: {err}");
+            }
+        }
         Ok(())
     }
 
@@ -317,9 +488,12 @@ impl Index {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM notes_fts", [])?;
         tx.execute("DELETE FROM notes", [])?;
-        // The index file is shared across data roots; "opened in review" only
+        // The index file is shared across data roots; review bookkeeping only
         // means something for the library it was recorded in.
         tx.execute("DELETE FROM review_opened", [])?;
+        tx.execute("DELETE FROM review_snoozed", [])?;
+        tx.execute("DELETE FROM todo_completions", [])?;
+        tx.execute("DELETE FROM review_history", [])?;
         tx.commit()
     }
 
@@ -363,6 +537,53 @@ impl Index {
                 Vec::new()
             }
         }
+    }
+
+    /// Every encrypted row together with its ciphertext.
+    ///
+    /// This is what an unlock reads instead of parsing the whole library from
+    /// disk. Rows without ciphertext (a note flagged encrypted by an older
+    /// build, or one whose file could not be read at rebuild time) are skipped
+    /// here and filled from their file instead.
+    pub fn encrypted_rows(&self) -> Vec<EncryptedRow> {
+        match self.try_encrypted_rows() {
+            Ok(rows) => rows,
+            Err(err) => {
+                eprintln!("索引读取失败（加密正文）: {err}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn try_encrypted_rows(&self) -> rusqlite::Result<Vec<EncryptedRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path, id, body_alg, body_nonce, body_aad, body_enc FROM notes \
+             WHERE encrypted = 1 AND body_enc IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let aad: Option<i64> = row.get(4)?;
+            Ok(EncryptedRow {
+                rel_path: row.get(0)?,
+                note_id: row.get(1)?,
+                alg: row.get(2)?,
+                nonce: row.get(3)?,
+                aad_version: aad.and_then(|value| u8::try_from(value).ok()),
+                ciphertext: row.get(5)?,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    /// One indexed row by path.
+    pub fn get(&self, rel: &str) -> Option<IndexedNote> {
+        let sql = format!("SELECT {SELECT_COLUMNS} FROM notes n WHERE n.path = ?1");
+        self.conn
+            .prepare(&sql)
+            .ok()?
+            .query_row(params![rel], row_to_indexed)
+            .optional()
+            .ok()
+            .flatten()
     }
 
     /// Removes any plaintext an older version wrote for withheld rows, then
@@ -458,29 +679,41 @@ impl Index {
     /// Stores (or replaces) one note's embedding for `model_key`. Failures are
     /// logged and ignored: vectors are rebuildable from the note bodies.
     pub fn put_vector(&self, rel: &str, model_key: &str, vector: &[f32], updated: &str) {
-        if let Err(e) = self.try_put_vector(rel, model_key, vector, updated) {
+        self.put_vectors(rel, model_key, &[vector.to_vec()], updated);
+    }
+
+    /// Stores (or replaces) all chunk embeddings of one note in a single
+    /// transaction. An empty slice removes the note's vectors.
+    pub fn put_vectors(&self, rel: &str, model_key: &str, vectors: &[Vec<f32>], updated: &str) {
+        if let Err(e) = self.try_put_vectors(rel, model_key, vectors, updated) {
             eprintln!("向量写入失败: {e}");
         }
     }
 
-    fn try_put_vector(
+    fn try_put_vectors(
         &self,
         rel: &str,
         model_key: &str,
-        vector: &[f32],
+        vectors: &[Vec<f32>],
         updated: &str,
     ) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO note_vectors(path, model_key, dim, vector, updated) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                rel,
-                model_key,
-                vector.len() as i64,
-                crate::ai::vector::encode(vector),
-                updated
-            ],
-        )?;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM note_vectors WHERE path = ?1", params![rel])?;
+        for (chunk, vector) in vectors.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO note_vectors(path, chunk, model_key, dim, vector, updated) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    rel,
+                    chunk as i64,
+                    model_key,
+                    vector.len() as i64,
+                    crate::ai::vector::encode(vector),
+                    updated
+                ],
+            )?;
+        }
+        tx.commit()?;
         self.invalidate_ann();
         Ok(())
     }
@@ -514,11 +747,12 @@ impl Index {
         })
     }
 
-    /// Fallible variant of [`Self::vector_count`].
+    /// Fallible variant of [`Self::vector_count`]. Counts notes, not chunks,
+    /// so it stays comparable with `count_indexable`.
     pub fn try_vector_count(&self, model_key: &str) -> rusqlite::Result<usize> {
         self.conn
             .query_row(
-                "SELECT COUNT(*) FROM note_vectors WHERE model_key = ?1",
+                "SELECT COUNT(DISTINCT path) FROM note_vectors WHERE model_key = ?1",
                 params![model_key],
                 |row| row.get::<_, i64>(0),
             )
@@ -534,15 +768,21 @@ impl Index {
     }
 
     /// Fallible variant of [`Self::load_vectors`]. A single unreadable row is
-    /// skipped rather than discarding the whole vector set.
+    /// skipped rather than discarding the whole vector set. Each row is keyed
+    /// by path (chunk 0) or `path\u{1f}chunk` for later chunks.
     pub fn try_load_vectors(&self, model_key: &str) -> rusqlite::Result<Vec<(String, Vec<f32>)>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT path, vector FROM note_vectors WHERE model_key = ?1 ORDER BY path")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT path, chunk, vector FROM note_vectors WHERE model_key = ?1 \
+             ORDER BY path, chunk",
+        )?;
         let rows = stmt.query_map(params![model_key], |row| {
             let path: String = row.get(0)?;
-            let bytes: Vec<u8> = row.get(1)?;
-            Ok((path, crate::ai::vector::decode(&bytes)))
+            let chunk: i64 = row.get(1)?;
+            let bytes: Vec<u8> = row.get(2)?;
+            Ok((
+                vector_key(&path, chunk.max(0) as usize),
+                crate::ai::vector::decode(&bytes),
+            ))
         })?;
         Ok(rows.filter_map(Result::ok).collect())
     }
@@ -571,6 +811,34 @@ impl Index {
         if query.is_empty() || limit == 0 {
             return Vec::new();
         }
+        // A note may occupy several chunk nodes; ask for more raw hits so the
+        // deduped result can still reach `limit` notes.
+        let wide = limit.saturating_mul(4).max(limit.saturating_add(8));
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut notes: Vec<(String, f32)> = Vec::new();
+        for (path, _chunk, score) in self.search_chunks(model_key, query, wide) {
+            if seen.insert(path.clone()) {
+                notes.push((path, score));
+                if notes.len() >= limit {
+                    break;
+                }
+            }
+        }
+        notes
+    }
+
+    /// Chunk-level approximate search: `(path, chunk, score)` best first.
+    /// Multiple chunks of the same note may appear; RAG retrieval wants the
+    /// best-matching passages, not one vector per whole note.
+    pub fn search_chunks(
+        &self,
+        model_key: &str,
+        query: &[f32],
+        limit: usize,
+    ) -> Vec<(String, usize, f32)> {
+        if query.is_empty() || limit == 0 {
+            return Vec::new();
+        }
         let mut cache = self.ann_cache.borrow_mut();
         let needs_build = cache
             .as_ref()
@@ -591,7 +859,17 @@ impl Index {
         }
         cache
             .as_ref()
-            .map(|cached| cached.index.search(query, limit))
+            .map(|cached| {
+                cached
+                    .index
+                    .search(query, limit)
+                    .into_iter()
+                    .map(|(key, score)| {
+                        let (path, chunk) = split_vector_key(&key);
+                        (path.to_string(), chunk, score)
+                    })
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -657,16 +935,18 @@ impl Index {
     ///
     /// Random rather than "oldest first" on purpose: the same unloved notes
     /// every day would be a punishment, not a revisit.
-    pub fn list_review_dormant(&self, before: &str, limit: usize) -> Vec<IndexedNote> {
+    pub fn list_review_dormant(&self, before: &str, now: &str, limit: usize) -> Vec<IndexedNote> {
         self.query_notes(
             &format!(
                 "SELECT {SELECT_COLUMNS} FROM notes n \
                  WHERE n.encrypted = 0 AND n.secret = 0 AND n.category <> 'secret' \
                    AND n.updated < ?1 AND trim(n.body) <> '' \
                    AND n.path NOT IN (SELECT path FROM review_opened) \
-                 ORDER BY RANDOM() LIMIT ?2"
+                   AND NOT EXISTS (SELECT 1 FROM review_snoozed s \
+                                   WHERE s.path = n.path AND s.until > ?2) \
+                 ORDER BY RANDOM() LIMIT ?3"
             ),
-            params![before, limit as i64],
+            params![before, now, limit as i64],
         )
     }
 
@@ -705,6 +985,219 @@ impl Index {
         ) {
             eprintln!("回顾打开记录写入失败: {err}");
         }
+    }
+
+    /// Pushes one note out of the dormant list until `until` (UTC instant).
+    pub fn snooze_review(&self, rel: &str, until: &str) {
+        if let Err(err) = self.conn.execute(
+            "INSERT OR REPLACE INTO review_snoozed(path, until) VALUES (?1, ?2)",
+            params![rel, until],
+        ) {
+            eprintln!("回顾延后记录写入失败: {err}");
+        }
+    }
+
+    /// Notes created in `[from, to)`.
+    pub fn count_created_between(&self, from: &str, to: &str) -> usize {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM notes WHERE created >= ?1 AND created < ?2",
+                params![from, to],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as usize
+    }
+
+    /// Category distribution of notes created in `[from, to)`, largest first.
+    pub fn category_counts_created_between(&self, from: &str, to: &str) -> Vec<(String, usize)> {
+        let result = (|| -> rusqlite::Result<Vec<(String, usize)>> {
+            let mut stmt = self.conn.prepare(
+                "SELECT category, COUNT(*) FROM notes \
+                 WHERE created >= ?1 AND created < ?2 \
+                 GROUP BY category ORDER BY COUNT(*) DESC, category ASC",
+            )?;
+            let rows = stmt.query_map(params![from, to], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize))
+            })?;
+            Ok(rows.filter_map(Result::ok).collect())
+        })();
+        result.unwrap_or_else(|err| {
+            eprintln!("索引读取失败（分类统计）: {err}");
+            Vec::new()
+        })
+    }
+
+    /// Where notes created in `[from, to)` came from, largest first. The label
+    /// is the source app when present, otherwise the URL host, otherwise empty
+    /// (the frontend renders empty as "created directly").
+    pub fn source_counts_created_between(&self, from: &str, to: &str) -> Vec<(String, usize)> {
+        let result = (|| -> rusqlite::Result<Vec<(String, usize)>> {
+            let mut stmt = self.conn.prepare(
+                "SELECT source_app, source_url FROM notes \
+                 WHERE created >= ?1 AND created < ?2",
+            )?;
+            let rows = stmt.query_map(params![from, to], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
+            })?;
+            let mut counts: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            for row in rows {
+                let (app, url) = row?;
+                let label = source_label(app.as_deref(), url.as_deref());
+                *counts.entry(label).or_insert(0) += 1;
+            }
+            let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+            list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            Ok(list)
+        })();
+        result.unwrap_or_else(|err| {
+            eprintln!("索引读取失败（来源统计）: {err}");
+            Vec::new()
+        })
+    }
+
+    /// Tasks ticked (unchecked → checked) in `[from, to)`.
+    pub fn count_todo_completions_between(&self, from: &str, to: &str) -> usize {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM todo_completions \
+                 WHERE completed_at >= ?1 AND completed_at < ?2",
+                params![from, to],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as usize
+    }
+
+    /// Dormant notes opened from the review in `[from, to)`.
+    pub fn count_review_opened_between(&self, from: &str, to: &str) -> usize {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM review_opened \
+                 WHERE opened_at >= ?1 AND opened_at < ?2",
+                params![from, to],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as usize
+    }
+
+    /// Records that `count` tasks in `rel` were completed at `at`. Only the
+    /// path and instant are stored — never task text — so encrypted notes do
+    /// not leak content into the local index.
+    pub fn record_todo_completions(&self, rel: &str, count: usize, at: &str) {
+        if count == 0 {
+            return;
+        }
+        let result = (|| -> rusqlite::Result<()> {
+            let tx = self.conn.unchecked_transaction()?;
+            for _ in 0..count {
+                tx.execute(
+                    "INSERT INTO todo_completions(path, completed_at) VALUES (?1, ?2)",
+                    params![rel, at],
+                )?;
+            }
+            tx.commit()
+        })();
+        if let Err(err) = result {
+            eprintln!("待办完成记录写入失败: {err}");
+        }
+    }
+
+    /// Upserts one local day's review counts and drops entries older than
+    /// `keep_from` (`YYYY-MM-DD`), keeping the history table bounded.
+    pub fn upsert_review_history(
+        &self,
+        day: &str,
+        generated_at: &str,
+        captured: usize,
+        todos: usize,
+        older: usize,
+        keep_from: &str,
+    ) {
+        let result = (|| -> rusqlite::Result<()> {
+            self.conn.execute(
+                "INSERT OR REPLACE INTO review_history(day, generated_at, captured, todos, older) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    day,
+                    generated_at,
+                    captured as i64,
+                    todos as i64,
+                    older as i64
+                ],
+            )?;
+            self.conn.execute(
+                "DELETE FROM review_history WHERE day < ?1",
+                params![keep_from],
+            )?;
+            Ok(())
+        })();
+        if let Err(err) = result {
+            eprintln!("回顾历史写入失败: {err}");
+        }
+    }
+
+    /// Local review history between two `YYYY-MM-DD` day keys, newest first.
+    pub fn review_history_between(
+        &self,
+        from_day: &str,
+        to_day: &str,
+        limit: usize,
+    ) -> Vec<(String, usize, usize)> {
+        let result = (|| -> rusqlite::Result<Vec<(String, usize, usize)>> {
+            let mut stmt = self.conn.prepare(
+                "SELECT day, captured, todos FROM review_history \
+                 WHERE day >= ?1 AND day <= ?2 ORDER BY day DESC LIMIT ?3",
+            )?;
+            let rows = stmt.query_map(params![from_day, to_day, limit as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? as usize,
+                    row.get::<_, i64>(2)? as usize,
+                ))
+            })?;
+            Ok(rows.filter_map(Result::ok).collect())
+        })();
+        result.unwrap_or_else(|err| {
+            eprintln!("索引读取失败（回顾历史）: {err}");
+            Vec::new()
+        })
+    }
+
+    /// Resolves an Obsidian-style `[[target]]` link to a note path.
+    ///
+    /// Matching order inside the query is by path (`notes/<target>.md`),
+    /// source title, or front-matter id, case-insensitively; ties prefer the
+    /// newest note. Purely a string comparison against the index, so a target
+    /// can never touch the filesystem or escape `notes/`.
+    pub fn find_note_link(&self, target: &str) -> Option<String> {
+        let target = target.trim().trim_start_matches("./");
+        if target.is_empty() {
+            return None;
+        }
+        let stem = target
+            .strip_suffix(".md")
+            .or_else(|| target.strip_suffix(".MD"))
+            .unwrap_or(target);
+        let with_notes = if target.starts_with("notes/") && target.ends_with(".md") {
+            target.to_string()
+        } else {
+            format!("notes/{stem}.md")
+        };
+        self.conn
+            .query_row(
+                "SELECT path FROM notes \
+                 WHERE lower(path) = lower(?1) OR lower(path) = lower(?2) \
+                    OR lower(source_title) = lower(?3) OR lower(id) = lower(?3) \
+                 ORDER BY updated DESC, path ASC LIMIT 1",
+                params![with_notes, format!("notes/{target}.md"), target],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
     }
 
     /// Substring search. Queries of 3+ chars use the FTS5 trigram index (wrapped
@@ -918,7 +1411,7 @@ fn escape_like(q: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::note::Note;
+    use crate::note::{Note, NoteCrypto};
 
     #[test]
     fn a_broken_query_reports_an_error_instead_of_panicking() {
@@ -1000,6 +1493,67 @@ mod tests {
     }
 
     #[test]
+    fn chunk_vectors_keep_every_chunk_and_dedupe_note_hits() {
+        let idx = Index::open_in_memory().unwrap();
+        idx.put_vectors(
+            "notes/a.md",
+            "m",
+            &[vec![1.0, 0.0], vec![0.9, 0.1], vec![0.0, 1.0]],
+            "t1",
+        );
+        idx.put_vector("notes/b.md", "m", &[0.0, 1.0], "t2");
+        // One note counts once in the status count even with three chunks.
+        assert_eq!(idx.vector_count("m"), 2);
+        let chunks = idx.search_chunks("m", &[1.0, 0.0], 4);
+        assert_eq!(chunks.len(), 4);
+        assert_eq!(chunks[0].0, "notes/a.md");
+        assert_eq!(chunks[0].1, 0);
+        assert!(
+            chunks
+                .iter()
+                .any(|(path, chunk, _)| path == "notes/a.md" && *chunk == 1)
+        );
+        // Note-level search returns each note once, taking its best chunk.
+        let notes = idx.search_vectors("m", &[1.0, 0.0], 5);
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].0, "notes/a.md");
+        // Removing the note drops all of its chunk rows.
+        idx.remove_vector("notes/a.md");
+        assert_eq!(idx.vector_count("m"), 1);
+    }
+
+    #[test]
+    fn old_vector_table_is_migrated_to_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE note_vectors(
+                   path TEXT PRIMARY KEY, model_key TEXT NOT NULL, dim INTEGER NOT NULL,
+                   vector BLOB NOT NULL, updated TEXT NOT NULL);",
+            )
+            .unwrap();
+            let encoded = crate::ai::vector::encode(&[1.0, 0.0]);
+            conn.execute(
+                "INSERT INTO note_vectors(path, model_key, dim, vector, updated) \
+                 VALUES ('notes/a.md', 'm', 2, ?1, 't')",
+                params![encoded],
+            )
+            .unwrap();
+        }
+        let idx = Index::open(&path).unwrap();
+        // The legacy note-level vector survives as chunk 0.
+        let hits = idx.search_chunks("m", &[1.0, 0.0], 2);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, "notes/a.md");
+        assert_eq!(hits[0].1, 0);
+        // New multi-chunk writes work against the migrated table.
+        idx.put_vectors("notes/a.md", "m", &[vec![1.0, 0.0], vec![0.0, 1.0]], "t2");
+        assert_eq!(idx.search_chunks("m", &[1.0, 0.0], 2).len(), 2);
+    }
+
+    #[test]
     fn prune_vectors_except_keeps_only_the_current_model() {
         let idx = Index::open_in_memory().unwrap();
         idx.put_vector("notes/a.md", "old-model", &[1.0], "t");
@@ -1029,6 +1583,73 @@ mod tests {
         let left = idx.load_vectors("m");
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].0, "notes/p.md");
+    }
+
+    /// An encrypted row keeps the ciphertext in its own columns and leaves every
+    /// text column — including full-text — empty.
+    #[test]
+    fn encrypted_rows_carry_ciphertext_and_no_text() {
+        let idx = Index::open_in_memory().unwrap();
+        let mut note = mk("notes/e.md", "01E", "t", "CT-PAYLOAD");
+        note.encrypted = true;
+        note.crypto = Some(NoteCrypto {
+            alg: "aes-256-gcm".into(),
+            nonce: "bm9uY2U=".into(),
+            aad_version: Some(2),
+        });
+        idx.upsert("notes/e.md", &note, "secret", "CT-PAYLOAD", "sentinel");
+
+        let rows = idx.encrypted_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].ciphertext, "CT-PAYLOAD");
+        assert_eq!(rows[0].nonce, "bm9uY2U=");
+        assert_eq!(rows[0].aad_version, Some(2));
+        // The ciphertext never reaches the body column or the FTS index.
+        assert!(idx.get("notes/e.md").unwrap().note.body.is_empty());
+        assert!(idx.search("CT-PAYLOAD", 10).is_empty());
+
+        // Saving the same note as plaintext clears the stale ciphertext.
+        idx.upsert(
+            "notes/e.md",
+            &mk("notes/e.md", "01E", "t", "now plain"),
+            "note",
+            "now plain",
+            "h",
+        );
+        assert!(idx.encrypted_rows().is_empty());
+    }
+
+    /// An index created before the ciphertext columns existed gains them on open;
+    /// the startup rebuild fills them from the note files.
+    #[test]
+    fn old_notes_table_gains_the_ciphertext_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE notes(
+                   path TEXT PRIMARY KEY, id TEXT NOT NULL, created TEXT NOT NULL,
+                   updated TEXT NOT NULL, source_url TEXT, source_title TEXT, source_app TEXT,
+                   color TEXT, pinned INTEGER NOT NULL DEFAULT 0, secret INTEGER NOT NULL DEFAULT 0,
+                   body TEXT NOT NULL, norm_body TEXT NOT NULL, content_hash TEXT NOT NULL,
+                   category TEXT NOT NULL, encrypted INTEGER NOT NULL DEFAULT 0,
+                   excerpt INTEGER NOT NULL DEFAULT 0, category_override TEXT);",
+            )
+            .unwrap();
+        }
+        let idx = Index::open(&path).unwrap();
+        let mut note = mk("notes/e.md", "01E", "t", "CT-PAYLOAD");
+        note.encrypted = true;
+        note.crypto = Some(NoteCrypto {
+            alg: "aes-256-gcm".into(),
+            nonce: "bm9uY2U=".into(),
+            aad_version: Some(2),
+        });
+        idx.upsert("notes/e.md", &note, "secret", "", "sentinel");
+        let rows = idx.encrypted_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].ciphertext, "CT-PAYLOAD");
     }
 
     #[test]

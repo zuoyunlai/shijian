@@ -286,6 +286,21 @@ export async function openReviewNote(
   }
 }
 
+/** Push one dormant note out of "旧事重提" for seven days (local only). */
+export async function snoozeReviewNote(relPath: string): Promise<void> {
+  try {
+    await ipc.reviewSnooze(relPath);
+  } catch (error) {
+    store.error = describeError(error);
+    return;
+  }
+  if (store.review) {
+    store.review.older = store.review.older.filter(
+      (item) => item.relPath !== relPath,
+    );
+  }
+}
+
 /** Pin a captured or dormant note to the top of the list. */
 export async function pinReviewNote(relPath: string): Promise<void> {
   const saved = await saveNote(relPath, { pinned: true });

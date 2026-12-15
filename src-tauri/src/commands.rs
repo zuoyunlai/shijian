@@ -7,8 +7,8 @@ use tauri::{Emitter, Manager, State};
 
 use crate::AppState;
 use crate::core::{
-    BatchResult, NotePage, NotePatch, NoteRecord, ReviewDigest, SaveResult, ScanHealthDto,
-    ScanResult, TrashEntryDto, VaultStatus,
+    BatchResult, NotePage, NotePatch, NoteRecord, NoteVersion, NoteVersionContent, ReviewDigest,
+    SaveResult, ScanHealthDto, ScanResult, TrashEntryDto, VaultStatus,
 };
 use crate::index::DuplicateGroup;
 use crate::settings::{self, AppSettings};
@@ -257,9 +257,73 @@ pub async fn purge_trash_entry(app: tauri::AppHandle, trash_name: String) -> Res
     .await
 }
 
+/// Versions of one note, newest first.
+#[tauri::command]
+pub async fn note_history(
+    app: tauri::AppHandle,
+    rel_path: String,
+) -> Result<Vec<NoteVersion>, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .note_history(&rel_path)
+            .map_err(to_message)
+    })
+    .await
+}
+
+/// Text of one version, for read-only preview. An encrypted version reads as
+/// locked (empty body) while the vault is locked.
+#[tauri::command]
+pub async fn note_history_read(
+    app: tauri::AppHandle,
+    rel_path: String,
+    version: String,
+) -> Result<NoteVersionContent, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .read_note_version(&rel_path, &version)
+            .map_err(to_message)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn note_history_delete(
+    app: tauri::AppHandle,
+    rel_path: String,
+    version: String,
+) -> Result<(), String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .delete_note_version(&rel_path, &version)
+            .map_err(to_message)
+    })
+    .await
+}
+
+/// Deletes every version of one note; returns how many went.
+#[tauri::command]
+pub async fn note_history_clear(app: tauri::AppHandle, rel_path: String) -> Result<usize, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .clear_note_history(&rel_path)
+            .map_err(to_message)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn search_notes(app: tauri::AppHandle, query: String) -> Vec<NoteRecord> {
     run_blocking(app, move |state| crate::lock(&state.core).search(&query)).await
+}
+
+/// Resolves an Obsidian-style `[[target]]` link to the note path it names.
+#[tauri::command]
+pub async fn resolve_note_link(app: tauri::AppHandle, target: String) -> Option<String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core).resolve_wikilink(&target)
+    })
+    .await
 }
 
 /// 每日回顾：今天新增、未完成待办、沉睡便签，全部由本地规则聚合。
@@ -278,6 +342,15 @@ pub async fn review_digest(app: tauri::AppHandle) -> ReviewDigest {
 pub async fn review_mark_opened(app: tauri::AppHandle, rel_paths: Vec<String>) {
     run_blocking(app, move |state| {
         crate::lock(&state.core).mark_review_opened(&rel_paths);
+    })
+    .await
+}
+
+/// Pushes one dormant note out of "旧事重提" for seven days (local only).
+#[tauri::command]
+pub async fn review_snooze(app: tauri::AppHandle, rel_path: String) {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core).snooze_review_note(&rel_path);
     })
     .await
 }
@@ -714,6 +787,7 @@ pub fn save_settings(
     }
 
     let edge_changed = settings.edge != old.edge;
+    crate::lock(&state.core).set_filename_template(&merged.note_filename_template);
     *crate::lock(&state.settings) = merged.clone();
 
     // Window-affecting settings take effect immediately: always-on-top at once,

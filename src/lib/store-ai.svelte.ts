@@ -164,6 +164,8 @@ export function setAiContext(kind: AiContextKind): void {
       relPath: null,
       searchPaths: (store.searchResults ?? []).map((record) => record.relPath),
     };
+  } else if (kind === "notes") {
+    store.ai.context = { kind, relPath: null, searchPaths: [] };
   } else {
     store.ai.context = { kind: "none", relPath: null, searchPaths: [] };
   }
@@ -230,13 +232,15 @@ export async function askAi(text: string): Promise<AskAiOutcome> {
   store.ai.lastMeta = null;
   const seq = ++aiSeq;
   const relPaths = aiContextPaths();
+  const rag = store.ai.context.kind === "notes";
   try {
     const reply = await ipc.aiChat(
       [...store.ai.messages],
       relPaths,
       // "不附带" already means ungrounded, so extension is implied there.
-      store.ai.extend && relPaths.length > 0,
+      store.ai.extend && (relPaths.length > 0 || rag),
       store.ai.web,
+      rag,
     );
     if (seq !== aiSeq) {
       dropChatMessage(userMessage);
@@ -257,6 +261,9 @@ export async function askAi(text: string): Promise<AskAiOutcome> {
         return true;
       });
     }
+    if (reply.noteCitations?.length) {
+      store.ai.noteCitations[replyIndex] = reply.noteCitations;
+    }
     store.ai.lastMeta = {
       promptTokens: reply.usage?.promptTokens ?? null,
       completionTokens: reply.usage?.completionTokens ?? null,
@@ -267,6 +274,7 @@ export async function askAi(text: string): Promise<AskAiOutcome> {
       searchFailed: reply.searchFailed ?? false,
       imagesSkipped: reply.imagesSkipped,
       imagesSkippedReason: reply.imagesSkippedReason,
+      ragMode: reply.ragMode ?? "",
     };
     return "ok";
   } catch (error) {
@@ -727,6 +735,7 @@ export function clearAiChat(): void {
   aiBusyOwner = null;
   store.ai.lastMeta = null;
   store.ai.citations = {};
+  store.ai.noteCitations = {};
 }
 
 /** Drop the transcript, reset the context and re-read status (data-dir switch / vault). */

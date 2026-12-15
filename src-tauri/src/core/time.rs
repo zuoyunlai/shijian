@@ -15,7 +15,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
-use jiff::civil::Date;
+use jiff::civil::{Date, Weekday};
 use jiff::fmt::temporal::DateTimePrinter;
 use jiff::tz::TimeZone;
 
@@ -43,6 +43,21 @@ pub struct LocalDay {
     pub end: String,
 }
 
+/// The local Monday–Sunday week containing an instant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalWeek {
+    /// `YYYY-MM-DD` of Monday.
+    pub start_key: String,
+    /// `YYYY-MM-DD` of Sunday.
+    pub end_key: String,
+    /// First instant of Monday, in the stored UTC format (inclusive).
+    pub start: String,
+    /// First instant of next Monday (exclusive).
+    pub end: String,
+    /// Local weekday of the instant the week was derived from.
+    pub weekday: Weekday,
+}
+
 /// The local calendar day that contains `now`.
 ///
 /// Stored timestamps are UTC, but "today" is a local-day question: at 08:00
@@ -51,6 +66,24 @@ pub struct LocalDay {
 /// through the zone so both sides of the boundary agree.
 pub fn local_day(now: Timestamp, tz: &TimeZone) -> Option<LocalDay> {
     bounds(now.to_zoned_datetime(tz.clone()).date(), tz)
+}
+
+/// The local calendar week (Monday–Sunday) containing `now`.
+pub fn local_week(now: Timestamp, tz: &TimeZone) -> Option<LocalWeek> {
+    let date = now.to_zoned_datetime(tz.clone()).date();
+    let offset = i64::from(date.weekday().to_monday_zero_offset());
+    let monday = date.checked_sub(jiff::Span::new().days(offset)).ok()?;
+    let sunday = monday.checked_add(jiff::Span::new().days(6)).ok()?;
+    let next_monday = monday.checked_add(jiff::Span::new().days(7)).ok()?;
+    let start = monday.to_zoned_datetime(tz.clone()).ok()?.timestamp();
+    let end = next_monday.to_zoned_datetime(tz.clone()).ok()?.timestamp();
+    Some(LocalWeek {
+        start_key: monday.to_string(),
+        end_key: sunday.to_string(),
+        start: stamp(start),
+        end: stamp(end),
+        weekday: date.weekday(),
+    })
 }
 
 fn bounds(date: Date, tz: &TimeZone) -> Option<LocalDay> {
@@ -169,5 +202,29 @@ mod tests {
         assert_eq!(day.key, "2026-12-14");
         assert_eq!(day.start, "2026-12-14T05:00:00.000Z");
         assert_eq!(day.end, "2026-12-15T05:00:00.000Z");
+    }
+
+    #[test]
+    fn local_week_spans_monday_to_sunday_in_the_local_zone() {
+        let tz = jiff::tz::offset(8).to_time_zone();
+        // Tuesday 2026-12-15 12:00 +08:00.
+        let now = "2026-12-15T04:00:00Z".parse::<Timestamp>().unwrap();
+        let week = local_week(now, &tz).unwrap();
+        assert_eq!(week.start_key, "2026-12-14");
+        assert_eq!(week.end_key, "2026-12-20");
+        assert_eq!(week.weekday, Weekday::Tuesday);
+        // Monday 00:00 local (+08:00) is Sunday 16:00 UTC.
+        assert_eq!(week.start, "2026-12-13T16:00:00.000Z");
+        assert_eq!(week.end, "2026-12-20T16:00:00.000Z");
+    }
+
+    #[test]
+    fn local_week_handles_sunday_as_the_last_day() {
+        let tz = jiff::tz::offset(8).to_time_zone();
+        let now = "2026-12-20T04:00:00Z".parse::<Timestamp>().unwrap();
+        let week = local_week(now, &tz).unwrap();
+        assert_eq!(week.start_key, "2026-12-14");
+        assert_eq!(week.end_key, "2026-12-20");
+        assert_eq!(week.weekday, Weekday::Sunday);
     }
 }

@@ -1746,3 +1746,277 @@ fn list_page_summarizes_without_shipping_full_bodies() {
     assert!(locked_secret.preview.is_empty());
     assert!(locked_secret.image_name.is_none());
 }
+
+// ---- version history -------------------------------------------------------
+
+fn save_body(core: &mut Core, rel: &str, body: &str) {
+    core.save(
+        rel,
+        NotePatch {
+            body: Some(body.into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+/// Every body change keeps the text it replaced; a new note starts with one
+/// snapshot (the blank body it was created as).
+#[test]
+fn body_save_keeps_the_previous_text_as_a_version() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    save_body(&mut c, &rec.rel_path, "first");
+    save_body(&mut c, &rec.rel_path, "second");
+
+    let versions = c.note_history(&rec.rel_path).unwrap();
+    assert_eq!(versions.len(), 2);
+    // Newest first: the snapshot taken just before "second" landed.
+    let newest = c
+        .read_note_version(&rec.rel_path, &versions[0].version)
+        .unwrap();
+    assert_eq!(newest.body, "first");
+    assert!(!newest.encrypted && !newest.locked);
+}
+
+/// A snapshot means "the text before this change", so metadata-only edits and
+/// saves that do not actually change the text must not create one.
+#[test]
+fn metadata_only_and_unchanged_saves_do_not_add_versions() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    save_body(&mut c, &rec.rel_path, "first");
+    assert_eq!(c.note_history(&rec.rel_path).unwrap().len(), 1);
+
+    save_body(&mut c, &rec.rel_path, "first");
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            color: Some("amber".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(c.note_history(&rec.rel_path).unwrap().len(), 1);
+}
+
+/// The snapshot is a byte copy, so an encrypted note keeps ciphertext on disk —
+/// and the same decryption path serves both the note and its versions.
+#[test]
+fn encrypted_versions_stay_ciphertext_on_disk() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("first secret".into()), None).unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+    save_body(&mut c, &rec.rel_path, "second secret");
+
+    let id = c.store.load(&rec.rel_path).unwrap().id;
+    let versions = c.note_history(&rec.rel_path).unwrap();
+    assert_eq!(versions.len(), 1);
+    let snapshot = d
+        .path()
+        .join(".history")
+        .join(&id)
+        .join(&versions[0].version);
+    let raw = std::fs::read_to_string(&snapshot).unwrap();
+    assert!(!raw.contains("first secret"), "plaintext leaked: {raw}");
+
+    let unlocked = c
+        .read_note_version(&rec.rel_path, &versions[0].version)
+        .unwrap();
+    assert!(unlocked.encrypted && !unlocked.locked);
+    assert_eq!(unlocked.body, "first secret");
+
+    c.vault.lock();
+    let locked = c
+        .read_note_version(&rec.rel_path, &versions[0].version)
+        .unwrap();
+    assert!(locked.locked && locked.body.is_empty());
+}
+
+/// Restoring is just a save of the old text: the text being replaced becomes a
+/// version too, so the restore itself can be undone.
+#[test]
+fn restoring_an_old_body_keeps_the_replaced_text() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    save_body(&mut c, &rec.rel_path, "first");
+    save_body(&mut c, &rec.rel_path, "second");
+
+    let versions = c.note_history(&rec.rel_path).unwrap();
+    let old = c
+        .read_note_version(&rec.rel_path, &versions[0].version)
+        .unwrap();
+    save_body(&mut c, &rec.rel_path, &old.body);
+
+    assert_eq!(c.get(&rec.rel_path).unwrap().body, "first");
+    let after = c.note_history(&rec.rel_path).unwrap();
+    let newest = c
+        .read_note_version(&rec.rel_path, &after[0].version)
+        .unwrap();
+    assert_eq!(newest.body, "second");
+}
+
+#[test]
+fn versions_can_be_deleted_one_by_one_or_all_at_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    for body in ["a", "b", "c"] {
+        save_body(&mut c, &rec.rel_path, body);
+    }
+    let versions = c.note_history(&rec.rel_path).unwrap();
+    assert_eq!(versions.len(), 3);
+
+    c.delete_note_version(&rec.rel_path, &versions[0].version)
+        .unwrap();
+    assert_eq!(c.note_history(&rec.rel_path).unwrap().len(), 2);
+    assert_eq!(c.clear_note_history(&rec.rel_path).unwrap(), 2);
+    assert!(c.note_history(&rec.rel_path).unwrap().is_empty());
+}
+
+/// Retention: the per-note cap keeps the newest versions, and the byte budget
+/// drops the oldest first.
+#[test]
+fn history_retention_keeps_the_newest_versions() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    for body in ["v0", "v1", "v2", "v3", "v4"] {
+        save_body(&mut c, &rec.rel_path, body);
+    }
+    assert_eq!(c.note_history(&rec.rel_path).unwrap().len(), 5);
+
+    assert_eq!(c.store.prune_history(2, 0, u64::MAX), 3);
+    let kept = c.note_history(&rec.rel_path).unwrap();
+    assert_eq!(kept.len(), 2);
+    let newest = c
+        .read_note_version(&rec.rel_path, &kept[0].version)
+        .unwrap();
+    assert_eq!(newest.body, "v3", "the newest versions must survive");
+
+    // A one-byte budget removes everything: no version fits.
+    assert_eq!(c.store.prune_history(20, 0, 1), 2);
+    assert!(c.note_history(&rec.rel_path).unwrap().is_empty());
+}
+
+// ---- index holds ciphertext (4.5 step 2) -----------------------------------
+
+/// The index keeps an encrypted note's ciphertext (never its plaintext), so an
+/// unlocked session can rebuild its searchable text from the row itself.
+#[test]
+fn encrypted_index_row_holds_ciphertext_and_no_plaintext() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c
+        .create(Some("quokkaorchard plaintext".into()), None)
+        .unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+
+    let rows = c.index.encrypted_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].rel_path, rec.rel_path);
+    assert!(!rows[0].ciphertext.contains("quokkaorchard"));
+    assert_eq!(rows[0].alg, NOTE_CRYPTO_ALG);
+
+    // The row also decrypts back to the original text.
+    let note = Note {
+        id: rows[0].note_id.clone(),
+        encrypted: true,
+        crypto: Some(NoteCrypto {
+            alg: rows[0].alg.clone(),
+            nonce: rows[0].nonce.clone(),
+            aad_version: rows[0].aad_version,
+        }),
+        body: rows[0].ciphertext.clone(),
+        ..Default::default()
+    };
+    assert_eq!(
+        c.decrypt_note_body(&note).unwrap().as_str(),
+        "quokkaorchard plaintext"
+    );
+}
+
+/// Unlocking rebuilds the searchable text from the index, not from the files:
+/// a data folder that is temporarily unavailable must still be searchable.
+#[test]
+fn unlock_rebuilds_search_from_the_index_without_the_files() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("quokkaorchard notes".into()), None).unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+
+    c.lock();
+    assert!(
+        c.search("quokkaorchard").is_empty(),
+        "locked notes must not match"
+    );
+
+    // An unmounted cloud drive: the folder is not there right now.
+    let notes = d.path().join("notes");
+    let hidden = d.path().join("notes-away");
+    std::fs::rename(&notes, &hidden).unwrap();
+    c.unlock("pw").unwrap();
+
+    let hits = c.search("quokkaorchard");
+    assert_eq!(
+        hits.len(),
+        1,
+        "an unlocked search must read the index, not the files"
+    );
+    assert_eq!(hits[0].body, "quokkaorchard notes");
+
+    std::fs::rename(&hidden, &notes).unwrap();
+}
+
+/// A locked session lists and searches encrypted rows from metadata alone; an
+/// unreadable file must not make the row disappear.
+#[test]
+fn locked_listing_of_encrypted_notes_does_not_read_the_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("hidden body".into()), None).unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+    c.lock();
+
+    let notes = d.path().join("notes");
+    let hidden = d.path().join("notes-away");
+    std::fs::rename(&notes, &hidden).unwrap();
+
+    let page = c.list_page(0, 10);
+    assert_eq!(page.total, 1);
+    assert!(page.items[0].locked);
+    assert!(page.items[0].preview.is_empty());
+    let records = c.list();
+    assert_eq!(records.len(), 1);
+    assert!(records[0].locked && records[0].body.is_empty());
+
+    std::fs::rename(&hidden, &notes).unwrap();
+}
+
+/// A rebuild while the vault is locked still stores the ciphertext it read from
+/// the files, so the next unlock can search the notes.
+#[test]
+fn a_rebuild_while_locked_keeps_the_ciphertext() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c
+        .create(Some("quokkaorchard rebuild".into()), None)
+        .unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+    c.lock();
+
+    c.rebuild_index();
+    assert_eq!(c.index.encrypted_rows().len(), 1);
+
+    c.unlock("pw").unwrap();
+    assert_eq!(c.search("quokkaorchard").len(), 1);
+}

@@ -113,6 +113,38 @@ export interface ReviewOlder {
   categoryOverride?: string | null;
 }
 
+/** One category's share of the week's newly created notes. */
+export interface WeeklyCategory {
+  category: string;
+  count: number;
+}
+
+/** One source label's share of the week's newly created notes. */
+export interface WeeklySource {
+  /** App name or URL host; empty means created directly. */
+  source: string;
+  count: number;
+}
+
+/** One cached local day of review counts. */
+export interface ReviewHistoryEntry {
+  day: string;
+  captured: number;
+  todos: number;
+}
+
+/** The Friday/Sunday weekly review, computed from local data only. */
+export interface WeeklyDigest {
+  weekStart: string;
+  weekEnd: string;
+  newCount: number;
+  categories: WeeklyCategory[];
+  topSources: WeeklySource[];
+  completedTodos: number;
+  awakened: number;
+  history: ReviewHistoryEntry[];
+}
+
 /**
  * The daily review. Built by the backend from local rules only: no AI, no
  * network, and no full bodies (only a capped preview line per note).
@@ -123,6 +155,8 @@ export interface ReviewDigest {
   captured: ReviewCaptured[];
   todos: ReviewTodo[];
   older: ReviewOlder[];
+  /** Present only on local Fridays and Sundays. */
+  weekly?: WeeklyDigest | null;
 }
 
 /** Whether a master password is configured and whether the vault is unlocked. */
@@ -179,6 +213,26 @@ export interface IndexedNote {
   note: Note;
   category: string;
   contentHash: string;
+}
+
+/** One retained version of a note, captured before a body edit. */
+export interface NoteVersion {
+  /** File name under `.history/{id}/`; the handle for read/delete. */
+  version: string;
+  /** RFC3339 local timestamp of when the version was captured. */
+  capturedAt: string;
+  size: number;
+}
+
+/** One version's text, for read-only preview. */
+export interface NoteVersionContent {
+  version: string;
+  capturedAt: string;
+  size: number;
+  /** Plaintext body, empty while the vault is locked. */
+  body: string;
+  encrypted: boolean;
+  locked: boolean;
 }
 
 /** `kind` is `"conflict"` (same front-matter id) or `"content"` (same hash). */
@@ -258,6 +312,8 @@ export interface AppSettings {
   autoLockMinutes: number;
   /** Days before trashed notes are deleted for good; 0 keeps them. */
   trashPurgeDays: number;
+  /** Template for new note file names (`{id}`, `{date}`, `{time}`, `{slug}`). */
+  noteFilenameTemplate: string;
   /** Clear the clipboard 30s after copying sensitive content. */
   clipboardClear: boolean;
   /**
@@ -307,6 +363,13 @@ export interface Citation {
   title: string | null;
 }
 
+/** One note passage the "ask my notes" answer drew on. */
+export interface NoteCitation {
+  relPath: string;
+  title: string;
+  snippet: string;
+}
+
 export interface AiReply {
   content: string;
   usage?: {
@@ -328,6 +391,10 @@ export interface AiReply {
   imagesSkipped: number;
   /** i18n key for why those images were skipped; empty when nothing was. */
   imagesSkippedReason: string;
+  /** Note passages retrieved for "ask my notes"; empty outside that mode. */
+  noteCitations: NoteCitation[];
+  /** Retrieval mode: "" when off, else semantic / keyword / none. */
+  ragMode: string;
 }
 
 export interface OrganizeResult {
@@ -521,8 +588,37 @@ export function purgeTrashEntry(trashName: string): Promise<void> {
   return invoke<void>("purge_trash_entry", { trashName });
 }
 
+/** Versions of one note, newest first. */
+export function noteHistory(relPath: string): Promise<NoteVersion[]> {
+  return invoke<NoteVersion[]>("note_history", { relPath });
+}
+
+export function noteHistoryRead(
+  relPath: string,
+  version: string,
+): Promise<NoteVersionContent> {
+  return invoke<NoteVersionContent>("note_history_read", { relPath, version });
+}
+
+export function noteHistoryDelete(
+  relPath: string,
+  version: string,
+): Promise<void> {
+  return invoke<void>("note_history_delete", { relPath, version });
+}
+
+/** Deletes every version of one note; resolves with how many went. */
+export function noteHistoryClear(relPath: string): Promise<number> {
+  return invoke<number>("note_history_clear", { relPath });
+}
+
 export function searchNotes(query: string): Promise<NoteRecord[]> {
   return invoke<NoteRecord[]>("search_notes", { query });
+}
+
+/** Resolves an Obsidian-style `[[target]]` link to a note path. */
+export function resolveNoteLink(target: string): Promise<string | null> {
+  return invoke<string | null>("resolve_note_link", { target });
 }
 
 /**
@@ -536,6 +632,11 @@ export function reviewDigest(): Promise<ReviewDigest> {
 /** Records notes opened from the review so they are not offered again. */
 export function reviewMarkOpened(relPaths: string[]): Promise<void> {
   return invoke<void>("review_mark_opened", { relPaths });
+}
+
+/** Pushes one dormant note out of "旧事重提" for seven days. */
+export function reviewSnooze(relPath: string): Promise<void> {
+  return invoke<void>("review_snooze", { relPath });
 }
 
 /**
@@ -908,8 +1009,9 @@ export function aiChat(
   relPaths: string[],
   extend = false,
   web = false,
+  rag = false,
 ): Promise<AiReply> {
-  return invoke<AiReply>("ai_chat", { messages, relPaths, extend, web });
+  return invoke<AiReply>("ai_chat", { messages, relPaths, extend, web, rag });
 }
 
 /** Summarize and extract keywords/todos from one note. */

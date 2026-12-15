@@ -9,6 +9,7 @@
     confirmTranslationNotice,
     dismissClassSuggestion,
     dismissTranslation,
+    openNote,
     openWorkWindow,
     registerEditorFlush,
     openSettings,
@@ -16,12 +17,13 @@
     store,
     translateNote,
   } from "#lib/stores.svelte.ts";
-  import { clipboardSource } from "#lib/ipc.ts";
+  import { clipboardSource, resolveNoteLink } from "#lib/ipc.ts";
   import type { NotePatch, NoteRecord } from "#lib/ipc.ts";
   import { canInsertTranslation, classSuggestionActions } from "#lib/ai.ts";
   import { attachPasteHandler } from "#lib/editor.ts";
   import { markdownPreview, renderNotePreview, toggleTask } from "#lib/note-preview.ts";
   import { NoteDraft } from "#lib/note-draft.svelte.ts";
+  import NoteHistoryPanel from "./NoteHistoryPanel.svelte";
   import { toggleTaskLines } from "#lib/todos.ts";
   import { formatCardTime } from "#lib/format.ts";
   import { t } from "#lib/i18n.svelte.ts";
@@ -174,10 +176,26 @@
     return options?.discard === false ? draft.flush() : flushAndDiscard();
   }
 
+  /** Resolve a `[[wikilink]]` target in the preview and open that note. */
+  async function openWikiLink(target: string): Promise<void> {
+    try {
+      const relPath = await resolveNoteLink(target);
+      if (relPath) {
+        await openNote(relPath);
+        return;
+      }
+    } catch (error) {
+      store.error = error instanceof Error ? error.message : String(error);
+      return;
+    }
+    store.error = t("noteEditor.wikiNotFound", target);
+  }
+
   /** Delegated clicks for rendered Markdown (an action, not markup). */
   function previewLinks(node: HTMLElement) {
     return markdownPreview(node, {
       onToggleTask: (index) => void togglePreviewTask(index),
+      onOpenWikiLink: (target) => void openWikiLink(target),
     });
   }
 
@@ -341,6 +359,7 @@
   // toolbar. It closes on outside press, Escape, or after picking an action.
   let moreOpen = $state(false);
   let moreRoot: HTMLDivElement | undefined = $state();
+  let historyOpen = $state(false);
 
   $effect(() => {
     if (!moreOpen) return;
@@ -426,6 +445,19 @@
               }}
             >
               {t("noteEditor.todo")}
+            </button>
+            <button
+              type="button"
+              class="more-item"
+              role="menuitem"
+              disabled={suspended}
+              title={t("noteEditor.history")}
+              onclick={() => {
+                moreOpen = false;
+                historyOpen = true;
+              }}
+            >
+              {t("noteEditor.history")}
             </button>
           </div>
         {/if}
@@ -773,6 +805,15 @@
 
   <div class="foot">{t("noteEditor.updated")} {formatCardTime(record.note.updated, new Date())}</div>
 </div>
+
+{#if historyOpen}
+  <NoteHistoryPanel
+    relPath={record.relPath}
+    locked={record.locked}
+    onclose={() => (historyOpen = false)}
+    onrestore={(body) => draft.write(body)}
+  />
+{/if}
 
 <style>
   .editor {
