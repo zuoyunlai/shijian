@@ -71,6 +71,88 @@ pub fn best_chunk_for_query(body: &str, query: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// RRF 的平滑常数。取 60 是通用默认值：两路第一名权重相近，名次往后迅速
+/// 衰减。之所以只看名次，是因为两路的分值根本不可比——语义这一路是余弦
+/// 相似度，关键词这一路只有“包里有没有这个串”，排序还按更新时间。
+pub const FUSE_K: f32 = 60.0;
+
+/// 融合后的一条命中。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FusedHit {
+    pub rel_path: String,
+    /// 语义一路给出的分块序号；只有关键词命中过时为 `None`，由调用方回填。
+    pub chunk: Option<usize>,
+    pub from_semantic: bool,
+    pub from_keyword: bool,
+}
+
+/// 把两路有序命中融合成一条有序候选列表（RRF：`Σ 1/(K + rank)`）。
+///
+/// 同一便签在两路都出现时得分相加，即“语义与关键词都命中”的便签排在只被
+/// 一路命中的便签前面——这正是混合检索想补的漏检。`semantic` 应已按便签去重
+/// （同一便签的多段分块只留最相关的一段），这里再遇到重复的一路命中不再加分，
+/// 否则分块多的长便签会靠“段落数量”赢。
+pub fn fuse(semantic: &[(String, usize)], keyword: &[String]) -> Vec<FusedHit> {
+    let mut hits: Vec<FusedHit> = Vec::new();
+    let mut scores: Vec<f32> = Vec::new();
+    let mut slot: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    for (rank, (rel_path, chunk)) in semantic.iter().enumerate() {
+        let contribution = 1.0 / (FUSE_K + rank as f32 + 1.0);
+        match slot.get(rel_path) {
+            Some(&index) => {
+                // 同一路里重复出现：分块已是最相关的那段，也不再重复加分。
+                if !hits[index].from_semantic {
+                    scores[index] += contribution;
+                    hits[index].from_semantic = true;
+                }
+            }
+            None => {
+                slot.insert(rel_path.clone(), hits.len());
+                scores.push(contribution);
+                hits.push(FusedHit {
+                    rel_path: rel_path.clone(),
+                    chunk: Some(*chunk),
+                    from_semantic: true,
+                    from_keyword: false,
+                });
+            }
+        }
+    }
+    for (rank, rel_path) in keyword.iter().enumerate() {
+        let contribution = 1.0 / (FUSE_K + rank as f32 + 1.0);
+        match slot.get(rel_path) {
+            Some(&index) => {
+                if !hits[index].from_keyword {
+                    scores[index] += contribution;
+                    hits[index].from_keyword = true;
+                }
+            }
+            None => {
+                slot.insert(rel_path.clone(), hits.len());
+                scores.push(contribution);
+                hits.push(FusedHit {
+                    rel_path: rel_path.clone(),
+                    chunk: None,
+                    from_semantic: false,
+                    from_keyword: true,
+                });
+            }
+        }
+    }
+
+    let mut order: Vec<usize> = (0..hits.len()).collect();
+    order.sort_by(|a, b| {
+        scores[*b]
+            .partial_cmp(&scores[*a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            // 同分时按路径排，保证同一查询的引用编号稳定。
+            .then_with(|| hits[*a].rel_path.cmp(&hits[*b].rel_path))
+    });
+    let mut slots: Vec<Option<FusedHit>> = hits.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
 /// 将候选按顺序整理成编号来源：同一条便签最多两段、总数最多五条、
 /// 正文合计不超过预算。截断只影响展示与预算，不改变编号顺序。
 pub fn select_sources(candidates: Vec<RagCandidate>) -> Vec<RagSource> {
@@ -215,6 +297,46 @@ mod tests {
         assert_eq!(sources[2].rel_path, "notes/b.md");
         // Chunk 0 and chunk 1 are different passages.
         assert_ne!(sources[0].body, sources[1].body);
+    }
+
+    #[test]
+    fn fuse_ranks_notes_found_by_both_lanes_first() {
+        let semantic = vec![
+            ("notes/a.md".to_string(), 0usize),
+            ("notes/b.md".to_string(), 1),
+        ];
+        let keyword = vec!["notes/c.md".to_string(), "notes/b.md".to_string()];
+        let fused = fuse(&semantic, &keyword);
+        assert_eq!(fused.len(), 3);
+        // b 在两路都命中，得分是两路之和；a 与 c 各只有一路第一名。
+        assert_eq!(fused[0].rel_path, "notes/b.md");
+        assert!(fused[0].from_semantic && fused[0].from_keyword);
+        assert_eq!(fused[0].chunk, Some(1), "沿用语义给出的分块");
+    }
+
+    #[test]
+    fn fuse_keeps_keyword_only_hits_without_a_chunk() {
+        let fused = fuse(&[], &["notes/a.md".to_string()]);
+        assert_eq!(fused.len(), 1);
+        assert_eq!(fused[0].chunk, None, "关键词一路不知道该取哪一段");
+        assert!(fused[0].from_keyword && !fused[0].from_semantic);
+    }
+
+    #[test]
+    fn fuse_does_not_let_chunk_count_win() {
+        // 同一条便签在语义一路出现两次：只算一次名次，分块取最先出现的。
+        let semantic = vec![
+            ("notes/a.md".to_string(), 0usize),
+            ("notes/a.md".to_string(), 4),
+        ];
+        let fused = fuse(&semantic, &[]);
+        assert_eq!(fused.len(), 1);
+        assert_eq!(fused[0].chunk, Some(0));
+    }
+
+    #[test]
+    fn fuse_of_empty_lanes_is_empty() {
+        assert!(fuse(&[], &[]).is_empty());
     }
 
     #[test]

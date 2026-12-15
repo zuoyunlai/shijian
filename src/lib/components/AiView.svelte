@@ -629,7 +629,9 @@
             )}
           </span>
         {/if}
-        {#if lastMeta.ragMode === "semantic"}
+        {#if lastMeta.ragMode === "hybrid"}
+          <span>{t("ai.ragHybrid")}</span>
+        {:else if lastMeta.ragMode === "semantic"}
           <span>{t("ai.ragSemantic")}</span>
         {:else if lastMeta.ragMode === "keyword"}
           <span>{t("ai.ragKeyword")}</span>

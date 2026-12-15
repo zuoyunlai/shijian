@@ -57,10 +57,20 @@ impl Core {
     }
 
     pub fn search(&self, q: &str) -> Vec<NoteRecord> {
+        self.search_limited(q, LIST_LIMIT)
+    }
+
+    /// [`Self::search`] with an explicit cap.
+    ///
+    /// Retrieval-augmented answers only want a handful of keyword candidates to
+    /// fuse with the semantic lane, not every matching note in recency order.
+    /// Building records for thousands of hits per question would cost far more
+    /// than the retrieval is worth.
+    pub fn search_limited(&self, q: &str, limit: usize) -> Vec<NoteRecord> {
         // An empty query used to run two full-table queries and then throw the
         // results away. The list view already exists; a blank search box should
         // cost nothing.
-        if q.trim().is_empty() {
+        if q.trim().is_empty() || limit == 0 {
             return Vec::new();
         }
         // Matching comes from the index (encrypted bodies are masked there, so
@@ -70,7 +80,7 @@ impl Core {
         let mut seen: HashSet<String> = HashSet::new();
         let mut records: Vec<NoteRecord> = self
             .index
-            .search(q, LIST_LIMIT)
+            .search(q, limit)
             .into_iter()
             .filter_map(|indexed| self.indexed_record(indexed))
             .filter(|record| seen.insert(record.rel_path.clone()))
@@ -78,7 +88,7 @@ impl Core {
 
         // The body/title FTS does not cover the source URL, so a clipped note is
         // otherwise unfindable by the page it came from.
-        for indexed in self.index.search_source_url(q, LIST_LIMIT) {
+        for indexed in self.index.search_source_url(q, limit) {
             if !seen.insert(indexed.rel_path.clone()) {
                 continue;
             }
@@ -137,7 +147,7 @@ impl Core {
                 .cmp(&a.note.updated)
                 .then_with(|| a.rel_path.cmp(&b.rel_path))
         });
-        records.truncate(LIST_LIMIT);
+        records.truncate(limit);
         records
     }
 }

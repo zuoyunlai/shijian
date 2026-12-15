@@ -396,7 +396,7 @@ export interface AiReply {
   imagesSkippedReason: string;
   /** Note passages retrieved for "ask my notes"; empty outside that mode. */
   noteCitations: NoteCitation[];
-  /** Retrieval mode: "" when off, else semantic / keyword / none. */
+  /** Retrieval mode: "" when off, else hybrid / semantic / keyword / none. */
   ragMode: string;
 }
 

@@ -540,6 +540,7 @@ const dict = {
     webHint: { zh: "让 AI 联网检索（DeepSeek 服务端执行，搜索不额外计费），答案会附上来源链接", en: "Let the assistant search the web (run by DeepSeek; searches are not billed) and cite its sources" },
     sources: { zh: "来源", en: "Sources" },
     noteSources: { zh: "来源笔记", en: "Source notes" },
+    ragHybrid: { zh: "已按语义与关键词混合检索相关便签片段", en: "Retrieved note passages by combining semantic and keyword search" },
     ragSemantic: { zh: "已按语义检索相关便签片段", en: "Retrieved note passages semantically" },
     ragKeyword: { zh: "语义索引不可用，已按关键词检索便签", en: "Semantic index unavailable; retrieved notes by keyword" },
     ragNoResults: { zh: "没有检索到相关便签片段", en: "No matching note passages were found" },

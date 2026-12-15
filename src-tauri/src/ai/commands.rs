@@ -90,7 +90,7 @@ pub struct AiReply {
     pub images_skipped_reason: String,
     /// 「问我的笔记」检索到的来源便签；未启用该模式时为空。
     pub note_citations: Vec<NoteCitation>,
-    /// RAG 检索方式：`none` / `semantic` / `keyword`。
+    /// RAG 检索方式：`none` / `semantic` / `keyword` / `hybrid`。
     pub rag_mode: String,
 }
 
@@ -758,21 +758,68 @@ pub(super) fn rag_allowed(record: &NoteRecord, allow_encrypted: bool) -> bool {
         && !record.body.trim().is_empty()
 }
 
-fn rag_candidates_from_chunks(
+/// 关键词一路最多取这么多条候选：只用来和语义一路融合，不需要全库。
+const RAG_KEYWORD_NOTES: usize = 20;
+
+/// 语义一路：把查询向量化后在分块索引里取候选，按便签去重只留最相关的一段。
+///
+/// embedding 未配置、未确认外发提示、密钥不可用或请求失败都返回空——这不是
+/// 错误，调用方会退回关键词一路，保证 Ollama 没开或没建索引时功能仍可用。
+async fn semantic_lane(state: &AppState, ai: &AiSettings, query: &str) -> Vec<(String, usize)> {
+    let Some(embed_cfg) = ai.role(AiRoleKind::Embedding) else {
+        return Vec::new();
+    };
+    if !ai.notice_accepted(&embed_cfg.provider, &embed_cfg.base_url) {
+        return Vec::new();
+    }
+    let Ok(key) = resolve_role_key(state, ai, AiRoleKind::Embedding) else {
+        return Vec::new();
+    };
+    let input: String = query.chars().take(context::MAX_NOTE_CHARS).collect();
+    let Ok(mut vectors) = embedding::embed(
+        &embed_cfg.base_url,
+        &embed_cfg.model,
+        key_secret(&key),
+        &[input],
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    let Some(query_vector) = vectors.pop().filter(|vector| !vector.is_empty()) else {
+        return Vec::new();
+    };
+    let model_key = semantic::model_key(&embed_cfg.provider, &embed_cfg.base_url, &embed_cfg.model);
+    let core = crate::lock(&state.core);
+    // 分块命中按相似度排序，同一便签先出现的那段就是最相关的一段。
+    let mut seen = std::collections::HashSet::new();
+    core.index
+        .search_chunks(&model_key, &query_vector, RAG_CANDIDATE_CHUNKS)
+        .into_iter()
+        .filter(|(rel_path, _, _)| seen.insert(rel_path.clone()))
+        .map(|(rel_path, chunk, _)| (rel_path, chunk))
+        .collect()
+}
+
+fn rag_candidates_from_hits(
     core: &crate::core::Core,
-    hits: Vec<(String, usize, f32)>,
+    hits: &[rag::FusedHit],
+    query: &str,
     allow_encrypted: bool,
 ) -> Vec<rag::RagCandidate> {
     let mut candidates = Vec::new();
-    for (rel_path, chunk, _score) in hits {
-        let Ok(record) = core.get(&rel_path) else {
+    for hit in hits {
+        let Ok(record) = core.get(&hit.rel_path) else {
             continue;
         };
         if !rag_allowed(&record, allow_encrypted) {
             continue;
         }
+        let chunk = hit
+            .chunk
+            .unwrap_or_else(|| rag::best_chunk_for_query(&record.body, query));
         candidates.push(rag::RagCandidate {
-            rel_path,
+            rel_path: hit.rel_path.clone(),
             title: record.note.source_title,
             body: record.body,
             chunk,
@@ -781,26 +828,12 @@ fn rag_candidates_from_chunks(
     candidates
 }
 
-fn rag_candidates_from_records(
-    records: Vec<NoteRecord>,
-    query: &str,
-    allow_encrypted: bool,
-) -> Vec<rag::RagCandidate> {
-    records
-        .into_iter()
-        .filter(|record| rag_allowed(record, allow_encrypted))
-        .map(|record| rag::RagCandidate {
-            chunk: rag::best_chunk_for_query(&record.body, query),
-            rel_path: record.rel_path,
-            title: record.note.source_title,
-            body: record.body,
-        })
-        .collect()
-}
-
-/// 为「问我的笔记」检索相关片段：优先用 embedding 分块检索；embedding 未配置、
-/// 未确认、不可用或没有结果时退回关键词搜索，保证 Ollama 未启动或未建索引时
-/// 功能仍然可用。返回 `(来源, 模式)`，模式为 `semantic` / `keyword` / `none`。
+/// 为「问我的笔记」检索相关片段：语义与关键词两路都跑，再按名次融合。
+///
+/// 只走其中一路必然漏检：语义检索会把专有名词、编号、代码这类字面信息冲淡，
+/// 关键词检索对同义表达无能为力；而关键词还有一处独有价值——它覆盖语义索引
+/// 里的加密便签和尚未建索引的便签。融合后再过安全闸门，返回 `(来源, 模式)`，
+/// 模式按实际进入提示的来源给出 `hybrid` / `semantic` / `keyword` / `none`。
 async fn retrieve_rag(
     state: &AppState,
     ai: &AiSettings,
@@ -810,42 +843,36 @@ async fn retrieve_rag(
         return (Vec::new(), "none".into());
     };
 
-    if let Some(embed_cfg) = ai.role(AiRoleKind::Embedding)
-        && ai.notice_accepted(&embed_cfg.provider, &embed_cfg.base_url)
-        && let Ok(key) = resolve_role_key(state, ai, AiRoleKind::Embedding)
-    {
-        let input: String = query.chars().take(context::MAX_NOTE_CHARS).collect();
-        if let Ok(mut vectors) = embedding::embed(
-            &embed_cfg.base_url,
-            &embed_cfg.model,
-            key_secret(&key),
-            &[input],
-        )
-        .await
-            && let Some(query_vector) = vectors.pop().filter(|vector| !vector.is_empty())
-        {
-            let model_key =
-                semantic::model_key(&embed_cfg.provider, &embed_cfg.base_url, &embed_cfg.model);
-            let core = crate::lock(&state.core);
-            let hits = core
-                .index
-                .search_chunks(&model_key, &query_vector, RAG_CANDIDATE_CHUNKS);
-            let candidates = rag_candidates_from_chunks(&core, hits, ai.allow_encrypted);
-            let sources = rag::select_sources(candidates);
-            if !sources.is_empty() {
-                return (sources, "semantic".into());
-            }
+    let semantic_hits = semantic_lane(state, ai, query).await;
+    let keyword_paths: Vec<String> = {
+        let core = crate::lock(&state.core);
+        core.search_limited(query, RAG_KEYWORD_NOTES)
+            .into_iter()
+            .map(|record| record.rel_path)
+            .collect()
+    };
+    let fused = rag::fuse(&semantic_hits, &keyword_paths);
+    let candidates = {
+        let core = crate::lock(&state.core);
+        rag_candidates_from_hits(&core, &fused, query, ai.allow_encrypted)
+    };
+    let sources = rag::select_sources(candidates);
+
+    // 模式说明的是“提示里实际带了什么”，不是“两路各试了什么”：某一路的
+    // 命中被安全闸门或条数上限全部挡掉时，说它参与了会误导用户。
+    let mut semantic_used = false;
+    let mut keyword_used = false;
+    for source in &sources {
+        if let Some(hit) = fused.iter().find(|hit| hit.rel_path == source.rel_path) {
+            semantic_used |= hit.from_semantic;
+            keyword_used |= hit.from_keyword;
         }
     }
-
-    let core = crate::lock(&state.core);
-    let records = core.search(query);
-    let candidates = rag_candidates_from_records(records, query, ai.allow_encrypted);
-    let sources = rag::select_sources(candidates);
-    let mode = if sources.is_empty() {
-        "none"
-    } else {
-        "keyword"
+    let mode = match (semantic_used, keyword_used) {
+        (true, true) => "hybrid",
+        (true, false) => "semantic",
+        (false, true) => "keyword",
+        (false, false) => "none",
     };
     (sources, mode.into())
 }
@@ -1887,8 +1914,13 @@ mod tests {
         // A token note must never enter the RAG candidate list.
         core.create(Some("ghp_abcdefghijklmnopqrstuvwx1234567890".into()), None)
             .unwrap();
-        let records = core.search("季度报表");
-        let candidates = rag_candidates_from_records(records, "季度报表", false);
+        let paths: Vec<String> = core
+            .search_limited("季度报表", RAG_KEYWORD_NOTES)
+            .into_iter()
+            .map(|record| record.rel_path)
+            .collect();
+        let candidates =
+            rag_candidates_from_hits(&core, &rag::fuse(&[], &paths), "季度报表", false);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].rel_path, plain.rel_path);
         assert_eq!(candidates[0].chunk, 0);
@@ -1901,14 +1933,11 @@ mod tests {
             crate::core::Core::open(dir.path(), &dir.path().join("index.sqlite")).unwrap();
         let long: String = (0..200).map(|i| format!("段落{i}。\n")).collect();
         let rec = core.create(Some(long), None).unwrap();
-        let candidates = rag_candidates_from_chunks(
-            &core,
-            vec![
-                (rec.rel_path.clone(), 1, 0.9),
-                ("notes/missing.md".into(), 0, 0.1),
-            ],
-            false,
+        let hits = rag::fuse(
+            &[(rec.rel_path.clone(), 1)],
+            &["notes/missing.md".to_string()],
         );
+        let candidates = rag_candidates_from_hits(&core, &hits, "段落", false);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].chunk, 1);
     }
