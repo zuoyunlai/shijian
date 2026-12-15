@@ -32,6 +32,11 @@ impl Core {
             acked: HashSet::new(),
             self_writes: HashMap::new(),
         };
+        // Rows written by an older version can still hold the plaintext of
+        // notes filed as secrets. Clear them here rather than only on the next
+        // write: the rebuild below returns early when the notes directory is
+        // temporarily unavailable, and the old rows would then stay readable.
+        core.index.purge_withheld_bodies();
         // Reconcile with the files on every start, not only when the index is
         // empty. Another device (or any external editor) can add, edit or
         // delete notes while this app is closed; trusting a populated index
@@ -115,18 +120,27 @@ impl Core {
         let locked = encrypted && !self.vault.is_unlocked();
         let plain = if encrypted {
             if locked {
-                ""
+                String::new()
             } else {
                 self.decrypted
                     .get(&rel_path)
                     .map(|body| body.as_str())
                     .unwrap_or("")
+                    .to_owned()
             }
+        } else if body_withheld(&note, &category) {
+            // The body is deliberately absent from the index; the card still
+            // shows the note as the file has it (the file is the truth, and
+            // only a handful of rows per page take this path).
+            self.store
+                .load(&rel_path)
+                .map(|loaded| loaded.body)
+                .unwrap_or_default()
         } else {
-            note.body.as_str()
+            note.body.clone()
         };
         let preview: String = plain.chars().take(SUMMARY_PREVIEW_CHARS).collect();
-        let image_name = first_attachment_image(plain);
+        let image_name = first_attachment_image(&plain);
         NoteSummary {
             rel_path,
             note,

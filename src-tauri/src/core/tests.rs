@@ -1188,6 +1188,94 @@ fn encrypted_bodies_never_reach_sqlite_and_search_after_unlock() {
     assert_eq!(body, "");
 }
 
+/// 索引不落明文（第一步）：分类为 secret 但未加密的便签，正文不进 `notes`，
+/// 也不进 FTS；搜索靠有界的磁盘回退，卡片与编辑器仍从文件读到正文。
+#[test]
+fn secret_notes_keep_no_body_in_the_index_and_stay_searchable() {
+    let d = tempfile::tempdir().unwrap();
+    let idx_path = d.path().join("index.sqlite");
+    let mut c = Core::open(d.path(), &idx_path).unwrap();
+    let token = "ghp_abcdefghijklmnopqrstuvwx1234567890";
+    let body = format!("GitHub 部署密钥 {token}");
+    let rec = c.create(Some(body.clone()), None).unwrap();
+    assert_eq!(rec.category, "secret");
+    assert!(!rec.encrypted);
+
+    let conn = rusqlite::Connection::open(&idx_path).unwrap();
+    let (stored, norm, hash): (String, String, String) = conn
+        .query_row(
+            "SELECT body, norm_body, content_hash FROM notes WHERE path=?1",
+            [&rec.rel_path],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, "", "the row keeps metadata only");
+    assert_eq!(norm, "");
+    assert_eq!(hash, format!("secret:{}", rec.rel_path));
+    let fts_text: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM notes_fts WHERE path=?1 AND body <> ''",
+            [&rec.rel_path],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(fts_text, 0, "the FTS row carries no body either");
+
+    // Long (FTS) and short (LIKE) queries both reach it from disk.
+    assert_eq!(c.search("ghp_abcd").len(), 1);
+    assert_eq!(c.search("密钥").len(), 1);
+    assert!(c.search("not-in-this-note").is_empty());
+
+    // The card preview and the editor still show what the file holds.
+    assert_eq!(c.list_page(0, 10).items[0].preview, body);
+    assert_eq!(c.get(&rec.rel_path).unwrap().body, body);
+}
+
+/// 升级时不能只改新写入路径：旧索引里的明文字段要在打开时清掉，并截断 WAL。
+#[test]
+fn opening_clears_plaintext_an_older_index_kept_for_secret_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let idx_path = d.path().join("index.sqlite");
+    let token = "ghp_OLDINDEXSECRET1234567890123456";
+    {
+        let mut c = Core::open(d.path(), &idx_path).unwrap();
+        c.create(Some(format!("old secret {token}")), None).unwrap();
+    }
+    // Rewind the index to what the previous version wrote: full plaintext.
+    {
+        let conn = rusqlite::Connection::open(&idx_path).unwrap();
+        conn.execute(
+            "UPDATE notes SET body=?1, norm_body=?1, content_hash='oldhash'",
+            [token],
+        )
+        .unwrap();
+        conn.execute("UPDATE notes_fts SET body=?1", [token])
+            .unwrap();
+    }
+    // With `notes/` unreadable the rebuild bails out early, so only the upgrade
+    // purge can remove those rows.
+    let notes = d.path().join("notes");
+    std::fs::rename(&notes, d.path().join("notes-backup")).unwrap();
+    std::fs::write(&notes, b"not a directory").unwrap();
+
+    let c = Core::open(d.path(), &idx_path).unwrap();
+    let listed = c.list();
+    assert_eq!(listed.len(), 1, "the row itself must survive");
+    assert_eq!(listed[0].body, "", "its plaintext body must not");
+    assert!(c.search(&token[..8]).is_empty());
+
+    // The WAL was truncated, so the copy the old row left there is gone too.
+    let wal = d.path().join("index.sqlite-wal");
+    let bytes = std::fs::read(&wal).unwrap_or_default();
+    assert!(
+        !bytes
+            .windows(token.len())
+            .any(|window| window == token.as_bytes()),
+        "plaintext survived in {}",
+        wal.display()
+    );
+}
+
 #[test]
 fn dedup_compares_plain_and_encrypted_notes_when_unlocked() {
     let d = tempfile::tempdir().unwrap();

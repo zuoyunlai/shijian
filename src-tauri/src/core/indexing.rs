@@ -78,6 +78,20 @@ impl Core {
                     );
                 }
                 let category = effective_category(&note).to_owned();
+                // A note filed as a secret keeps no body in the index either,
+                // even in a rebuild (the index is the file the plaintext would
+                // otherwise survive in).
+                if body_withheld(&note, &category) {
+                    let sentinel = withheld_hash(&loaded_note.rel_path);
+                    note.body.clear();
+                    return (
+                        loaded_note.rel_path,
+                        note,
+                        category,
+                        String::new(),
+                        sentinel,
+                    );
+                }
                 let norm_body = normalize_body(&note.body);
                 let hash = content_hash(&note.body);
                 (loaded_note.rel_path, note, category, norm_body, hash)
@@ -94,6 +108,16 @@ impl Core {
                 if loaded_paths.contains(&indexed.rel_path)
                     || !skipped_paths.contains(indexed.rel_path.as_str())
                 {
+                    continue;
+                }
+                // The unreadable file may be a secret note whose plaintext the
+                // previous version indexed: keep its row, but not its body.
+                if body_withheld(&indexed.note, &indexed.category) {
+                    let rel_path = indexed.rel_path;
+                    let mut note = indexed.note;
+                    note.body.clear();
+                    let sentinel = withheld_hash(&rel_path);
+                    rows.push((rel_path, note, indexed.category, String::new(), sentinel));
                     continue;
                 }
                 let norm_body = normalize_body(&indexed.note.body);
@@ -224,6 +248,11 @@ impl Core {
     }
 
     pub(super) fn upsert(&mut self, rel: &str, note: &Note) {
+        let category = effective_category(note).to_owned();
+        let withheld = body_withheld(note, &category);
+        // A row that still holds this note's plaintext leaves the text in the
+        // WAL after the masking write; flush it once the note became a secret.
+        let had_body = withheld && self.index.row_has_body(rel);
         let ok = if note.encrypted {
             // R11: ciphertext bodies never reach SQLite. The metadata stays
             // searchable (titles, source); Task 7 adds the unlocked in-memory
@@ -234,17 +263,27 @@ impl Core {
             masked.body.clear();
             let sentinel = format!("encrypted:{rel}");
             self.index.upsert(rel, &masked, "secret", "", &sentinel)
+        } else if withheld {
+            // Same masking for "filed as a secret but not encrypted": the
+            // category is a user promise the index must not quietly break.
+            let mut masked = note.clone();
+            masked.body.clear();
+            self.index
+                .upsert(rel, &masked, &category, "", &withheld_hash(rel))
         } else {
-            let category = effective_category(note);
             let norm_body = normalize_body(&note.body);
             let hash = content_hash(&note.body);
-            self.index.upsert(rel, note, category, &norm_body, &hash)
+            self.index.upsert(rel, note, &category, &norm_body, &hash)
         };
         if !ok {
             // The note file is already written (the file is the truth), so a
             // rebuild is both safe and the only way to stop serving a stale
             // row until the next external change.
             self.rebuild_index();
+            return;
+        }
+        if had_body {
+            self.index.checkpoint_truncate();
         }
     }
 

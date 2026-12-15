@@ -1,5 +1,13 @@
 use super::*;
 
+/// How many secret-only notes one keyword query may read back from disk.
+///
+/// Their bodies are not in the index, so FTS can never match them. The fallback
+/// keeps "filing a note as a secret" from making it unfindable, while the cap
+/// keeps that promise from turning every keystroke into a disk scan of the
+/// whole library.
+const WITHHELD_SEARCH_LIMIT: usize = 200;
+
 impl Core {
     /// Turns an index row into a record.
     ///
@@ -8,10 +16,19 @@ impl Core {
     /// that override on every list and search.
     pub(super) fn indexed_record(&self, indexed: IndexedNote) -> Option<NoteRecord> {
         let category = indexed.category.clone();
+        let withheld = body_withheld(&indexed.note, &category);
         let mut record = if indexed.note.encrypted {
             // The index never stores `crypto.nonce`; encrypted rows are
             // completed from their file.
             self.record_from_disk(&indexed.rel_path).ok()?
+        } else if withheld {
+            // Neither does it store the body of a note filed as a secret; the
+            // file (plaintext, no vault involved) is the truth. If the file is
+            // unreadable right now, keep the row instead of making a note the
+            // user can see look deleted.
+            self.record_from_disk(&indexed.rel_path)
+                .or_else(|_| self.record(indexed.rel_path.clone(), indexed.note.clone()))
+                .ok()?
         } else {
             self.record(indexed.rel_path, indexed.note).ok()?
         };
@@ -60,6 +77,36 @@ impl Core {
                 }
                 if body.to_lowercase().contains(&needle)
                     && let Ok(record) = self.record_from_disk(rel)
+                {
+                    records.push(record);
+                }
+            }
+        }
+
+        // Notes filed as secrets keep no body in the index, so neither FTS nor
+        // the short-query LIKE branch can match them. Read the capped candidate
+        // list instead; a handful of files is a bounded cost that leaves
+        // ordinary search untouched.
+        if !needle.is_empty() {
+            for rel in self.index.list_withheld_paths(WITHHELD_SEARCH_LIMIT) {
+                if !seen.insert(rel.clone()) {
+                    continue;
+                }
+                // The row said "not encrypted"; the file is the truth if it
+                // changed outside the app since.
+                let Ok(note) = self.store.load(&rel) else {
+                    continue;
+                };
+                if note.encrypted {
+                    continue;
+                }
+                let body_hit = note.body.to_lowercase().contains(&needle);
+                let title_hit = note
+                    .source_title
+                    .as_deref()
+                    .is_some_and(|title| title.to_lowercase().contains(&needle));
+                if (body_hit || title_hit)
+                    && let Ok(record) = self.record(rel, note)
                 {
                     records.push(record);
                 }

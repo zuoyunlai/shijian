@@ -310,6 +310,30 @@ fn effective_category_for<'a>(note: &'a Note, plain_body: &'a str) -> &'a str {
         .unwrap_or_else(|| classify(plain_body).as_str())
 }
 
+/// Whether a note's body must stay out of the SQLite index.
+///
+/// "密钥" is a category, "加密" is a security boundary; a note filed as a secret
+/// but never encrypted used to keep its whole body in `notes.body`/
+/// `notes.norm_body` and in the FTS table, so the index held a second plaintext
+/// copy of exactly the notes users expect to be protected. Such a row now keeps
+/// its metadata, an empty body and a per-note sentinel hash; search reads the
+/// (capped) set of them back from disk (see [`Core::search`]).
+///
+/// Encrypted notes have their own branch: their body is ciphertext, not
+/// plaintext, and is masked before it ever reaches this check.
+pub(crate) fn body_withheld(note: &Note, category: &str) -> bool {
+    !note.encrypted && (note.secret || category == "secret")
+}
+
+/// Content hash stored for a body withheld from the index.
+///
+/// Per note, not a shared constant: the duplicate view must not conclude that
+/// every withheld note has the same content. The `secret:` prefix keeps it
+/// distinguishable from the encrypted sentinel.
+pub(crate) fn withheld_hash(rel: &str) -> String {
+    format!("secret:{rel}")
+}
+
 fn now_rfc3339() -> String {
     time::now_rfc3339()
 }

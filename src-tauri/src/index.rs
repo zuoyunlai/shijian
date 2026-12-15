@@ -38,6 +38,11 @@ const SELECT_COLUMNS: &str = "n.path, n.id, n.created, n.updated, n.source_url, 
      n.source_title, n.source_app, n.color, n.pinned, n.secret, n.body, n.norm_body, \
      n.content_hash, n.category, n.encrypted, n.excerpt, n.category_override";
 
+/// Rows whose body is deliberately absent from the index: filed as a secret
+/// (explicit flag or effective category) but not encrypted. Matches
+/// `body_withheld` in `core`; the partial index above uses the same predicate.
+const WITHHELD_ROWS: &str = "encrypted = 0 AND (secret = 1 OR category = 'secret')";
+
 /// A note row as stored in the index, tagged with its derived category and
 /// content hash. Crosses the IPC boundary in Task 8, hence `Serialize`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -128,6 +133,16 @@ impl Index {
         if !has_category_override {
             conn.execute("ALTER TABLE notes ADD COLUMN category_override TEXT", [])?;
         }
+        // A partial index keeps the search fallback off a full table scan. It
+        // has to be created after the migration: an old `notes` table has no
+        // `encrypted` column yet, and `SCHEMA` runs before this.
+        conn.execute(
+            &format!(
+                "CREATE INDEX IF NOT EXISTS idx_notes_withheld ON notes(updated DESC) \
+                 WHERE {WITHHELD_ROWS}"
+            ),
+            [],
+        )?;
         Ok(())
     }
 
@@ -289,6 +304,94 @@ impl Index {
         tx.execute("DELETE FROM notes_fts", [])?;
         tx.execute("DELETE FROM notes", [])?;
         tx.commit()
+    }
+
+    /// Whether the index still stores a body for `rel`.
+    ///
+    /// A masking write only has to flush the WAL when it actually replaces
+    /// plaintext; asking first keeps ordinary saves of secret notes from
+    /// paying for a checkpoint on every autosave.
+    pub fn row_has_body(&self, rel: &str) -> bool {
+        self.conn
+            .query_row(
+                "SELECT body <> '' FROM notes WHERE path = ?1",
+                params![rel],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+    }
+
+    /// Paths of the notes whose body is not in the index because they are filed
+    /// as secrets without being encrypted, newest first, capped at `limit`.
+    ///
+    /// Keyword search uses this to know which few files to read from disk. The
+    /// cap is the whole point: without it, "search still works for secret
+    /// notes" would mean walking the library on disk for every query.
+    pub fn list_withheld_paths(&self, limit: usize) -> Vec<String> {
+        let result = (|| -> rusqlite::Result<Vec<String>> {
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT path FROM notes WHERE {WITHHELD_ROWS} \
+                 ORDER BY updated DESC, path ASC LIMIT ?1"
+            ))?;
+            let rows = stmt.query_map(params![limit as i64], |row| row.get::<_, String>(0))?;
+            Ok(rows.filter_map(Result::ok).collect())
+        })();
+        match result {
+            Ok(paths) => paths,
+            Err(err) => {
+                eprintln!("索引读取失败（密钥便签搜索回退）: {err}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Removes any plaintext an older version wrote for withheld rows, then
+    /// truncates the WAL.
+    ///
+    /// The upgrade cannot rely on the next write path alone: a row already in
+    /// `notes`/`notes_fts` keeps its text until something rewrites it, and a
+    /// truncated WAL is what removes the copies in `index.sqlite-wal`. Rows
+    /// that are already clean are left untouched, so a repeated start writes
+    /// nothing.
+    pub fn purge_withheld_bodies(&self) {
+        match self.try_purge_withheld_bodies() {
+            Ok(true) => self.checkpoint_truncate(),
+            Ok(false) => {}
+            Err(err) => eprintln!("密钥便签索引清理失败: {err}"),
+        }
+    }
+
+    fn try_purge_withheld_bodies(&self) -> rusqlite::Result<bool> {
+        // Only rows that still carry text (or a hash that is not the sentinel)
+        // are rewritten; the sentinel is `secret:{path}`.
+        let stale = format!(
+            "{WITHHELD_ROWS} AND (body <> '' OR norm_body <> '' \
+             OR content_hash <> ('secret:' || path))"
+        );
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            &format!("DELETE FROM notes_fts WHERE path IN (SELECT path FROM notes WHERE {stale})"),
+            [],
+        )?;
+        tx.execute(
+            &format!(
+                "INSERT INTO notes_fts(path, body, source_title) \
+                 SELECT path, '', source_title FROM notes WHERE {stale}"
+            ),
+            [],
+        )?;
+        let touched = tx.execute(
+            &format!(
+                "UPDATE notes SET body = '', norm_body = '', content_hash = 'secret:' || path \
+                 WHERE {stale}"
+            ),
+            [],
+        )?;
+        tx.commit()?;
+        Ok(touched > 0)
     }
 
     /// Flushes the WAL into the main database and truncates it.
@@ -943,6 +1046,76 @@ mod tests {
         let listed = idx.list(10);
         assert_eq!(listed.len(), 1);
         assert!(listed[0].note.excerpt);
+    }
+
+    /// An index written by an older version kept the plaintext of notes filed
+    /// as secrets. Opening it must clear those rows and truncate the WAL.
+    #[test]
+    fn purging_clears_plaintext_secret_rows_and_their_fts_text() {
+        let idx = Index::open_in_memory().unwrap();
+        idx.upsert(
+            "notes/s.md",
+            &mk("notes/s.md", "01JS", "t", "old token"),
+            "secret",
+            "old token",
+            "h1",
+        );
+        idx.upsert(
+            "notes/p.md",
+            &mk("notes/p.md", "01JP", "t", "plain body"),
+            "note",
+            "plain body",
+            "h2",
+        );
+
+        idx.purge_withheld_bodies();
+
+        let listed = idx.list(10);
+        let secret_row = listed
+            .iter()
+            .find(|indexed| indexed.rel_path == "notes/s.md")
+            .unwrap();
+        assert_eq!(secret_row.note.body, "");
+        assert_eq!(secret_row.content_hash, "secret:notes/s.md");
+        // Neither query length can reach the old text any more (FTS and LIKE).
+        assert!(idx.search("old token", 10).is_empty());
+        assert!(idx.search("ol", 10).is_empty());
+        // An ordinary note is untouched.
+        assert_eq!(idx.search("plain", 10).len(), 1);
+        // A second purge is a no-op: nothing is left to rewrite.
+        idx.purge_withheld_bodies();
+        assert_eq!(idx.list(10).len(), 2);
+    }
+
+    /// The fallback search reads this list; the cap is what keeps it bounded.
+    #[test]
+    fn withheld_paths_are_newest_first_and_capped() {
+        let idx = Index::open_in_memory().unwrap();
+        for (index, stamp) in ["2026-12-01T00:00:00Z", "2026-12-03T00:00:00Z"]
+            .into_iter()
+            .enumerate()
+        {
+            let rel = format!("notes/s{index}.md");
+            idx.upsert(
+                &rel,
+                &mk(&rel, &format!("01JS{index}"), stamp, ""),
+                "secret",
+                "",
+                &format!("secret:{rel}"),
+            );
+        }
+        idx.upsert(
+            "notes/p.md",
+            &mk("notes/p.md", "01JP", "2026-12-04T00:00:00Z", "plain"),
+            "note",
+            "plain",
+            "h",
+        );
+        assert_eq!(
+            idx.list_withheld_paths(10),
+            vec!["notes/s1.md".to_owned(), "notes/s0.md".to_owned()]
+        );
+        assert_eq!(idx.list_withheld_paths(1), vec!["notes/s1.md".to_owned()]);
     }
 
     #[test]
