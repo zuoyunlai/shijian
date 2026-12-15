@@ -950,7 +950,7 @@ test("ask my notes retrieves passages and links the source notes", async ({
   await boot(page, notes, "main", null, undefined, true);
 
   await page.getByRole("button", { name: "AI 助手" }).click();
-  await page.getByRole("button", { name: "问我的笔记" }).click();
+  await page.getByRole("button", { name: "问笔记" }).click();
   await expect(
     page.getByText("从全部便签中检索相关片段作答"),
   ).toBeVisible();

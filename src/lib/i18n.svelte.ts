@@ -504,7 +504,7 @@ const dict = {
     context: { zh: "附加上下文", en: "Context" },
     contextNote: { zh: "当前便签", en: "This note" },
     contextSearch: { zh: "搜索结果", en: "Search results" },
-    contextNotes: { zh: "问我的笔记", en: "Ask my notes" },
+    contextNotes: { zh: "问笔记", en: "Ask notes" },
     contextNotesHint: { zh: "从全部便签中检索相关片段作答，并在答案下标注来源便签", en: "Retrieves matching passages from all your notes and lists the source notes under the answer" },
     contextNone: { zh: "不附带", en: "None" },
     contextSearchCount: { zh: (n: number) => `已附带 ${n} 条`, en: (n: number) => `${n} attached` },

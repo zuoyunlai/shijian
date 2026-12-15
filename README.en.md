@@ -119,9 +119,9 @@ questions:
 - **Cost**: token charges come from your provider. Shijian never calls in the background and never
   retries on its own.
 
-### Ask my notes (retrieval across notes)
+### Ask notes (retrieval across notes)
 
-With the "Ask my notes" context selected, the assistant retrieves matching passages from all your
+With the "Ask notes" context selected, the assistant retrieves matching passages from all your
 notes for each question and sends them to the model as numbered sources:
 
 - **Chunked retrieval**: long notes are split into roughly 800-character passages with a small
