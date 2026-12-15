@@ -274,8 +274,11 @@ pub fn on_destroyed(app: &AppHandle) {
     }
 }
 
+// Async on purpose: on Windows `build()` waits for the webview to be created,
+// which needs the main thread to keep pumping events. A sync command runs on the
+// main thread and the first open would hang the whole app.
 #[tauri::command]
-pub fn open_work_window(window: WebviewWindow, rel_path: String) -> Result<(), String> {
+pub async fn open_work_window(window: WebviewWindow, rel_path: String) -> Result<(), String> {
     open(&window, &rel_path)
 }
 
