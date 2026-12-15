@@ -181,9 +181,11 @@ fn migrate_legacy_index() {
 
 /// (Re)start the filesystem watcher for `root`, stopping the previous one.
 /// The watcher rebuilds the index and tells the frontend to reload whenever the
-/// data folder changes outside this app (sync, another editor).
+/// data folder changes outside this app (sync, another editor), and imports
+/// files dropped into `inbox/`.
 pub(crate) fn watch_root(app: &AppHandle, root: PathBuf) {
     let handle = app.clone();
+    let inbox = root.join(store::INBOX_DIR);
     let watcher = watcher::start_watcher(
         root,
         // Hidden entries inside a watched directory are storage noise.
@@ -195,17 +197,29 @@ pub(crate) fn watch_root(app: &AppHandle, root: PathBuf) {
             // Our own autosaves/renames are already reflected in the index;
             // reacting to them would rebuild and reload on every keystroke burst.
             let mut self_write = false;
+            let mut deferred = 0usize;
             if let Some(state) = handle.try_state::<AppState>()
                 && let Ok(mut core) = state.core.lock()
             {
                 if core.is_self_write(&paths) {
                     self_write = true;
                 } else {
+                    // A file dropped into `inbox/` is input, not a note yet.
+                    if paths.iter().any(|path| path.starts_with(&inbox)) {
+                        let report = core.import_inbox(crate::core::INBOX_STABLE_AGE);
+                        deferred = report.deferred;
+                        for issue in &report.issues {
+                            eprintln!("inbox 未导入 {}：{}", issue.file, issue.reason);
+                        }
+                    }
                     core.rebuild_index();
                 }
             }
             if !self_write {
                 let _ = handle.emit("notes-changed", ());
+                if deferred > 0 {
+                    schedule_inbox_retry(handle.clone(), 1);
+                }
             }
         },
     );
@@ -214,6 +228,40 @@ pub(crate) fn watch_root(app: &AppHandle, root: PathBuf) {
     {
         previous.stop();
     }
+}
+
+/// Re-runs the inbox sweep after a deferred file has had time to settle.
+///
+/// The watcher reports one debounced batch; a file that was still being written
+/// at that moment would otherwise wait for the next external change. Attempts
+/// are capped so a continuously written file cannot spawn retries forever.
+pub(crate) fn schedule_inbox_retry(app: AppHandle, attempt: u8) {
+    const MAX_ATTEMPTS: u8 = 3;
+    if attempt > MAX_ATTEMPTS {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(crate::core::INBOX_STABLE_AGE + std::time::Duration::from_millis(500));
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        let (imported, deferred) = match state.core.lock() {
+            Ok(mut core) => {
+                let report = core.import_inbox(crate::core::INBOX_STABLE_AGE);
+                for issue in &report.issues {
+                    eprintln!("inbox 未导入 {}：{}", issue.file, issue.reason);
+                }
+                (report.imported, report.deferred)
+            }
+            Err(_) => return,
+        };
+        if imported > 0 {
+            let _ = app.emit("notes-changed", ());
+        }
+        if deferred > 0 {
+            schedule_inbox_retry(app, attempt + 1);
+        }
+    });
 }
 
 /// Show, unminimize and focus the main panel window.
@@ -549,6 +597,9 @@ pub fn run() {
             // unreachable via `asset://`.
             let attachments_dir = root.join("attachments");
             let _ = std::fs::create_dir_all(&attachments_dir);
+            // Create the inbox up front so external tools can find it even
+            // before the watcher starts.
+            let _ = std::fs::create_dir_all(root.join(store::INBOX_DIR));
             if let Err(err) = app
                 .asset_protocol_scope()
                 .allow_directory(&attachments_dir, true)
@@ -566,7 +617,16 @@ pub fn run() {
                 }
                 core
             };
-            let core = purged_trash;
+            let mut core = purged_trash;
+            // Run once at startup: files may have been dropped into `inbox/`
+            // while the app was closed. The watcher handles later arrivals.
+            let inbox_report = core.import_inbox(crate::core::INBOX_STABLE_AGE);
+            if inbox_report.imported > 0 {
+                eprintln!("已从 inbox 导入 {} 条便签", inbox_report.imported);
+            }
+            for issue in &inbox_report.issues {
+                eprintln!("inbox 未导入 {}：{}", issue.file, issue.reason);
+            }
             let handle = app.handle().clone();
             let always_on_top = settings.always_on_top;
             let capture_source = settings.capture_source;
@@ -609,6 +669,9 @@ pub fn run() {
             // tell the frontend to reload. The watcher thread outlives setup.
             let watch_path = crate::lock(&app.state::<AppState>().root).clone();
             watch_root(&handle, watch_path);
+            if inbox_report.deferred > 0 {
+                schedule_inbox_retry(handle.clone(), 1);
+            }
 
             // The window starts hidden; park it on its edge as a collapsed
             // handle before showing it.
@@ -682,6 +745,7 @@ pub fn run() {
             commands::scan_data_dir,
             commands::scan_health,
             commands::rebuild_index,
+            commands::import_inbox,
             commands::snt_probe,
             commands::snt_import,
             commands::init_data_dir,

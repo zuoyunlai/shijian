@@ -667,6 +667,27 @@ pub async fn rebuild_index(app: tauri::AppHandle) -> ScanHealthDto {
     .await
 }
 
+/// Scans `<dataRoot>/inbox/` once and converts stable plaintext files to notes.
+///
+/// The startup scan and the watcher run the same sweep; this is the manual
+/// "import now" entry point. Files that are rejected stay in the inbox and are
+/// reported in `issues` instead of being deleted.
+#[tauri::command]
+pub async fn import_inbox(app: tauri::AppHandle) -> crate::core::InboxImportReport {
+    let report = run_blocking(app.clone(), |state| {
+        crate::lock(&state.core).import_inbox(crate::core::INBOX_STABLE_AGE)
+    })
+    .await;
+    if report.imported > 0 {
+        // New notes must show up without waiting for the debounced watcher.
+        let _ = app.emit("notes-changed", ());
+    }
+    if report.deferred > 0 {
+        crate::schedule_inbox_retry(app, 1);
+    }
+    report
+}
+
 /// Reports what importing from the Windows Sticky Notes app would do.
 /// Writes nothing.
 #[tauri::command]

@@ -42,11 +42,11 @@ impl Drop for WatcherHandle {
     }
 }
 
-/// Watches `<root>/notes` and `<root>/attachments` recursively and calls
-/// `on_change` with the affected paths once after a burst of relevant events
-/// goes quiet for [`DEBOUNCE`]. Paths for which `should_ignore` returns true are
-/// filtered out; when nothing remains the callback is not invoked. The watcher
-/// keeps itself alive on a background thread until [`WatcherHandle::stop`].
+/// Watches `<root>/notes`, `<root>/attachments` and `<root>/inbox` recursively
+/// and calls `on_change` with the affected paths once after a burst of relevant
+/// events goes quiet for [`DEBOUNCE`]. Paths for which `should_ignore` returns
+/// true are filtered out; when nothing remains the callback is not invoked. The
+/// watcher keeps itself alive on a background thread until [`WatcherHandle::stop`].
 ///
 /// Events for paths whose file name ends in `.tmp` are ignored: note writes are
 /// atomic (temp file + rename), so the rename already reports the real file and
@@ -56,7 +56,11 @@ pub fn start_watcher(
     should_ignore: impl Fn(&Path) -> bool + Send + 'static,
     on_change: impl Fn(Vec<PathBuf>) + Send + 'static,
 ) -> WatcherHandle {
-    let dirs = [root.join("notes"), root.join("attachments")];
+    let dirs = [
+        root.join("notes"),
+        root.join("attachments"),
+        root.join("inbox"),
+    ];
     for dir in &dirs {
         if let Err(err) = std::fs::create_dir_all(dir) {
             eprintln!("创建监听目录 {} 失败：{err}", dir.display());

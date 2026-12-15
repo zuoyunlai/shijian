@@ -22,6 +22,7 @@ use crate::vault::crypto::VaultError;
 
 mod attachments;
 mod content;
+mod inbox;
 mod indexing;
 mod notes;
 mod search;
@@ -29,6 +30,7 @@ pub mod time;
 mod trash;
 mod vault_ops;
 
+pub use inbox::{INBOX_STABLE_AGE, InboxImportReport, LanCapture};
 #[cfg(test)]
 mod tests;
 

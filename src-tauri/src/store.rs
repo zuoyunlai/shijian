@@ -11,6 +11,12 @@ use crate::vault;
 const NOTES_DIR: &str = "notes";
 const ATTACHMENTS_DIR: &str = "attachments";
 const TRASH_DIR: &str = ".trash";
+/// Drop folder for plaintext files written by external tools.
+pub(crate) const INBOX_DIR: &str = "inbox";
+/// Hidden archive of inbox files that were handled successfully. It lives at
+/// the data root (not inside `inbox/`) so the watcher never sees a move and
+/// tries to import the archived copy again.
+pub(crate) const INBOX_ARCHIVE_DIR: &str = ".inbox-archive";
 
 /// Whether `id` is safe to use as a single path component under
 /// `attachments/`: non-empty, at most 64 chars, ASCII alphanumeric/`_`/`-`.
@@ -156,6 +162,51 @@ impl NoteStore {
 
     fn attachments_root(&self) -> PathBuf {
         self.root.join(ATTACHMENTS_DIR)
+    }
+
+    /// Directory external tools drop plaintext files into.
+    pub fn inbox_dir(&self) -> PathBuf {
+        self.root.join(INBOX_DIR)
+    }
+
+    /// Hidden directory that keeps successfully handled inbox files.
+    pub fn inbox_archive_dir(&self) -> PathBuf {
+        self.root.join(INBOX_ARCHIVE_DIR)
+    }
+
+    /// Moves one handled inbox file into the archive, never overwriting an
+    /// archived file with the same name (a `-YYYYMMDD-HHMMSS` suffix is added).
+    ///
+    /// Only a direct child of `inbox/` is accepted, so a caller cannot use this
+    /// to move arbitrary files on disk.
+    pub fn archive_inbox_file(&self, source: &Path) -> Result<PathBuf, StoreError> {
+        let inbox = self.inbox_dir();
+        if source.parent() != Some(inbox.as_path()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("not an inbox file: {}", source.display()),
+            )
+            .into());
+        }
+        if !source.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("not an inbox file: {}", source.display()),
+            )
+            .into());
+        }
+
+        let archive = self.inbox_archive_dir();
+        std::fs::create_dir_all(&archive)?;
+        let file_name = source.file_name().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid inbox path: {}", source.display()),
+            )
+        })?;
+        let destination = unique_target(&archive, file_name);
+        crate::fsutil::rename_with_retry(source, &destination)?;
+        Ok(destination)
     }
 
     /// Directory holding one note's attachments: `attachments/{id}/`.
@@ -502,6 +553,9 @@ impl NoteStore {
             &target.join(ATTACHMENTS_DIR),
             &mut copied,
         )?;
+        // Pending external input follows the data directory too; otherwise a
+        // migration would silently leave files the user already dropped off.
+        copy_tree(&self.inbox_dir(), &target.join(INBOX_DIR), &mut copied)?;
         // The trash travels too: a migration that silently empties the recovery
         // window loses notes the user could still have restored.
         copy_tree(&self.trash_dir(), &target.join(TRASH_DIR), &mut copied)?;
