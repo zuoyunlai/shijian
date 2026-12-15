@@ -249,6 +249,9 @@ impl Core {
             import_key: None,
             duplicate_ack: false,
             body: String::new(),
+            // The user's own front-matter properties belong to the note, so a
+            // duplicate keeps them instead of dropping what it does not know.
+            extra: source.extra.clone(),
         };
 
         if source.encrypted {

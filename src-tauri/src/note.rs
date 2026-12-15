@@ -6,6 +6,42 @@ const VALID_COLORS: [&str; 7] = [
     "yellow", "green", "pink", "purple", "blue", "gray", "charcoal",
 ];
 
+/// Front-matter keys 拾笺 writes itself. Every other key belongs to the user and
+/// is preserved verbatim (see [`RawField`]).
+const MANAGED_KEYS: [&str; 15] = [
+    "id",
+    "created",
+    "updated",
+    "sourceUrl",
+    "sourceTitle",
+    "sourceApp",
+    "color",
+    "pinned",
+    "secret",
+    "categoryOverride",
+    "excerpt",
+    "duplicateAck",
+    "encrypted",
+    "crypto",
+    "importKey",
+];
+
+/// One front-matter block 拾笺 does not manage, kept exactly as the user wrote it.
+///
+/// Obsidian users add properties such as `tags` or `aliases` to the same files
+/// 拾笺 writes. [`Note`] only knows its own fields, so without this every save
+/// would silently delete those lines — worse than not supporting Obsidian at
+/// all. Blocks are stored as text, not as parsed YAML, so quoting, flow style
+/// and multi-line values survive a save unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawField {
+    /// The block's top-level key without surrounding quotes; empty for lines
+    /// that precede the first key (a leading comment).
+    pub key: String,
+    /// The block's lines, LF-normalized, joined by `\n`.
+    pub raw: String,
+}
+
 /// A sticky note: YAML front-matter fields plus the free-form body that follows.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -55,6 +91,11 @@ pub struct Note {
     /// Note body, stored after the front matter rather than in the YAML.
     #[serde(skip)]
     pub body: String,
+    /// Front-matter blocks 拾笺 does not manage, written back after its own keys
+    /// in the order they were read. Skipped on the wire: the UI never needs
+    /// them, and a stale copy must not be able to overwrite the file.
+    #[serde(skip)]
+    pub extra: Vec<RawField>,
 }
 
 /// AEAD parameters recorded in an encrypted note's front matter.
@@ -128,15 +169,108 @@ pub fn parse(raw: &str) -> Result<Note, NoteParseError> {
 
     let mut note: Note = serde_norway::from_str(&yaml).map_err(|_| NoteParseError)?;
     note.body = body;
+    note.extra = unmanaged_blocks(&yaml);
     Ok(note)
 }
 
 /// Renders a note as `---\n<yaml>---\n\n<body>`.
 pub fn serialize(note: &Note) -> String {
-    let yaml = serde_norway::to_string(note).expect("note serialization is infallible");
+    let managed = serde_norway::to_string(note).expect("note serialization is infallible");
+    // User properties follow 拾笺's own keys and are copied byte-for-byte. A
+    // key-less leading comment has to stay at the top of the front matter.
+    let mut lead = String::new();
+    let mut tail = String::new();
+    for field in &note.extra {
+        let block = if field.key.is_empty() {
+            &mut lead
+        } else {
+            &mut tail
+        };
+        block.push_str(&field.raw);
+        block.push('\n');
+    }
     // The file always ends with a newline, and `parse` drops exactly one, so
     // `parse(&serialize(&n)) == n` holds even for a body ending in "\n".
-    format!("---\n{}---\n\n{}\n", yaml, note.body)
+    format!("---\n{lead}{managed}{tail}---\n\n{}\n", note.body)
+}
+
+fn is_managed_key(key: &str) -> bool {
+    MANAGED_KEYS.contains(&key)
+}
+
+/// The top-level YAML key a line declares, if it declares one.
+///
+/// Kept deliberately shallow: an unmanaged block is copied verbatim, so this
+/// only has to find where one block ends. A key line starts at column 0, is not
+/// a comment, and ends its key at the first `:`. Quoted keys are unquoted so
+/// that `"id": x` is recognised as 拾笺's own key and never duplicated.
+fn top_level_key(line: &str) -> Option<String> {
+    if line.starts_with([' ', '\t', '#']) {
+        return None;
+    }
+    let (key, _) = line.split_once(':')?;
+    let key = key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    Some(key.trim_matches(['"', '\'']).to_owned())
+}
+
+/// Splits front matter into `key:` blocks and returns the ones 拾笺 does not own.
+///
+/// An indented or blank line belongs to the block above it, so `tags:\n  - a`
+/// comes back whole. A comment at column 0 belongs to the key *below* it — that
+/// is the line it documents — so a comment above a user property is kept with
+/// it instead of being dropped along with one of 拾笺's own keys. Lines before
+/// the first key are returned as a key-less block, which keeps a hand-written
+/// comment at the top of the front matter.
+fn unmanaged_blocks(yaml: &str) -> Vec<RawField> {
+    let mut extra = Vec::new();
+    let mut current: Option<(String, Vec<&str>)> = None;
+    let mut pending: Vec<&str> = Vec::new();
+    let mut seen_key = false;
+
+    for line in yaml.split('\n') {
+        match top_level_key(line) {
+            Some(key) => {
+                if let Some((key, lines)) = current.take() {
+                    push_unmanaged(&mut extra, key, &lines);
+                }
+                let mut lines = std::mem::take(&mut pending);
+                if !seen_key && !lines.is_empty() {
+                    push_unmanaged(&mut extra, String::new(), &lines);
+                    lines.clear();
+                }
+                lines.push(line);
+                current = Some((key, lines));
+                seen_key = true;
+            }
+            None if line.starts_with('#') && seen_key => pending.push(line),
+            None => match current.as_mut() {
+                Some((_, lines)) => lines.push(line),
+                None => pending.push(line),
+            },
+        }
+    }
+    if !pending.is_empty() {
+        match current.as_mut() {
+            Some((_, lines)) => lines.extend(pending),
+            None => push_unmanaged(&mut extra, String::new(), &pending),
+        }
+    }
+    if let Some((key, lines)) = current {
+        push_unmanaged(&mut extra, key, &lines);
+    }
+    extra
+}
+
+fn push_unmanaged(extra: &mut Vec<RawField>, key: String, lines: &[&str]) {
+    if !is_managed_key(&key) {
+        extra.push(RawField {
+            key,
+            raw: lines.join("\n"),
+        });
+    }
 }
 
 #[cfg(test)]
@@ -260,5 +394,120 @@ mod tests {
         let back = parse(&serialize(&n)).unwrap();
         assert!(back.excerpt);
         assert!(serialize(&n).contains("excerpt: true"));
+    }
+
+    /// The properties an Obsidian user added must survive a save, as written:
+    /// same value, same quoting, same flow/block style.
+    #[test]
+    fn unknown_front_matter_fields_roundtrip_verbatim() {
+        let raw = "---\nid: 01J\ncreated: t\nupdated: t\ntags: [a, \"b c\"]\n\
+                   aliases:\n  - Home\n  - 'Work'\ncssclasses: wide  # 自定义\n---\n\n正文\n";
+        let n = parse(raw).unwrap();
+        assert_eq!(
+            n.extra,
+            vec![
+                RawField {
+                    key: "tags".into(),
+                    raw: "tags: [a, \"b c\"]".into()
+                },
+                RawField {
+                    key: "aliases".into(),
+                    raw: "aliases:\n  - Home\n  - 'Work'".into()
+                },
+                RawField {
+                    key: "cssclasses".into(),
+                    raw: "cssclasses: wide  # 自定义".into()
+                },
+            ]
+        );
+
+        let back = parse(&serialize(&n)).unwrap();
+        assert_eq!(back.extra, n.extra, "a save must not rewrite user fields");
+        assert_eq!(back, n);
+        let text = serialize(&n);
+        assert!(text.contains("tags: [a, \"b c\"]"));
+        assert!(text.contains("aliases:\n  - Home\n  - 'Work'"));
+        assert_eq!(text.matches("tags:").count(), 1, "no duplicated key");
+    }
+
+    /// A property 拾笺 has never heard of must not cost the note its body, and
+    /// must not change any field 拾笺 does manage.
+    #[test]
+    fn unknown_fields_do_not_disturb_managed_fields() {
+        let raw = "---\nid: 01J\ncreated: c\nupdated: u\npinned: true\nrating: 5\n---\n\nbody\n";
+        let n = parse(raw).unwrap();
+        assert_eq!(n.id, "01J");
+        assert_eq!(n.created, "c");
+        assert!(n.pinned);
+
+        let mut edited = n.clone();
+        edited.body = "edited".into();
+        edited.updated = "u2".into();
+        let back = parse(&serialize(&edited)).unwrap();
+        assert_eq!(back.body, "edited");
+        assert_eq!(back.updated, "u2");
+        assert_eq!(back.extra.len(), 1);
+        assert_eq!(back.extra[0].raw, "rating: 5");
+    }
+
+    /// A hand-written comment above the properties stays above them.
+    #[test]
+    fn a_leading_front_matter_comment_stays_on_top() {
+        let raw = "---\n# 手写备注\nid: 01J\ncreated: t\nupdated: t\nmood: calm\n---\n\nx\n";
+        let n = parse(raw).unwrap();
+        let text = serialize(&n);
+        assert!(text.starts_with("---\n# 手写备注\nid: "), "{text}");
+        assert!(text.contains("mood: calm"));
+        assert_eq!(parse(&text).unwrap().extra, n.extra);
+    }
+
+    /// A comment above a user property documents that property, so it travels
+    /// with it instead of dying with the key 拾笺 rewrites above it.
+    #[test]
+    fn a_comment_above_a_user_property_travels_with_it() {
+        let raw = "---\nid: 01J\ncreated: t\nupdated: t\n# 我加的分类\ntags: [a]\n---\n\nx\n";
+        let n = parse(raw).unwrap();
+        assert_eq!(n.extra.len(), 1);
+        assert_eq!(n.extra[0].raw, "# 我加的分类\ntags: [a]");
+        let text = serialize(&n);
+        assert!(text.contains("# 我加的分类\ntags: [a]\n---"), "{text}");
+        assert_eq!(parse(&text).unwrap(), n);
+    }
+
+    /// A quoted spelling of one of 拾笺's own keys is the same YAML key: writing
+    /// both would produce a duplicate-key file that no longer parses.
+    #[test]
+    fn a_quoted_managed_key_is_not_written_twice() {
+        let raw = "---\n\"id\": 01J\n\"created\": t\nupdated: t\n---\n\nx\n";
+        let n = parse(raw).unwrap();
+        assert!(n.extra.is_empty());
+        assert_eq!(n.id, "01J");
+        let text = serialize(&n);
+        assert_eq!(text.matches("id:").count(), 1, "{text}");
+        assert_eq!(parse(&text).unwrap(), n);
+    }
+
+    /// CRLF files (edited on Windows or synced from another machine) keep the
+    /// user's properties through a save; only the line endings normalize.
+    #[test]
+    fn unknown_fields_survive_crlf_normalization() {
+        let raw =
+            "---\r\nid: 01J\r\ncreated: t\r\nupdated: t\r\ntags:\r\n  - a\r\n---\r\n\r\nbody\r\n";
+        let n = parse(raw).unwrap();
+        let back = parse(&serialize(&n)).unwrap();
+        assert_eq!(back, n);
+        assert!(serialize(&n).contains("tags:\n  - a\n---"));
+    }
+
+    /// 拾笺's own keys come first in a fixed order; user properties follow them.
+    #[test]
+    fn managed_keys_are_written_before_user_properties() {
+        let raw = "---\ntags: [a]\nid: 01J\ncreated: t\nupdated: t\n---\n\nx\n";
+        let n = parse(raw).unwrap();
+        let text = serialize(&n);
+        let id_at = text.find("id:").unwrap();
+        let tags_at = text.find("tags:").unwrap();
+        assert!(id_at < tags_at, "{text}");
+        assert_eq!(parse(&text).unwrap().extra, n.extra);
     }
 }

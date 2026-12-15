@@ -87,6 +87,40 @@ fn cold_start_sees_external_edits_and_deletions() {
     assert_eq!(listed[0].body, "new body from another device");
 }
 
+/// A property the user added in another editor (Obsidian) must survive an
+/// in-app save. Silently dropping it would be worse than not supporting
+/// Obsidian at all.
+#[test]
+fn saving_keeps_unknown_front_matter_fields() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rel = c.create(Some("旧正文".into()), None).unwrap().rel_path;
+
+    // Obsidian wrote two of its own properties into the note.
+    let path = d.path().join(&rel);
+    let raw = std::fs::read_to_string(&path).unwrap();
+    let edited = raw.replacen("---\n", "---\ntags:\n  - 灵感\naliases: [\"旧正文\"]\n", 1);
+    assert_ne!(edited, raw, "the fixture must actually gain properties");
+    std::fs::write(&path, &edited).unwrap();
+
+    c.save(
+        &rel,
+        NotePatch {
+            body: Some("新正文".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(after.contains("tags:\n  - 灵感"), "{after}");
+    assert!(after.contains("aliases: [\"旧正文\"]"), "{after}");
+    assert!(after.contains("新正文"), "{after}");
+    assert_eq!(after.matches("tags:").count(), 1, "{after}");
+    // The user's properties stay out of the index: the file is the truth.
+    assert_eq!(c.get(&rel).unwrap().body, "新正文");
+}
+
 /// A file that exists but cannot be read yet (a cloud placeholder, invalid
 /// UTF-8) keeps its last known index row instead of vanishing from the list.
 #[test]
