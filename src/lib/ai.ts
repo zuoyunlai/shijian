@@ -314,22 +314,39 @@ function taskText(line: string): string | null {
   return match ? match[1].trim() : null;
 }
 
+/** Drop a trailing `@YYYY-MM-DD` so a task compares equal with and without one. */
+function withoutDue(text: string): string {
+  return text.replace(/\s*@\d{4}-\d{2}-\d{2}\s*$/, "").trim();
+}
+
 /**
  * Append `- [ ] text` for each new todo. Existing task lines and earlier
- * entries with the same text (ignoring indentation and done state) are skipped.
+ * entries with the same text (ignoring indentation, done state and a trailing
+ * `@date`) are skipped; `due` is written as the `@YYYY-MM-DD` suffix the
+ * due-date reminders read.
  */
-export function appendTodos(body: string, todos: string[]): string {
+export function appendTodos(
+  body: string,
+  todos: Array<string | { text: string; due?: string | null }>,
+): string {
   const seen = new Set<string>();
   for (const line of body.split("\n")) {
     const text = taskText(line);
-    if (text) seen.add(text);
+    if (text) seen.add(withoutDue(text));
   }
   const added: string[] = [];
   for (const todo of todos) {
-    const text = todo.trim();
-    if (!text || seen.has(text)) continue;
-    seen.add(text);
-    added.push(`- [ ] ${text}`);
+    const raw = typeof todo === "string" ? todo : todo.text;
+    const due = typeof todo === "string" ? null : (todo.due ?? null);
+    const text = raw.trim();
+    if (!text) continue;
+    const key = withoutDue(text);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    // The text may already carry a date; appending a second suffix would make
+    // the reminder parse the wrong one.
+    const suffix = due && !/@\d{4}-\d{2}-\d{2}$/.test(text) ? ` @${due}` : "";
+    added.push(`- [ ] ${text}${suffix}`);
   }
   if (!added.length) return body;
   const base = body.replace(/\s+$/, "");

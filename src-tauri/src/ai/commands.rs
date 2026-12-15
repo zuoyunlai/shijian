@@ -106,8 +106,28 @@ pub struct OrganizeReply {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodosReply {
-    pub todos: Vec<String>,
+    pub todos: Vec<prompt::ExtractedTodo>,
     pub raw: String,
+}
+
+/// 批量扫描产出的一条待办候选：还没写进任何便签，等用户确认。
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoCandidate {
+    pub rel_path: String,
+    pub title: String,
+    pub text: String,
+    pub due: Option<String>,
+}
+
+/// 一次扫描的结果：候选与「实际发出去的 / 跳过的 / 失败的」条数。
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanTodosReply {
+    pub candidates: Vec<TodoCandidate>,
+    pub scanned: usize,
+    pub skipped: usize,
+    pub failed: usize,
 }
 
 /// 捕获判断回复：解析失败时 `kind: None`，仍返回原始文本。
@@ -1077,6 +1097,160 @@ pub async fn ai_extract_todos(
     })
 }
 
+/// 一次批量扫描默认检查多少条便签。
+const SCAN_DEFAULT: usize = 12;
+/// 一次批量扫描最多检查多少条便签：每次都是一次计费请求，必须封顶。
+const SCAN_MAX: usize = 30;
+/// 正文至少这么长才值得为它发一次请求。
+const SCAN_MIN_CHARS: usize = 20;
+/// 便签里已经有这么多条未完成任务就跳过：作者自己会拆，不必 AI 再补。
+const SCAN_MAX_OPEN_TASKS: usize = 5;
+
+/// 扫描最近更新的便签，抽出「写着要做、但没有写成任务行」的隐含待办。
+///
+/// 只产出候选，不写库：哪一条真的要做，由用户在候选列表里点「接受」。
+/// 顺序逐条调用而不是并发：一次扫描就是 N 次计费请求，宁可慢也不要被限流。
+#[tauri::command]
+pub async fn ai_scan_todos(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<ScanTodosReply, String> {
+    let (cfg, key, allow_encrypted) = {
+        let ai = current_settings(&state);
+        require_enabled(&ai)?;
+        let cfg = ai
+            .role(AiRoleKind::Chat)
+            .ok_or_else(|| MODEL_HINT.to_string())?;
+        require_notice(&ai, &cfg)?;
+        let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
+        (cfg, key, ai.allow_encrypted)
+    };
+    let limit = limit.unwrap_or(SCAN_DEFAULT).clamp(1, SCAN_MAX);
+    // 多取几倍候选：正文太短或任务已够多的便签会被跳过，不能占满名额。
+    let targets = {
+        let core = crate::lock(&state.core);
+        pick_scan_targets(&core, limit.saturating_mul(4))
+    };
+
+    let mut reply = ScanTodosReply::default();
+    let mut scanned = 0usize;
+    for rel_path in targets {
+        if scanned >= limit {
+            break;
+        }
+        // 锁内取正文并判定能不能发出去；await 期间不持锁。
+        let note = {
+            let core = crate::lock(&state.core);
+            core.get(&rel_path).ok().and_then(|record| {
+                (rag_allowed(&record, allow_encrypted) && worth_scanning(&record.body))
+                    .then(|| (record.note.source_title.clone(), record.body.clone()))
+            })
+        };
+        let Some((title, body)) = note else {
+            reply.skipped += 1;
+            continue;
+        };
+        scanned += 1;
+        reply.scanned += 1;
+        let messages = prompt::todos_messages(title.as_deref(), &body);
+        let todos = match send_chat(&cfg, &key, &messages, 0.2, 800).await {
+            Ok(chat) => prompt::parse_todos(&chat.content).unwrap_or_default(),
+            // 单条失败不中断整轮：其余便签照常扫。
+            Err(_) => {
+                reply.failed += 1;
+                continue;
+            }
+        };
+        let existing = task_texts(&body);
+        for todo in todos {
+            if existing.contains(&normalize_task(&todo.text)) {
+                continue;
+            }
+            reply.candidates.push(TodoCandidate {
+                rel_path: rel_path.clone(),
+                title: super::display_title(title.as_deref()).to_string(),
+                text: todo.text,
+                due: todo.due,
+            });
+        }
+    }
+    Ok(reply)
+}
+
+/// 从索引里挑出候选便签：最近更新的在前，密钥便签永远不参与。
+fn pick_scan_targets(core: &crate::core::Core, limit: usize) -> Vec<String> {
+    core.index
+        .list_all()
+        .into_iter()
+        .filter(|note| note.category != "Secret")
+        .filter(|note| !note.rel_path.is_empty())
+        .take(limit)
+        .map(|note| note.rel_path)
+        .collect()
+}
+
+/// 正文够长、且已有未完成任务不多，才值得为它发一次请求。
+fn worth_scanning(body: &str) -> bool {
+    body.chars().count() >= SCAN_MIN_CHARS && open_task_count(body) < SCAN_MAX_OPEN_TASKS
+}
+
+fn open_task_count(body: &str) -> usize {
+    body.lines()
+        .filter(|line| is_task_line(line.trim_start()).is_some_and(|(checked, _)| !checked))
+        .count()
+}
+
+/// 把一行任务行拆成「是否已勾选 + 文本」；不是任务行返回 `None`。
+fn is_task_line(line: &str) -> Option<(bool, &str)> {
+    let rest = ["- ", "* ", "+ "]
+        .iter()
+        .find_map(|bullet| line.strip_prefix(bullet))?;
+    let rest = rest.strip_prefix('[')?;
+    let mut chars = rest.chars();
+    let checked = match chars.next()? {
+        ' ' => false,
+        'x' | 'X' => true,
+        _ => return None,
+    };
+    let rest = chars.as_str().strip_prefix(']')?;
+    Some((checked, rest))
+}
+
+/// 便签里已有的任务文本（已去掉行尾 `@date`），用于避免重复建议。
+fn task_texts(body: &str) -> std::collections::HashSet<String> {
+    body.lines()
+        .filter_map(|line| is_task_line(line.trim_start()))
+        .map(|(_, text)| normalize_task(text))
+        .collect()
+}
+
+/// 去掉行尾的 `@YYYY-MM-DD`，只比文本本身。
+fn normalize_task(text: &str) -> String {
+    let text = text.trim();
+    match text.rsplit_once(" @") {
+        Some((head, tail)) if is_date_like(tail.trim()) => head.trim().to_string(),
+        _ => text.to_string(),
+    }
+}
+
+fn is_date_like(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    // 形状对但月份/日期不可能（如 2026-13-01）不是真的截止日期，别当它去重。
+    let month: u32 = text[5..7].parse().unwrap_or(0);
+    let day: u32 = text[8..10].parse().unwrap_or(0);
+    (1..=12).contains(&month) && (1..=31).contains(&day)
+}
+
 /// 判断一条便签应当建议哪些标记（密钥 / 摘录）。只读取服务端加载的正文，
 /// 不接受前端直传文本；锁定与未允许的加密便签由 [`note_send_gate`] 拦截，
 /// 不会发出任何请求。解析失败不算错误：返回 `kind: None` 与原始文本。
@@ -1488,6 +1662,47 @@ pub async fn ai_test_embedding(state: State<'_, AppState>) -> Result<EmbeddingTe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_texts_ignore_dates_and_done_state() {
+        let body = "- [ ] 交季度报表 @2026-12-20\n- [x] 回复邮件\n正文里的 - [ ] 不算";
+        let texts = task_texts(body);
+        assert!(texts.contains("交季度报表"));
+        assert!(texts.contains("回复邮件"));
+        assert_eq!(texts.len(), 2);
+    }
+
+    #[test]
+    fn normalize_task_strips_a_trailing_date_only() {
+        assert_eq!(normalize_task("交报表 @2026-12-20"), "交报表");
+        assert_eq!(normalize_task("别再提 @ 我"), "别再提 @ 我");
+        assert_eq!(normalize_task("问 @ 谁 @2026-13-01"), "问 @ 谁 @2026-13-01");
+    }
+
+    #[test]
+    fn worth_scanning_skips_short_bodies_and_task_heavy_notes() {
+        assert!(!worth_scanning("太短了"));
+        assert!(worth_scanning(
+            "周五前把季度报表交给财务，并同步给销售团队。"
+        ));
+        let heavy = (0..SCAN_MAX_OPEN_TASKS)
+            .map(|index| format!("- [ ] 任务{index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!worth_scanning(&heavy));
+        // 已勾选的不算「未完成」，不该把便签判成任务过多。
+        let done = (0..SCAN_MAX_OPEN_TASKS)
+            .map(|index| format!("- [x] 任务{index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(worth_scanning(&done));
+    }
+
+    #[test]
+    fn open_task_count_reads_task_lines_only() {
+        let body = "- [ ] 甲\n  * [x] 乙\n+ [ ] 丙\n普通一行 - [ ] 不算";
+        assert_eq!(open_task_count(body), 2);
+    }
 
     #[test]
     fn locked_vault_ignores_session_key() {

@@ -29,11 +29,24 @@ pub fn organize_messages(title: Option<&str>, body: &str) -> Vec<ChatMessage> {
     ]
 }
 
-/// 提取待办：要求只输出 JSON 字符串数组。
+/// 从便签中抽出的一条待办：文本 + 可选的截止日期（`YYYY-MM-DD`）。
+///
+/// `due` 只在模型给出**真实存在**的日期时保留，编造的日期一律丢弃——写进
+/// 便签后它会被到期提醒当作事实，宁可没有日期，也不能有错日期。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExtractedTodo {
+    pub text: String,
+    pub due: Option<String>,
+}
+
+/// 提取待办：要求只输出 `[{"text","due"}]` 的 JSON 数组。
 pub fn todos_messages(title: Option<&str>, body: &str) -> Vec<ChatMessage> {
     let system = concat!(
         "你是待办提取助手。请从用户提供的便签中提取可执行的待办事项，",
-        "输出一个 JSON 字符串数组，例如 [\"待办一\",\"待办二\"]；没有待办时输出 []。",
+        "输出一个 JSON 数组，每个元素形如 {\"text\":\"交季度报表\",\"due\":\"2026-12-20\"}。",
+        "text 是待办本身（不要带日期）；due 是便签里能明确推断的截止日期，格式 YYYY-MM-DD，",
+        "推断不出就填 null，不要猜测。没有待办时输出 []。",
         "只输出 JSON，不要输出解释、前后缀或 Markdown 代码块。"
     );
     let user = format!("标题：{}\n\n正文：\n{}", display_title(title), body);
@@ -100,9 +113,59 @@ pub fn parse_organize(reply: &str) -> Option<OrganizeResult> {
 }
 
 /// 解析待办数组；不是合法 JSON 数组时返回 `None`。
-pub fn parse_todos(reply: &str) -> Option<Vec<String>> {
+///
+/// 兼容模型偶尔退回的纯字符串数组（`["a","b"]`），此时日期为空。
+pub fn parse_todos(reply: &str) -> Option<Vec<ExtractedTodo>> {
     let json = extract_json_array(reply)?;
-    serde_json::from_str(&json).ok()
+    let values: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
+    Some(values.into_iter().filter_map(parse_todo_item).collect())
+}
+
+fn parse_todo_item(value: serde_json::Value) -> Option<ExtractedTodo> {
+    match value {
+        serde_json::Value::String(text) => {
+            let text = text.trim().to_string();
+            (!text.is_empty()).then_some(ExtractedTodo { text, due: None })
+        }
+        serde_json::Value::Object(map) => {
+            let text = map
+                .get("text")
+                .and_then(|text| text.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if text.is_empty() {
+                return None;
+            }
+            let due = map
+                .get("due")
+                .and_then(|due| due.as_str())
+                .and_then(valid_due);
+            Some(ExtractedTodo { text, due })
+        }
+        _ => None,
+    }
+}
+
+/// 只接受真实存在的 `YYYY-MM-DD`：月份 1–12、日期不超过当月天数（含闰年）。
+fn valid_due(text: &str) -> Option<String> {
+    let text = text.trim();
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year: u32 = text.get(0..4)?.parse().ok()?;
+    let month: u32 = text.get(5..7)?.parse().ok()?;
+    let day: u32 = text.get(8..10)?.parse().ok()?;
+    let leap = year.is_multiple_of(4) && !year.is_multiple_of(100) || year.is_multiple_of(400);
+    let longest = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    (day >= 1 && day <= longest).then(|| text.to_string())
 }
 
 /// 捕获判断结果。字段缺失时按空值处理；`kind` 仅接受 `secret|link|note`。
@@ -180,7 +243,52 @@ mod tests {
     #[test]
     fn parse_todos_reads_arrays_in_code_fences() {
         let todos = parse_todos("```json\n[\"a\",\"b\"]\n```").unwrap();
-        assert_eq!(todos, vec!["a", "b"]);
+        assert_eq!(
+            todos,
+            vec![
+                ExtractedTodo {
+                    text: "a".into(),
+                    due: None
+                },
+                ExtractedTodo {
+                    text: "b".into(),
+                    due: None
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_todos_reads_dated_objects() {
+        let todos = parse_todos(
+            r#"[{"text":"交季度报表","due":"2026-12-20"},{"text":"回复邮件","due":null}]"#,
+        )
+        .unwrap();
+        assert_eq!(todos[0].text, "交季度报表");
+        assert_eq!(todos[0].due.as_deref(), Some("2026-12-20"));
+        assert_eq!(todos[1].due, None);
+    }
+
+    #[test]
+    fn parse_todos_drops_impossible_dates() {
+        // 2 月 30 日、13 月、空文本都不该变成一条待办。
+        let todos = parse_todos(
+            r#"[{"text":"甲","due":"2026-02-30"},{"text":"乙","due":"2026-13-01"},{"text":"  ","due":null}]"#,
+        )
+        .unwrap();
+        assert_eq!(todos.len(), 2);
+        assert_eq!(todos[0].due, None);
+        assert_eq!(todos[1].due, None);
+    }
+
+    #[test]
+    fn valid_due_accepts_real_dates_only() {
+        assert_eq!(valid_due("2026-12-20").as_deref(), Some("2026-12-20"));
+        assert!(valid_due("2024-02-29").is_some());
+        assert!(valid_due("2026-02-29").is_none());
+        assert!(valid_due("2026-1-2").is_none());
+        assert!(valid_due("2026-00-10").is_none());
+        assert!(valid_due("").is_none());
     }
 
     #[test]

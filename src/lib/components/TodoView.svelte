@@ -3,6 +3,13 @@
   import { collectOpenTodos, toggleTask } from "#lib/todos.ts";
   import type { TodoItem } from "#lib/todos.ts";
   import { saveNote } from "#lib/stores.svelte.ts";
+  import { store } from "#lib/store-state.svelte.ts";
+  import {
+    acceptAllTodos,
+    acceptTodo,
+    dismissTodo,
+    scanTodos,
+  } from "#lib/store-ai.svelte.ts";
   import { formatCardTime } from "#lib/format.ts";
   import { summaryRuns } from "#lib/summary.ts";
   import { t } from "#lib/i18n.svelte.ts";
@@ -20,6 +27,8 @@
   } = $props();
 
   const todos = $derived(collectOpenTodos(notes));
+  const candidates = $derived(store.ai.todoCandidates);
+  const scan = $derived(store.ai.todoScan);
   const now = new Date();
   // Serialize toggles per note so rapid clicks on two tasks in the same note
   // never read stale bodies and overwrite each other.
@@ -48,6 +57,75 @@
     queues.set(item.relPath, next);
   }
 </script>
+
+<div class="scan">
+  <button
+    type="button"
+    class="scan-btn"
+    disabled={store.ai.todoScanning}
+    onclick={() => void scanTodos()}
+  >
+    {store.ai.todoScanning ? t("todo.scanning") : t("todo.scan")}
+  </button>
+  <p class="scan-hint">{t("todo.scanHint")}</p>
+</div>
+
+{#if candidates.length}
+  <section class="candidates">
+    <p class="cand-hint">{t("todo.candidates")}</p>
+    <ul class="cand-list">
+      {#each candidates as candidate, index (`${candidate.relPath}:${index}`)}
+        <li class="cand-row">
+          <input
+            type="date"
+            class="due"
+            value={candidate.due ?? ""}
+            aria-label={t("todo.due")}
+            onchange={(event) => {
+              candidate.due = event.currentTarget.value || null;
+            }}
+          />
+          <span class="cand-text" title={candidate.text}>{candidate.text}</span>
+          <button
+            type="button"
+            class="cand-src"
+            onclick={() => onopen(candidate.relPath)}
+          >
+            {t("todo.from")} {candidate.title || t("todo.untitled")}
+          </button>
+          <button
+            type="button"
+            class="cand-accept"
+            onclick={() => void acceptTodo(index)}
+          >
+            {t("todo.accept")}
+          </button>
+          <button
+            type="button"
+            class="cand-dismiss"
+            onclick={() => dismissTodo(index)}
+          >
+            {t("todo.dismiss")}
+          </button>
+        </li>
+      {/each}
+    </ul>
+    <button
+      type="button"
+      class="accept-all"
+      onclick={() => void acceptAllTodos()}
+    >
+      {t("todo.acceptAll")}
+    </button>
+  </section>
+{:else if scan}
+  <p class="hint">
+    {t("todo.scanEmpty", scan.scanned)}
+    {#if scan.failed > 0}
+      {t("todo.scanFailed", scan.failed)}
+    {/if}
+  </p>
+{/if}
 
 {#if todos.length === 0}
   <p class="hint">{t("todo.empty")}</p>
@@ -145,5 +223,127 @@
     color: var(--muted-foreground);
     font-size: var(--text-md);
     text-align: center;
+  }
+
+  .scan {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4) 0;
+  }
+
+  .scan-btn {
+    width: 100%;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: var(--text-sm);
+    text-align: center;
+    cursor: pointer;
+  }
+
+  .scan-btn:hover:not(:disabled) {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .scan-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+
+  .scan-hint {
+    margin: 0;
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+    line-height: 1.5;
+  }
+
+  .candidates {
+    margin: var(--space-3) var(--space-4) 0;
+    padding: var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+
+  .cand-hint {
+    margin: 0 0 var(--space-2);
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+  }
+
+  .cand-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .cand-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .due {
+    flex: none;
+    padding: 2px var(--space-1);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: var(--text-xs);
+  }
+
+  .cand-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: var(--text-md);
+  }
+
+  .cand-src,
+  .cand-accept,
+  .cand-dismiss,
+  .accept-all {
+    flex: none;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: var(--text-xs);
+    cursor: pointer;
+  }
+
+  .cand-src {
+    max-width: 140px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .cand-accept {
+    color: var(--primary);
+  }
+
+  .cand-src:hover,
+  .cand-accept:hover,
+  .cand-dismiss:hover,
+  .accept-all:hover {
+    text-decoration: underline;
+  }
+
+  .accept-all {
+    margin-top: var(--space-2);
+    color: var(--primary);
   }
 </style>

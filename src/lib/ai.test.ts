@@ -48,6 +48,24 @@ describe("ai helpers", () => {
       .toBe("- [ ] buy milk\n- [x] done\n- [ ] write report");
   });
 
+  it("writes a due date as the suffix the reminders read", () => {
+    expect(appendTodos("", [{ text: "交季度报表", due: "2026-12-20" }]))
+      .toBe("- [ ] 交季度报表 @2026-12-20");
+    expect(appendTodos("", [{ text: "回复邮件", due: null }]))
+      .toBe("- [ ] 回复邮件");
+  });
+
+  it("dedupes on text when only the date differs", () => {
+    const body = "- [ ] 交季度报表 @2026-12-20";
+    expect(appendTodos(body, [{ text: "交季度报表", due: "2026-12-28" }]))
+      .toBe(body);
+  });
+
+  it("never writes two date suffixes on one task", () => {
+    expect(appendTodos("", [{ text: "交报表 @2026-12-20", due: "2026-12-28" }]))
+      .toBe("- [ ] 交报表 @2026-12-20");
+  });
+
   it("only applies a result to its source note", () => {
     expect(canApplyResult("a.md", "a.md")).toBe(true);
     expect(canApplyResult("a.md", "b.md")).toBe(false);

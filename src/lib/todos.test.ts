@@ -7,6 +7,7 @@ import {
   toggleTaskLines,
 } from "./todos";
 import type { NoteRecord } from "./ipc";
+import { appendTodos } from "./ai";
 
 function note(relPath: string, body: string): NoteRecord {
   return {
@@ -157,6 +158,18 @@ describe("collectDueTodos", () => {
     // 23:30 local on the 14th in UTC terms is still the 15th for the user.
     expect(collectDueTodos(notes, "2026-12-14")).toEqual([]);
     expect(collectDueTodos(notes, "2026-12-15")).toHaveLength(1);
+  });
+
+  it("picks up a todo the assistant appended once it carries a date", () => {
+    // 抽出来的待办必须带 @date，否则它写进便签也不会进入到期提醒。
+    const body = appendTodos("随手记：周五前把季度报表交了。", [
+      { text: "把季度报表交了", due: "2026-12-20" },
+    ]);
+    const notes = [note("a.md", body)];
+    expect(collectDueTodos(notes, "2026-12-19")).toEqual([]);
+    expect(
+      collectDueTodos(notes, "2026-12-20").map((item) => item.text),
+    ).toEqual(["把季度报表交了 @2026-12-20"]);
   });
 });
 

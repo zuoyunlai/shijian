@@ -18,11 +18,14 @@ import {
 } from "./ai";
 import type { ChatMessage, ClassifyReply, NoteRecord } from "./ipc";
 import { flushEditor, refreshNotes, saveNote } from "./stores.svelte";
+import { localDayKey } from "./review";
 import { encryptNoteRecord } from "./store-vault.svelte";
 
 let aiSeq = 0;
 /** In-flight organize/todos replies are dropped once the preview is cleared. */
 let aiResultSeq = 0;
+/** In-flight todo scans are dropped once the chat (and its candidates) is cleared. */
+let aiTodoScanSeq = 0;
 /** In-flight classify replies are dropped once a newer request supersedes them. */
 let classSeq = 0;
 /** In-flight translation replies are dropped once superseded or dismissed. */
@@ -358,6 +361,8 @@ export async function organizeCurrent(): Promise<void> {
   try {
     const reply = await ipc.aiOrganize(relPath);
     if (seq !== aiResultSeq) return;
+    // 整理结果里的待办是纯文本，别沿用上一次「提取待办」留下的日期。
+    store.ai.resultTodos = null;
     store.ai.result = reply;
     store.ai.resultSource = relPath;
   } catch (error) {
@@ -381,8 +386,14 @@ export async function extractTodosCurrent(): Promise<void> {
   try {
     const reply = await ipc.aiExtractTodos(relPath);
     if (seq !== aiResultSeq) return;
+    // 结构化结果留着写回时带日期；预览面板仍按纯文本展示。
+    store.ai.resultTodos = reply.todos;
     store.ai.result = {
-      result: { summary: "", keywords: [], todos: reply.todos },
+      result: {
+        summary: "",
+        keywords: [],
+        todos: reply.todos.map((todo) => todo.text),
+      },
       raw: reply.raw,
     };
     store.ai.resultSource = relPath;
@@ -432,13 +443,90 @@ export async function applyTodos(): Promise<boolean> {
     store.error = AI_RESULT_STALE;
     return false;
   }
-  const todos = store.ai.result.result?.todos ?? [];
+  const todos: Array<{ text: string; due: string | null }> =
+    store.ai.resultTodos ??
+    (store.ai.result.result?.todos ?? []).map((text) => ({
+      text,
+      due: null,
+    }));
   const record = await noteByPath(relPath);
   if (!relPath || !todos.length || !record) return false;
   const saved = await saveNote(relPath, {
     body: appendTodos(record.body, todos),
   });
   return saved !== null;
+}
+
+/**
+ * Scan recently updated notes for todos that were never written as task lines.
+ *
+ * Nothing is written here: candidates wait for the user to accept them, so a
+ * model mistake can never turn into a task. Dates already in the past are
+ * dropped — accepting one would immediately read as overdue noise.
+ */
+export async function scanTodos(): Promise<void> {
+  if (store.ai.busy) return;
+  store.error = null;
+  store.ai.busy = true;
+  store.ai.todoScanning = true;
+  aiBusyOwner = "result";
+  const seq = ++aiTodoScanSeq;
+  try {
+    const reply = await ipc.aiScanTodos();
+    if (seq !== aiTodoScanSeq) return;
+    const today = localDayKey();
+    store.ai.todoCandidates = reply.candidates.map((candidate) => ({
+      ...candidate,
+      due: candidate.due && candidate.due >= today ? candidate.due : null,
+    }));
+    store.ai.todoScan = {
+      scanned: reply.scanned,
+      skipped: reply.skipped,
+      failed: reply.failed,
+    };
+  } catch (error) {
+    if (seq === aiTodoScanSeq) store.error = describeError(error);
+  } finally {
+    if (seq === aiTodoScanSeq) {
+      store.ai.busy = false;
+      store.ai.todoScanning = false;
+      aiBusyOwner = null;
+    }
+  }
+}
+
+/** Drop one candidate without writing anything. */
+export function dismissTodo(index: number): void {
+  if (index < 0 || index >= store.ai.todoCandidates.length) return;
+  store.ai.todoCandidates.splice(index, 1);
+}
+
+/** Write one candidate into its source note, then drop it from the list. */
+export async function acceptTodo(index: number): Promise<boolean> {
+  const candidate = store.ai.todoCandidates[index];
+  if (!candidate) return false;
+  const record = await noteByPath(candidate.relPath);
+  if (!record) {
+    store.error = "找不到这条便签，可能已被删除或移动";
+    return false;
+  }
+  const saved = await saveNote(candidate.relPath, {
+    body: appendTodos(record.body, [
+      { text: candidate.text, due: candidate.due },
+    ]),
+  });
+  if (!saved) return false;
+  dismissTodo(index);
+  return true;
+}
+
+/** Accept every candidate, newest index first so removals never skip an item. */
+export async function acceptAllTodos(): Promise<number> {
+  let accepted = 0;
+  for (let index = store.ai.todoCandidates.length - 1; index >= 0; index--) {
+    if (await acceptTodo(index)) accepted++;
+  }
+  return accepted;
 }
 
 /**
@@ -762,9 +850,14 @@ export function dismissTranslation(): void {
 export function clearAiChat(): void {
   aiSeq++;
   aiResultSeq++;
+  aiTodoScanSeq++;
   store.ai.messages = [];
   store.ai.result = null;
   store.ai.resultSource = null;
+  store.ai.resultTodos = null;
+  store.ai.todoCandidates = [];
+  store.ai.todoScan = null;
+  store.ai.todoScanning = false;
   store.ai.busy = false;
   aiBusyOwner = null;
   store.ai.lastMeta = null;

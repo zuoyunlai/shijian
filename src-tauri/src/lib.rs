@@ -938,6 +938,7 @@ pub fn run() {
             ai::commands::ai_chat,
             ai::commands::ai_organize,
             ai::commands::ai_extract_todos,
+            ai::commands::ai_scan_todos,
             ai::commands::ai_classify,
             ai::commands::ai_translate,
             ai::commands::ai_test_embedding,

@@ -412,9 +412,33 @@ export interface OrganizeReply {
   raw: string;
 }
 
+/** 从便签里抽出一条待办；`due` 只在模型给出真实日期时才有值。 */
+export interface ExtractedTodo {
+  text: string;
+  due: string | null;
+}
+
 export interface TodosReply {
-  todos: string[];
+  todos: ExtractedTodo[];
   raw: string;
+}
+
+/** 批量扫描出的一条待办候选：还没写进任何便签。 */
+export interface TodoCandidate {
+  relPath: string;
+  title: string;
+  text: string;
+  due: string | null;
+}
+
+export interface ScanTodosReply {
+  candidates: TodoCandidate[];
+  /** 实际发出过请求的便签数。 */
+  scanned: number;
+  /** 因为太短、任务已够多或不可外发而跳过的便签数。 */
+  skipped: number;
+  /** 请求失败的便签数；其余便签照常扫描。 */
+  failed: number;
 }
 
 /** `kind` is `null` when the model's output could not be parsed. */
@@ -1026,6 +1050,14 @@ export function aiOrganize(relPath: string): Promise<OrganizeReply> {
 /** Extract open todos from one note. */
 export function aiExtractTodos(relPath: string): Promise<TodosReply> {
   return invoke<TodosReply>("ai_extract_todos", { relPath });
+}
+
+/**
+ * Scan recently updated notes for todos that were never written as task lines.
+ * Candidates are suggestions only — nothing is written until the user accepts.
+ */
+export function aiScanTodos(limit?: number): Promise<ScanTodosReply> {
+  return invoke<ScanTodosReply>("ai_scan_todos", { limit });
 }
 
 /** Ask the fast model what markers one note should carry. */

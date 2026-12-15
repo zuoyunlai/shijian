@@ -19,6 +19,7 @@ import type {
   ClassifyReply,
   DataDirMode,
   DuplicateInfo,
+  ExtractedTodo,
   NoteCitation,
   NotePatch,
   NoteRecord,
@@ -30,6 +31,7 @@ import type {
   ScanHealth,
   ScanResult,
   ThemeMode,
+  TodoCandidate,
   TranslateReply,
   VaultStatus,
 } from "./ipc";
@@ -160,6 +162,14 @@ export const store = $state({
     result: null as OrganizeReply | null,
     /** `relPath` of the note `result` was generated from; guards apply. */
     resultSource: null as string | null,
+    /** 单条便签抽出的待办（带日期）；写回时用它保留 `@date`。 */
+    resultTodos: null as ExtractedTodo[] | null,
+    /** 「AI 找漏掉的待办」的候选：只在内存，接受前不写库，刷新即弃。 */
+    todoCandidates: [] as TodoCandidate[],
+    /** 最近一次扫描的统计；`null` 表示还没扫过。 */
+    todoScan: null as { scanned: number; skipped: number; failed: number } | null,
+    /** 扫描进行中：聊天与整理也会占用 `busy`，扫描状态要单独标出来。 */
+    todoScanning: false,
     /** Usage/skip info from the last chat reply; cleared with the chat. */
     lastMeta: null as AiChatMeta | null,
     /** Latest capture-classify suggestion, tied to the note it belongs to. */

@@ -85,6 +85,7 @@ const aiCommands = readFileSync(
   join(root, "src-tauri/src/ai/commands.rs"),
   "utf8",
 );
+const aiPrompt = readFileSync(join(root, "src-tauri/src/ai/prompt.rs"), "utf8");
 const settingsRs = readFileSync(join(root, "src-tauri/src/settings.rs"), "utf8");
 const sntRs = readFileSync(join(root, "src-tauri/src/import/snt.rs"), "utf8");
 const reviewRs = readFileSync(join(root, "src-tauri/src/core/review.rs"), "utf8");
@@ -115,6 +116,9 @@ const pairs = [
   { name: "NoteCitation", source: aiCommands },
   { name: "OrganizeReply", source: aiCommands },
   { name: "TodosReply", source: aiCommands },
+  { name: "ExtractedTodo", source: aiPrompt },
+  { name: "TodoCandidate", source: aiCommands },
+  { name: "ScanTodosReply", source: aiCommands },
   { name: "ClassifyReply", source: aiCommands },
   { name: "TranslateReply", source: aiCommands },
   { name: "EmbeddingTest", source: aiCommands },

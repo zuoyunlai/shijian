@@ -445,6 +445,29 @@ const dict = {
     empty: { zh: "没有未完成的待办。", en: "No open todos." },
     complete: { zh: "完成", en: "Complete" },
     untitled: { zh: "（未命名待办）", en: "(untitled todo)" },
+    scan: { zh: "让 AI 找漏掉的待办", en: "Find missing todos" },
+    scanHint: {
+      zh: "检查最近更新的便签，找出写着要做、却没写成待办的句子。只会给出建议，接受后才写进便签。",
+      en: "Checks your most recently updated notes for sentences that read like todos but were never written as task lines. Suggestions only — nothing is written until you accept.",
+    },
+    scanning: { zh: "正在检查最近的便签…", en: "Checking recent notes…" },
+    scanEmpty: {
+      zh: (n: number) => `已检查 ${n} 条便签，没有发现漏掉的待办。`,
+      en: (n: number) => `Checked ${n} notes; nothing looks missing.`,
+    },
+    scanFailed: {
+      zh: (n: number) => `有 ${n} 条便签检查失败，可稍后重试。`,
+      en: (n: number) => `${n} notes could not be checked; try again later.`,
+    },
+    candidates: {
+      zh: "以下待办还没写进便签，接受后才会写入并参与到期提醒。",
+      en: "These are not in any note yet. Accepting one writes it in and starts due-date reminders.",
+    },
+    accept: { zh: "接受", en: "Accept" },
+    dismiss: { zh: "忽略", en: "Dismiss" },
+    acceptAll: { zh: "全部接受", en: "Accept all" },
+    from: { zh: "来自", en: "From" },
+    due: { zh: "截止日期", en: "Due date" },
   },
   review: {
     title: { zh: "今日回顾", en: "Today's review" },
