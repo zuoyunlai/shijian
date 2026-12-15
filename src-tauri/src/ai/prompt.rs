@@ -215,7 +215,8 @@ pub fn parse_classify(reply: &str) -> Option<ClassifyResult> {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CaptureResult {
-    pub kind: String,
+    /// 分类无法识别时只丢弃分类，不影响同一回复里的摘要与标签。
+    pub kind: Option<String>,
     pub excerpt: bool,
     pub reason: String,
     pub summary: Vec<String>,
@@ -265,7 +266,8 @@ pub fn capture_messages(
     ]
 }
 
-/// 解析采集理解结果；`kind` 不在白名单内或不是合法 JSON 时返回 `None`。
+/// 解析采集理解结果；不是合法 JSON 时返回 `None`。
+/// `kind` 不在白名单内时仅将其置空，保留同一回复里的其它理解结果。
 ///
 /// 裁剪与去重在这里做，而不是信任模型：条数和长度直接决定面板会不会溢出，
 /// 标签还要和便签自己的标签规则（去 `#`、忽略大小写去重）保持一致，否则点
@@ -273,9 +275,9 @@ pub fn capture_messages(
 pub fn parse_capture(reply: &str) -> Option<CaptureResult> {
     let json = extract_json_object(reply)?;
     let raw: CaptureResult = serde_json::from_str(&json).ok()?;
-    if !matches!(raw.kind.as_str(), "secret" | "link" | "note") {
-        return None;
-    }
+    let kind = raw
+        .kind
+        .filter(|kind| matches!(kind.as_str(), "secret" | "link" | "note"));
     let summary = raw
         .summary
         .iter()
@@ -290,7 +292,7 @@ pub fn parse_capture(reply: &str) -> Option<CaptureResult> {
         .take(BLURB_TAGS)
         .collect();
     Some(CaptureResult {
-        kind: raw.kind,
+        kind,
         excerpt: raw.excerpt,
         reason: raw.reason,
         summary,
@@ -399,7 +401,7 @@ mod tests {
             "```json\n{\"kind\":\"note\",\"excerpt\":true,\"reason\":\"外部资料\",\"summary\":[\"讲 Rust 所有权\",\"对比 GC\"],\"tags\":[\"Rust\",\"内存管理\"]}\n```",
         )
         .unwrap();
-        assert_eq!(r.kind, "note");
+        assert_eq!(r.kind.as_deref(), Some("note"));
         assert!(r.excerpt);
         assert_eq!(r.reason, "外部资料");
         assert_eq!(r.summary, vec!["讲 Rust 所有权", "对比 GC"]);
@@ -420,11 +422,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_capture_accepts_missing_fields_but_checks_kind() {
+    fn parse_capture_accepts_missing_fields_and_isolates_bad_kind() {
         let r = parse_capture(r#"{"kind":"note","tags":["甲"]}"#).unwrap();
         assert!(r.summary.is_empty());
         assert_eq!(r.tags, vec!["甲"]);
-        assert!(parse_capture(r#"{"kind":"image","tags":["甲"]}"#).is_none());
+        let r = parse_capture(r#"{"kind":"image","summary":["保留摘要"],"tags":["甲"]}"#).unwrap();
+        assert_eq!(r.kind, None);
+        assert_eq!(r.summary, vec!["保留摘要"]);
+        assert_eq!(r.tags, vec!["甲"]);
         assert!(parse_capture("not json").is_none());
     }
 

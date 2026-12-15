@@ -1377,9 +1377,8 @@ pub async fn ai_capture_blurb(
 
     let reply = send_chat(&cfg, &key, &messages, 0.1, 700).await?;
     let result = prompt::parse_capture(&reply.content).unwrap_or_default();
-    let kind = (!result.kind.is_empty()).then_some(result.kind.clone());
     Ok(CaptureBlurb {
-        kind,
+        kind: result.kind,
         excerpt: result.excerpt,
         reason: result.reason,
         summary: result.summary,
