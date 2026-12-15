@@ -8,7 +8,8 @@
     type Note,
     type NoteSummary,
   } from "#lib/ipc.ts";
-  import { openWorkWindow, requestUnlock } from "#lib/stores.svelte.ts";
+  import { openWorkWindow, requestUnlock, store } from "#lib/stores.svelte.ts";
+  import { tagFilter } from "#lib/filter.ts";
   import { colorFor } from "#lib/colors.ts";
   import { formatCardTime } from "#lib/format.ts";
   import { summaryRuns } from "#lib/summary.ts";
@@ -75,6 +76,7 @@
     locked ? [] : summaryRuns(record.preview, { maxLen: 90, highlight: query }),
   );
   const imageName = $derived(locked ? null : record.imageName);
+  const tags = $derived(record.note.tags ?? []);
 
   /** Thumbnail for an image-only note. A plaintext image loads straight from
    * the asset protocol; only an encrypted note needs the backend to decrypt
@@ -208,6 +210,25 @@
       <span class="preview">{t("noteCard.emptyNote")}</span>
     {/if}
   </button>
+
+  {#if tags.length > 0}
+    <!-- Tags live outside the "open" button: a button inside a button is
+         invalid markup, and a tag whose click opens the note would make the
+         one thing tags are for — filtering — unreachable. -->
+    <div class="tags">
+      {#each tags as tag (tag)}
+        <button
+          type="button"
+          class="tag"
+          class:active={store.filter === tagFilter(tag)}
+          aria-pressed={store.filter === tagFilter(tag)}
+          onclick={() => (store.filter = tagFilter(tag))}
+        >
+          {tag}
+        </button>
+      {/each}
+    </div>
+  {/if}
 
   <div class="footer-row">
     {#if !locked}
@@ -410,6 +431,39 @@
   /* A real row inside the card: the two primary actions on the left, the ⋯
      menu on the right. The row is always laid out, so hovering never shifts
      the list. */
+  /* Tags sit between the body and the actions: they describe what the note is
+     about, not what you can do with it. */
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    padding: 0 var(--space-5);
+    margin-top: var(--space-3);
+  }
+
+  .tag {
+    max-width: 12em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1px var(--space-3);
+    border: none;
+    border-radius: var(--radius-pill);
+    background: color-mix(in oklab, currentColor 8%, transparent);
+    color: inherit;
+    font-size: var(--text-xs);
+    cursor: pointer;
+  }
+
+  .tag:hover {
+    background: color-mix(in oklab, currentColor 16%, transparent);
+  }
+
+  .tag.active {
+    background: color-mix(in oklab, currentColor 26%, transparent);
+    font-weight: 600;
+  }
+
   .footer-row {
     display: flex;
     flex-wrap: nowrap;

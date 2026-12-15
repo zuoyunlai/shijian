@@ -28,6 +28,8 @@ export interface Note {
   categoryOverride?: string | null;
   /** User-marked excerpt from another source. */
   excerpt?: boolean;
+  /** Labels written to the front matter's `tags:` list; absent means none. */
+  tags?: string[];
   /** The user chose "keep anyway" for a duplicate-content prompt. */
   duplicateAck?: boolean;
   /** `true` when the body is encrypted with the vault key. */
@@ -185,6 +187,8 @@ export interface NotePatch {
   pinned?: boolean | null;
   /** Override the derived category; `""` clears it so the classifier decides. */
   categoryOverride?: string | null;
+  /** Replaces the whole tag list; `[]` clears every tag. */
+  tags?: string[] | null;
 }
 
 export interface DuplicateInfo {

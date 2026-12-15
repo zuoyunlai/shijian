@@ -4,6 +4,8 @@ import {
   matchesFilter,
   pinnedFirst,
   survivingDuplicateFlags,
+  tagFilter,
+  tagOfFilter,
 } from "./filter";
 import type { NoteRecord } from "./ipc";
 
@@ -14,6 +16,7 @@ function record(overrides: {
   excerpt?: boolean;
   pinned?: boolean;
   relPath?: string;
+  tags?: string[];
 }): NoteRecord {
   const {
     category = "note",
@@ -21,6 +24,7 @@ function record(overrides: {
     excerpt = false,
     pinned = false,
     relPath = `notes/${category}.md`,
+    tags,
   } = overrides;
   return {
     relPath,
@@ -33,11 +37,30 @@ function record(overrides: {
       pinned,
       secret,
       excerpt,
+      tags,
     },
   } as unknown as NoteRecord;
 }
 
 describe("matchesFilter", () => {
+  it("matches a tag filter against the note's tags, ignoring case", () => {
+    const tagged = record({ tags: ["采购", "Q4"] });
+    expect(matchesFilter(tagged, "tag:采购")).toBe(true);
+    expect(matchesFilter(tagged, "tag:q4")).toBe(true);
+    expect(matchesFilter(tagged, "tag:财务")).toBe(false);
+    expect(matchesFilter(record({}), "tag:采购")).toBe(false);
+  });
+
+  it("does not read a tag filter as a category", () => {
+    // `tag:note` must not fall through to `record.category === filter`.
+    expect(matchesFilter(record({ category: "note" }), "tag:note")).toBe(false);
+  });
+
+  it("round-trips tagFilter and tagOfFilter", () => {
+    expect(tagOfFilter("all")).toBeNull();
+    expect(tagOfFilter(tagFilter("采购"))).toBe("采购");
+  });
+
   it("treats the derived secret category as a secret", () => {
     expect(matchesFilter(record({ category: "secret" }), "secret")).toBe(true);
   });

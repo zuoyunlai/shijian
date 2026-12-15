@@ -41,7 +41,8 @@ impl Core {
             || patch.excerpt.is_some()
             || patch.secret.is_some()
             || patch.pinned.is_some()
-            || patch.category_override.is_some();
+            || patch.category_override.is_some()
+            || patch.tags.is_some();
         if body_update.is_none() && !has_metadata {
             // Nothing to persist: keep the stored body and timestamps.
             return Ok(SaveResult {
@@ -118,6 +119,9 @@ impl Core {
             } else {
                 anyhow::bail!("未知的分类：{category}");
             }
+        }
+        if let Some(tags) = patch.tags {
+            note.tags = crate::note::normalize_tags(tags);
         }
         note.updated = now_rfc3339();
 

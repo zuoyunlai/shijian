@@ -22,6 +22,7 @@ fn create_save_list_delete_flow() {
                 secret: None,
                 pinned: None,
                 category_override: None,
+                tags: None,
             },
         )
         .unwrap();
@@ -113,10 +114,14 @@ fn saving_keeps_unknown_front_matter_fields() {
     .unwrap();
 
     let after = std::fs::read_to_string(&path).unwrap();
-    assert!(after.contains("tags:\n  - 灵感"), "{after}");
+    // `aliases` is a property 拾笺 has never heard of, so it is copied verbatim.
     assert!(after.contains("aliases: [\"旧正文\"]"), "{after}");
     assert!(after.contains("新正文"), "{after}");
+    // `tags` is managed now: its value survives, exactly once, and the UI sees
+    // it — but the block style 拾笺 writes may differ from what Obsidian wrote.
     assert_eq!(after.matches("tags:").count(), 1, "{after}");
+    assert!(after.contains("灵感"), "{after}");
+    assert_eq!(c.get(&rel).unwrap().note.tags, vec!["灵感"]);
     // The user's properties stay out of the index: the file is the truth.
     assert_eq!(c.get(&rel).unwrap().body, "新正文");
 }
@@ -515,6 +520,7 @@ fn source_patch_on_empty_body_is_persisted() {
                 secret: None,
                 pinned: None,
                 category_override: None,
+                tags: None,
             },
         )
         .unwrap();

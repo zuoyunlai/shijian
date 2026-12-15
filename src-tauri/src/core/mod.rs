@@ -157,6 +157,9 @@ pub struct NotePatch {
     /// Override the derived category (`secret`/`link`/`note`); `Some("")`
     /// clears the override so the classifier decides again.
     pub category_override: Option<String>,
+    /// Replaces the whole tag list; `Some(vec![])` clears every tag. Tags are
+    /// normalized (trimmed, de-duplicated, capped) before they are written.
+    pub tags: Option<Vec<String>>,
 }
 
 /// Source captured from the foreground window when a note is created, applied

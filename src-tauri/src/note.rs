@@ -8,7 +8,7 @@ const VALID_COLORS: [&str; 7] = [
 
 /// Front-matter keys 拾笺 writes itself. Every other key belongs to the user and
 /// is preserved verbatim (see [`RawField`]).
-const MANAGED_KEYS: [&str; 15] = [
+const MANAGED_KEYS: [&str; 16] = [
     "id",
     "created",
     "updated",
@@ -20,11 +20,18 @@ const MANAGED_KEYS: [&str; 15] = [
     "secret",
     "categoryOverride",
     "excerpt",
+    "tags",
     "duplicateAck",
     "encrypted",
     "crypto",
     "importKey",
 ];
+
+/// How many tags one note may carry. The chips and the card footer both render
+/// the list, so an unbounded one would become a layout problem, not a feature.
+pub const MAX_TAGS: usize = 32;
+/// Longest single tag, in characters.
+pub const MAX_TAG_CHARS: usize = 40;
 
 /// One front-matter block 拾笺 does not manage, kept exactly as the user wrote it.
 ///
@@ -70,6 +77,15 @@ pub struct Note {
     /// User-marked excerpt from another source; shown as a badge and filterable.
     #[serde(default, skip_serializing_if = "is_false")]
     pub excerpt: bool,
+    /// Free-form labels, written as a `tags:` list so Obsidian reads them as
+    /// tags too. Only the user's confirmation ever adds one (the assistant
+    /// proposes them); see [`normalize_tags`] for what a stored tag may be.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tags",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub tags: Vec<String>,
     /// The user chose "keep anyway" for a duplicate-content prompt. Persisted
     /// so the same pair does not ask again after a restart.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -113,6 +129,54 @@ pub struct NoteCrypto {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// Trims, drops empties and `#` prefixes, de-duplicates and caps a tag list.
+///
+/// Obsidian writes tags with a leading `#` in the body but without one in front
+/// matter; accepting both means a hand-edited file and the UI agree on what "the
+/// same tag" is. Inner whitespace collapses to one space because a chip
+/// containing a newline breaks the card layout.
+pub fn normalize_tags<I: IntoIterator<Item = String>>(tags: I) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in tags {
+        let cleaned = tag.trim().trim_start_matches('#').trim();
+        let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if cleaned.is_empty() {
+            continue;
+        }
+        let cleaned: String = cleaned.chars().take(MAX_TAG_CHARS).collect();
+        if out.iter().any(|kept| kept.eq_ignore_ascii_case(&cleaned)) {
+            continue;
+        }
+        out.push(cleaned);
+        if out.len() >= MAX_TAGS {
+            break;
+        }
+    }
+    out
+}
+
+/// Accepts a YAML list or a single string; anything else degrades to an empty
+/// list.
+///
+/// A hand-written `tags: foo` or a list of numbers must never make the whole
+/// note unparsable — that would remove the note from the app, which is far worse
+/// than losing a tag.
+fn deserialize_tags<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<serde_norway::Value>::deserialize(deserializer)?;
+    let tags: Vec<String> = match value.as_ref() {
+        Some(serde_norway::Value::String(text)) => vec![text.clone()],
+        Some(serde_norway::Value::Sequence(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok(normalize_tags(tags))
 }
 
 /// Accepts only the palette colors; any other value degrades to `None`.
@@ -400,15 +464,15 @@ mod tests {
     /// same value, same quoting, same flow/block style.
     #[test]
     fn unknown_front_matter_fields_roundtrip_verbatim() {
-        let raw = "---\nid: 01J\ncreated: t\nupdated: t\ntags: [a, \"b c\"]\n\
+        let raw = "---\nid: 01J\ncreated: t\nupdated: t\ntopics: [a, \"b c\"]\n\
                    aliases:\n  - Home\n  - 'Work'\ncssclasses: wide  # 自定义\n---\n\n正文\n";
         let n = parse(raw).unwrap();
         assert_eq!(
             n.extra,
             vec![
                 RawField {
-                    key: "tags".into(),
-                    raw: "tags: [a, \"b c\"]".into()
+                    key: "topics".into(),
+                    raw: "topics: [a, \"b c\"]".into()
                 },
                 RawField {
                     key: "aliases".into(),
@@ -425,9 +489,9 @@ mod tests {
         assert_eq!(back.extra, n.extra, "a save must not rewrite user fields");
         assert_eq!(back, n);
         let text = serialize(&n);
-        assert!(text.contains("tags: [a, \"b c\"]"));
+        assert!(text.contains("topics: [a, \"b c\"]"));
         assert!(text.contains("aliases:\n  - Home\n  - 'Work'"));
-        assert_eq!(text.matches("tags:").count(), 1, "no duplicated key");
+        assert_eq!(text.matches("topics:").count(), 1, "no duplicated key");
     }
 
     /// A property 拾笺 has never heard of must not cost the note its body, and
@@ -465,12 +529,12 @@ mod tests {
     /// with it instead of dying with the key 拾笺 rewrites above it.
     #[test]
     fn a_comment_above_a_user_property_travels_with_it() {
-        let raw = "---\nid: 01J\ncreated: t\nupdated: t\n# 我加的分类\ntags: [a]\n---\n\nx\n";
+        let raw = "---\nid: 01J\ncreated: t\nupdated: t\n# 我加的分类\ntopics: [a]\n---\n\nx\n";
         let n = parse(raw).unwrap();
         assert_eq!(n.extra.len(), 1);
-        assert_eq!(n.extra[0].raw, "# 我加的分类\ntags: [a]");
+        assert_eq!(n.extra[0].raw, "# 我加的分类\ntopics: [a]");
         let text = serialize(&n);
-        assert!(text.contains("# 我加的分类\ntags: [a]\n---"), "{text}");
+        assert!(text.contains("# 我加的分类\ntopics: [a]\n---"), "{text}");
         assert_eq!(parse(&text).unwrap(), n);
     }
 
@@ -492,22 +556,80 @@ mod tests {
     #[test]
     fn unknown_fields_survive_crlf_normalization() {
         let raw =
-            "---\r\nid: 01J\r\ncreated: t\r\nupdated: t\r\ntags:\r\n  - a\r\n---\r\n\r\nbody\r\n";
+            "---\r\nid: 01J\r\ncreated: t\r\nupdated: t\r\ntopics:\r\n  - a\r\n---\r\n\r\nbody\r\n";
         let n = parse(raw).unwrap();
         let back = parse(&serialize(&n)).unwrap();
         assert_eq!(back, n);
-        assert!(serialize(&n).contains("tags:\n  - a\n---"));
+        assert!(serialize(&n).contains("topics:\n  - a\n---"));
     }
 
     /// 拾笺's own keys come first in a fixed order; user properties follow them.
     #[test]
     fn managed_keys_are_written_before_user_properties() {
-        let raw = "---\ntags: [a]\nid: 01J\ncreated: t\nupdated: t\n---\n\nx\n";
+        let raw = "---\nmood: calm\nid: 01J\ncreated: t\nupdated: t\n---\n\nx\n";
         let n = parse(raw).unwrap();
         let text = serialize(&n);
         let id_at = text.find("id:").unwrap();
-        let tags_at = text.find("tags:").unwrap();
-        assert!(id_at < tags_at, "{text}");
+        let mood_at = text.find("mood:").unwrap();
+        assert!(id_at < mood_at, "{text}");
         assert_eq!(parse(&text).unwrap().extra, n.extra);
+    }
+
+    #[test]
+    fn tags_are_managed_and_roundtrip_as_a_list() {
+        let n = Note {
+            tags: vec!["采购".into(), "季度报表".into()],
+            ..Default::default()
+        };
+        let text = serialize(&n);
+        assert!(text.contains("tags:"), "{text}");
+        // A managed key must not also be kept as a raw user block (duplicate key).
+        assert_eq!(text.matches("tags:").count(), 1, "{text}");
+        let back = parse(&text).unwrap();
+        assert_eq!(back.tags, n.tags);
+        assert!(back.extra.is_empty());
+    }
+
+    #[test]
+    fn an_empty_tag_list_writes_no_key() {
+        let n = Note::default();
+        assert!(!serialize(&n).contains("tags:"));
+    }
+
+    /// Hand-written front matter is not always a clean list; a note must never
+    /// become unparsable over its tags.
+    #[test]
+    fn tags_tolerate_odd_hand_written_values() {
+        let one = parse("---\nid: 01J\ncreated: t\nupdated: t\ntags: 工作\n---\n\nx\n").unwrap();
+        assert_eq!(one.tags, vec!["工作"]);
+
+        let mixed = parse(
+            "---\nid: 01J\ncreated: t\nupdated: t\ntags:\n  - 3\n  - true\n  - 工作\n---\n\nx\n",
+        )
+        .unwrap();
+        assert_eq!(mixed.tags, vec!["工作"], "非字符串项被丢掉");
+
+        let scalar = parse("---\nid: 01J\ncreated: t\nupdated: t\ntags: 42\n---\n\nx\n").unwrap();
+        assert!(scalar.tags.is_empty());
+    }
+
+    #[test]
+    fn normalize_tags_trims_and_dedupes() {
+        let tags = normalize_tags([
+            "  #采购 ".to_string(),
+            "采购".to_string(),
+            "".to_string(),
+            "季度   报表".to_string(),
+            "#".to_string(),
+        ]);
+        assert_eq!(tags, vec!["采购", "季度 报表"]);
+    }
+
+    #[test]
+    fn normalize_tags_caps_count_and_length() {
+        let many: Vec<String> = (0..MAX_TAGS + 5).map(|i| format!("t{i}")).collect();
+        assert_eq!(normalize_tags(many).len(), MAX_TAGS);
+        let long = normalize_tags([format!("长{}", "字".repeat(MAX_TAG_CHARS))]);
+        assert_eq!(long[0].chars().count(), MAX_TAG_CHARS);
     }
 }

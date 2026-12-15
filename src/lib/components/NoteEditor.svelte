@@ -50,6 +50,13 @@
   let clipboardChecked = false;
   let sourceCleared = false;
 
+  // Tags ride the same debounced save queue as the source fields: one write
+  // path means a tag edit can never overtake the body autosave. `pendingTags`
+  // is what the next save should store; `null` means "nothing to write".
+  let tags = $state<string[]>(initialNote.tags ?? []);
+  let pendingTags: string[] | null = null;
+  let tagDraft = $state("");
+
   let textarea: HTMLTextAreaElement | undefined;
   let detachPaste: (() => void) | null = null;
 
@@ -83,12 +90,15 @@
       if (pendingSource.app !== undefined) {
         patch.sourceApp = pendingSource.app;
       }
+      if (pendingTags !== null) {
+        patch.tags = pendingTags;
+      }
       return patch;
     },
     onBodyReplaced: () => {
       if (previewing) void rebuildPreview();
     },
-    onSaved: (_result, patch) => {
+    onSaved: (result, patch) => {
       if (patch.sourceTitle !== undefined) {
         if (pendingSource.title === patch.sourceTitle) delete pendingSource.title;
         sourceTitle = patch.sourceTitle ?? "";
@@ -100,6 +110,12 @@
       if (patch.sourceApp !== undefined) {
         if (pendingSource.app === patch.sourceApp) delete pendingSource.app;
         sourceApp = patch.sourceApp ?? "";
+      }
+      if (patch.tags !== undefined) {
+        // The backend is authoritative: it trims, de-duplicates and caps, so the
+        // UI shows what was actually stored rather than what was typed.
+        tags = result.record.note.tags ?? [];
+        pendingTags = null;
       }
     },
     canDiscard: () => pendingPasteCount === 0,
@@ -255,6 +271,37 @@
       return new URL(url).hostname.replace(/^www\./, "");
     } catch {
       return url;
+    }
+  }
+
+  /** Queue a tag list for the next save; the editor shows it immediately. */
+  function applyTags(next: string[]): void {
+    pendingTags = next;
+    tags = next;
+    void draft.flush();
+  }
+
+  function addTag(): void {
+    const value = tagDraft.trim();
+    if (!value) return;
+    tagDraft = "";
+    // Case-insensitive: the backend de-duplicates the same way, so typing an
+    // existing tag in another case would otherwise look like it did nothing.
+    if (tags.some((each) => each.toLowerCase() === value.toLowerCase())) return;
+    applyTags([...tags, value]);
+  }
+
+  function removeTag(tag: string): void {
+    applyTags(tags.filter((each) => each !== tag));
+  }
+
+  function onTagKey(event: KeyboardEvent): void {
+    if (event.key === "Enter") {
+      // Enter commits the tag instead of inserting a newline into the field.
+      event.preventDefault();
+      addTag();
+    } else if (event.key === "Backspace" && !tagDraft && tags.length > 0) {
+      removeTag(tags[tags.length - 1]);
     }
   }
 
@@ -490,6 +537,33 @@
       >
     </div>
   {/if}
+
+  <div class="tag-row">
+    {#each tags as tag (tag)}
+      <span class="tag-chip">
+        <span class="tag-text" title={tag}>{tag}</span>
+        <button
+          type="button"
+          class="tag-remove"
+          title={t("noteEditor.removeTag")}
+          aria-label={t("noteEditor.removeTagWith", tag)}
+          onclick={() => removeTag(tag)}
+        >
+          ✕
+        </button>
+      </span>
+    {/each}
+    <input
+      class="tag-input"
+      type="text"
+      bind:value={tagDraft}
+      placeholder={t("noteEditor.addTag")}
+      aria-label={t("noteEditor.addTag")}
+      spellcheck="false"
+      onkeydown={onTagKey}
+      onblur={addTag}
+    />
+  </div>
 
   {#if suspended}
     <div class="ai-bar work-bar">
@@ -951,6 +1025,63 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--card);
+  }
+
+  /* Tags are edited in place: the chips and the "add" field are one row so
+     adding a label costs no mode switch. */
+  .tag-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 0 var(--space-4) var(--space-3);
+  }
+
+  .tag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    max-width: 14em;
+    padding: 2px var(--space-2) 2px var(--space-3);
+    border-radius: var(--radius-pill);
+    background: color-mix(in oklab, currentColor 8%, transparent);
+    font-size: var(--text-xs);
+  }
+
+  .tag-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tag-remove {
+    flex: none;
+    border: none;
+    background: none;
+    color: inherit;
+    font-size: var(--text-xs);
+    line-height: 1;
+    padding: 0 var(--space-1);
+    cursor: pointer;
+    opacity: 0.6;
+  }
+
+  .tag-remove:hover {
+    opacity: 1;
+  }
+
+  .tag-input {
+    flex: 1 1 8em;
+    min-width: 6em;
+    border: none;
+    background: none;
+    color: inherit;
+    font-size: var(--text-xs);
+    padding: 2px 0;
+  }
+
+  .tag-input:focus {
+    outline: none;
   }
 
   /* The source stamp: a small square initial, the same index-card mark as

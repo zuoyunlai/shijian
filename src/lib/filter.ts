@@ -6,7 +6,12 @@ import type { Note, NoteRecord } from "./ipc";
 /** Minimal shape the filters read; both summaries and full records satisfy it. */
 type FilterableNote = { note: Note; category: string };
 
-/** Category filter for the note list, plus the excerpt, pinned and source axes. */
+/** Category filter for the note list, plus the excerpt, pinned and source axes.
+ *
+ * A tag filter rides the same value (`tag:采购`) so the whole list — chips,
+ * counts, virtual scrolling — keeps one filter state instead of a second one
+ * that could disagree with the first.
+ */
 export type CategoryFilter =
   | "all"
   | "secret"
@@ -14,7 +19,18 @@ export type CategoryFilter =
   | "note"
   | "excerpt"
   | "pinned"
-  | "sourced";
+  | "sourced"
+  | `tag:${string}`;
+
+/** The tag a `tag:...` filter names, or `null` for the fixed chips. */
+export function tagOfFilter(filter: CategoryFilter): string | null {
+  return filter.startsWith("tag:") ? filter.slice("tag:".length) : null;
+}
+
+/** The filter value that shows every note carrying `tag`. */
+export function tagFilter(tag: string): CategoryFilter {
+  return `tag:${tag}`;
+}
 
 /**
  * Whether a note belongs under `filter`.
@@ -35,6 +51,14 @@ export function matchesFilter(
   filter: CategoryFilter,
 ): boolean {
   if (filter === "all") return true;
+  const tag = tagOfFilter(filter);
+  if (tag !== null) {
+    // Tags are normalized to one spelling on write, so comparison only has to
+    // forgive the case a hand-edited file may differ in.
+    return (record.note.tags ?? []).some(
+      (each) => each.toLowerCase() === tag.toLowerCase(),
+    );
+  }
   if (filter === "excerpt") return record.note.excerpt === true;
   if (filter === "pinned") return record.note.pinned === true;
   if (filter === "sourced") {

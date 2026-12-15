@@ -19,6 +19,7 @@
   } from "#lib/stores.svelte.ts";
   import type { CategoryFilter } from "#lib/stores.svelte.ts";
   import { t } from "#lib/i18n.svelte.ts";
+  import { tagOfFilter } from "#lib/filter.ts";
   import { hasReviewContent, localDayKey } from "#lib/review.ts";
   import { heightsFor, offsetsFor, rangeFor } from "#lib/virtual.ts";
 
@@ -42,6 +43,8 @@
   ];
 
   const visible = $derived(visibleNotes());
+  /** The tag chip currently narrowing the list; `null` when a fixed chip is on. */
+  const activeTag = $derived(tagOfFilter(store.filter));
   const todoVisible = $derived(visibleTodoNotes());
   const searching = $derived(store.query.trim().length > 0);
   const canLoadMore = $derived(
@@ -232,6 +235,19 @@
           {t(chip.labelKey)}
         </button>
       {/each}
+      {#if activeTag}
+        <!-- The tag filter has no fixed chip of its own, so without this it
+             would be invisible: the list would just look mysteriously short. -->
+        <button
+          type="button"
+          class="chip active"
+          aria-pressed="true"
+          title={t("noteList.clearTagFilter")}
+          onclick={() => (store.filter = "all")}
+        >
+          #{activeTag}
+        </button>
+      {/if}
     </div>
     <div class="views" role="group" aria-label={t("noteList.viewToggle")}>
       <button

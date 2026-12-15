@@ -417,6 +417,7 @@ impl Core {
             secret: source.secret,
             category_override: source.category_override.clone(),
             excerpt: source.excerpt,
+            tags: source.tags.clone(),
             encrypted: source.encrypted,
             crypto: None,
             import_key: None,
