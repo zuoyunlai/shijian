@@ -400,6 +400,11 @@ const dict = {
     syncConflict: { zh: "同步冲突副本", en: "Sync conflict copies" },
     duplicate: { zh: "重复", en: "Duplicate" },
   },
+  due: {
+    title: { zh: "拾笺 · 待办到期", en: "Shijian · Task due" },
+    more: { zh: (n: number) => `另有 ${n} 条`, en: (n: number) => `${n} more` },
+    locked: { zh: "有一条加密便签的待办到期，解锁后可查看内容。", en: "A task in an encrypted note is due. Unlock the vault to see it." },
+  },
   page: {
     loading: { zh: "加载中…", en: "Loading…" },
     renderFailed: { zh: (reason: string) => `界面渲染失败：${reason}`, en: (reason: string) => `This view failed to render: ${reason}` },

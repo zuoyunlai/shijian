@@ -27,6 +27,9 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
+# System notifications for due todos; shows a toast, the click comes back as an
+# action so the panel can open the note it was about.
+tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dirs = "7.0.0"

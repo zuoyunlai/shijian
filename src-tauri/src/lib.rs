@@ -97,6 +97,13 @@ pub struct AppState {
     /// A tray quit is waiting for the editor to flush. The frontend sets this
     /// when saving fails, so the timeout thread must not exit and lose edits.
     pub quit_cancelled: AtomicBool,
+    /// Notes pointed at by the "task due" toasts that may still be on screen,
+    /// by notification id. Only the path is kept: the toast text is built by
+    /// the frontend, and a click here must not have to read the note again.
+    pub due_toasts: Mutex<Vec<(i32, String)>>,
+    /// Notification id for the next due toast; Windows reports it back when
+    /// the toast is clicked, which is how a click finds its note.
+    pub due_toast_seq: std::sync::atomic::AtomicI32,
 }
 
 /// Handle to the tray's checkable autostart item so settings changes made from
@@ -573,6 +580,9 @@ pub fn run() {
         // Auto-update: the signature is verified against the public key in
         // tauri.conf.json before anything is installed.
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // System notifications for due todos. The frontend owns the reminder
+        // rules; this plugin only draws the toast and reports the click back.
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("navigation-guard")
                 .on_navigation(|_webview, url| allowed_navigation(url))
@@ -652,6 +662,40 @@ pub fn run() {
             }
             create_tray(&handle, settings.autostart, &settings.locale)?;
 
+            // A click on a "task due" toast opens the note it was about. Only
+            // notifications shown after a handler exists report clicks, so this
+            // has to be registered before the first due scan can run.
+            let toast_handle = handle.clone();
+            if let Err(err) = tauri_plugin_notification::NotificationExt::notification(&handle)
+                .on_action(move |performed| {
+                    if performed.action_id() != "tap" {
+                        return;
+                    }
+                    let Some(id) = performed.notification().map(|note| note.id()) else {
+                        return;
+                    };
+                    let Some(state) = toast_handle.try_state::<AppState>() else {
+                        return;
+                    };
+                    // One shot: the same toast cannot open a note twice.
+                    let rel_path = {
+                        let mut toasts = crate::lock(&state.due_toasts);
+                        toasts
+                            .iter()
+                            .position(|(other, _)| *other == id)
+                            .map(|index| toasts.remove(index).1)
+                    };
+                    let Some(rel_path) = rel_path else {
+                        return;
+                    };
+                    touch_activity(&state);
+                    show_main_window(&toast_handle);
+                    let _ = toast_handle.emit("due-todo-open", rel_path);
+                })
+            {
+                eprintln!("注册通知点击处理失败：{err}");
+            }
+
             app.manage(AppState {
                 settings: Mutex::new(settings),
                 core: Mutex::new(core),
@@ -662,6 +706,8 @@ pub fn run() {
                 ai_session: Mutex::new(HashMap::new()),
                 settings_read_failed: AtomicBool::new(settings_read_failed),
                 quit_cancelled: AtomicBool::new(false),
+                due_toasts: Mutex::new(Vec::new()),
+                due_toast_seq: std::sync::atomic::AtomicI32::new(1),
             });
 
             // External edits (another device syncing the folder, an outside
@@ -726,6 +772,7 @@ pub fn run() {
             commands::search_notes,
             commands::review_digest,
             commands::review_mark_opened,
+            commands::notify_due_todo,
             commands::duplicate_groups,
             commands::vault_status,
             commands::vault_set_password,

@@ -282,6 +282,50 @@ pub async fn review_mark_opened(app: tauri::AppHandle, rel_paths: Vec<String>) {
     .await
 }
 
+/// 待办到期提醒：弹一条系统通知，并记住它指向哪条便签。
+///
+/// The reminder rules live in the frontend (`todos.ts` parses the optional
+/// `@YYYY-MM-DD` suffix and decides what may be quoted); this only draws the
+/// toast and keeps the note path, so a click can open the note. Errors are
+/// returned instead of ignored: a toast that never appeared must not be
+/// recorded as "already reminded".
+#[tauri::command]
+pub fn notify_due_todo(
+    app: tauri::AppHandle,
+    rel_path: String,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+
+    let state = app.state::<AppState>();
+    let id = state
+        .due_toast_seq
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    {
+        let mut toasts = crate::lock(&state.due_toasts);
+        toasts.push((id, rel_path));
+        // Toasts nobody clicks would otherwise accumulate for the whole run.
+        if toasts.len() > 32 {
+            toasts.remove(0);
+        }
+    }
+    // `notify-rust` cannot update a shown toast, so an id only has to be unique
+    // within this run, which the counter above guarantees.
+    if let Err(err) = app
+        .notification()
+        .builder()
+        .id(id)
+        .title(title)
+        .body(body)
+        .show()
+    {
+        crate::lock(&state.due_toasts).retain(|(other, _)| *other != id);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
 /// 保险箱状态：是否存在密码、是否已解锁。
 #[tauri::command]
 pub fn vault_status(state: State<'_, AppState>) -> VaultStatus {

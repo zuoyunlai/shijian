@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { collectOpenTodos, toggleTask, toggleTaskLines } from "./todos";
+import {
+  collectDueTodos,
+  collectOpenTodos,
+  resolveOpenTask,
+  toggleTask,
+  toggleTaskLines,
+} from "./todos";
 import type { NoteRecord } from "./ipc";
 
 function note(relPath: string, body: string): NoteRecord {
@@ -93,6 +99,81 @@ describe("collectOpenTodos", () => {
     expect(todos[0].index).toBe(0);
     expect(todos[1].index).toBe(2);
     expect(todos[0].relPath).toBe("a.md");
+  });
+});
+
+describe("due suffix", () => {
+  it("reads @YYYY-MM-DD at the end of a task line", () => {
+    const todos = collectOpenTodos([
+      note("a.md", "- [ ] 交季度报表 @2026-12-20\n- [ ] 没有到期日"),
+    ]);
+    expect(todos.map((item) => item.due)).toEqual(["2026-12-20", null]);
+    // The text stays as typed: the suffix lives in the body, not in a field.
+    expect(todos[0].text).toBe("交季度报表 @2026-12-20");
+  });
+
+  it("only accepts a real date in suffix position", () => {
+    const todos = collectOpenTodos([
+      note(
+        "a.md",
+        [
+          "- [ ] @2026-12-20 开会",
+          "- [ ] 开会 @明天",
+          "- [ ] 开会 @2026-13-01",
+          "- [ ] @2026-12-20",
+        ].join("\n"),
+      ),
+    ]);
+    expect(todos.map((item) => item.due)).toEqual([
+      null,
+      null,
+      null,
+      "2026-12-20",
+    ]);
+  });
+});
+
+describe("collectDueTodos", () => {
+  it("keeps tasks due today or earlier, earliest first", () => {
+    const notes = [
+      note(
+        "a.md",
+        [
+          "- [ ] overdue @2026-12-01",
+          "- [ ] today @2026-12-15",
+          "- [ ] later @2026-12-31",
+          "- [x] done @2026-12-01",
+          "- [ ] undated",
+        ].join("\n"),
+      ),
+    ];
+    expect(collectDueTodos(notes, "2026-12-15").map((item) => item.text)).toEqual(
+      ["overdue @2026-12-01", "today @2026-12-15"],
+    );
+  });
+
+  it("uses the local day it is given, not the machine's UTC date", () => {
+    const notes = [note("a.md", "- [ ] late shift @2026-12-15")];
+    // 23:30 local on the 14th in UTC terms is still the 15th for the user.
+    expect(collectDueTodos(notes, "2026-12-14")).toEqual([]);
+    expect(collectDueTodos(notes, "2026-12-15")).toHaveLength(1);
+  });
+});
+
+describe("resolveOpenTask", () => {
+  it("keeps the aggregated index while it still points at the same task", () => {
+    const body = "- [ ] first\n- [x] done\n- [ ] second";
+    expect(resolveOpenTask(body, "second", 2)).toBe(2);
+  });
+
+  it("falls back to the task text when the body changed", () => {
+    const body = "- [ ] new line first\n- [ ] second";
+    expect(resolveOpenTask(body, "second", 2)).toBe(1);
+  });
+
+  it("returns null when the task is gone or already checked", () => {
+    expect(resolveOpenTask("- [x] second", "second", 0)).toBeNull();
+    expect(resolveOpenTask("no tasks", "second", 0)).toBeNull();
   });
 });
 

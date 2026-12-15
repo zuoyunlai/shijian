@@ -7,6 +7,14 @@ import type { NoteRecord } from "./ipc";
 /** A task-list line outside fenced code blocks: indent, bullet/num, `[ ]`/`[x]`. */
 const TASK_LINE_RE = /^([ \t]*(?:[-*+]|\d+\.)[ \t]+\[)([ xX])(\])(?:[ \t]|$)/;
 const FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+/**
+ * Optional due suffix at the end of a task line: `- [ ] 交季度报表 @2026-12-20`.
+ *
+ * A suffix instead of a field: the task stays plain text in the body, so the
+ * note format is untouched and any Markdown viewer still shows a normal task.
+ */
+const DUE_SUFFIX_RE =
+  /(?:^|[ \t])@(\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))[ \t]*$/;
 
 export interface TodoItem {
   relPath: string;
@@ -14,6 +22,8 @@ export interface TodoItem {
   index: number;
   text: string;
   updated: string;
+  /** `YYYY-MM-DD` of an `@date` suffix, or `null` when the task has none. */
+  due: string | null;
 }
 
 interface MatchedTask {
@@ -21,6 +31,12 @@ interface MatchedTask {
   markerOffset: number;
   checked: boolean;
   text: string;
+  due: string | null;
+}
+
+/** The `YYYY-MM-DD` of a task line's `@date` suffix, or `null`. */
+function dueDateOf(text: string): string | null {
+  return DUE_SUFFIX_RE.exec(text)?.[1] ?? null;
 }
 
 /**
@@ -89,10 +105,12 @@ function scanTasks(body: string): MatchedTask[] {
       if (m) {
         const markerOffset = offset + m[1].length;
         const textStart = m[1].length + 2;
+        const text = clean.slice(textStart).trim();
         matches.push({
           markerOffset,
           checked: m[2] !== " ",
-          text: clean.slice(textStart).trim(),
+          text,
+          due: dueDateOf(text),
         });
       }
       previousBlank = false;
@@ -117,11 +135,30 @@ export function collectOpenTodos(notes: NoteRecord[]): TodoItem[] {
           index,
           text: task.text,
           updated: record.note.updated,
+          due: task.due,
         });
       }
     }
   }
   return items;
+}
+
+/**
+ * Open tasks due on or before `today`, earliest first.
+ *
+ * `today` is a local `YYYY-MM-DD` key supplied by the caller: `toISOString()`
+ * would be UTC, which is the previous day for a +08:00 user before 08:00.
+ */
+export function collectDueTodos(
+  notes: NoteRecord[],
+  today: string,
+): Array<TodoItem & { due: string }> {
+  return collectOpenTodos(notes)
+    .filter(
+      (item): item is TodoItem & { due: string } =>
+        item.due !== null && item.due <= today,
+    )
+    .sort((a, b) => a.due.localeCompare(b.due));
 }
 
 /**
@@ -135,6 +172,29 @@ export function toggleTask(body: string, index: number): string {
   const marker = target.markerOffset;
   const next = body[marker] === " " ? "x" : " ";
   return body.slice(0, marker) + next + body.slice(marker + 1);
+}
+
+/**
+ * The task index to toggle when the caller knows the text it saw and the index
+ * it was aggregated at (the daily review does).
+ *
+ * The body may have changed since the aggregation, so the index is trusted only
+ * while it still points at the same open task; otherwise the first open task
+ * with the same text wins. `null` means the task is gone or already done.
+ */
+export function resolveOpenTask(
+  body: string,
+  text: string,
+  index: number,
+): number | null {
+  const wanted = text.trim();
+  const tasks = scanTasks(body);
+  const target = tasks[index];
+  if (target && !target.checked && target.text === wanted) return index;
+  const alternate = tasks.findIndex(
+    (task) => !task.checked && task.text === wanted,
+  );
+  return alternate === -1 ? null : alternate;
 }
 
 /**
