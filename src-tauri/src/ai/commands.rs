@@ -147,9 +147,13 @@ pub struct ClassifyReply {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureBlurb {
+    /// 捕获判断与理解来自同一次模型请求；解析失败时 `kind` 为空。
+    pub kind: Option<String>,
+    pub excerpt: bool,
+    pub reason: String,
     pub summary: Vec<String>,
     pub tags: Vec<String>,
-    /// 库里已有的相关便签，纯本地检索得到，不随请求外发。
+    /// 检索与融合在本地完成；相似便签结果不随聊天请求外发。
     pub similar: Vec<NoteCitation>,
 }
 
@@ -1319,17 +1323,18 @@ const BLURB_SIMILAR: usize = 3;
 /// 检索相似便签的词最多这么多字：索引里的长句只能整句短语匹配，几乎必然落空。
 const BLURB_QUERY_CHARS: usize = 40;
 
-/// 采集即理解：剪藏保存后立刻读一遍，给出要点、标签候选与相似便签。
+/// 采集即理解：剪藏保存后立刻读一遍，一次请求给出捕获判断、要点与标签候选。
 ///
-/// 用快速角色：和捕获判断是同一类“便宜、快、可失败”的活，前端也沿用同一道
-/// 外发闸门（未确认服务商就不发）。摘要只回给面板，不写进便签——用户没点采纳
-/// 之前，任何 AI 产出都不落库。
+/// 用快速角色：这是“便宜、快、可失败”的活，前端沿用同一道外发闸门（未确认
+/// 服务商就不发）。摘要只回给面板，不写进便签——用户没点采纳之前，任何 AI
+/// 产出都不落库。相似便签走语义与关键词混合检索，仍只在本地读取库内正文。
 #[tauri::command]
 pub async fn ai_capture_blurb(
     state: State<'_, AppState>,
     rel_path: String,
+    known_tags: Vec<String>,
 ) -> Result<CaptureBlurb, String> {
-    let (cfg, key, messages, query) = {
+    let (ai, cfg, key, messages, query) = {
         let ai = current_settings(&state);
         require_enabled(&ai)?;
         let cfg = ai
@@ -1342,25 +1347,43 @@ pub async fn ai_capture_blurb(
             core.get(&rel_path).map_err(|err| err.to_string())?
         };
         note_send_gate(&record, ai.allow_encrypted)?;
-        let messages = prompt::blurb_messages(
+        let messages = prompt::capture_messages(
             record.note.source_title.as_deref(),
             record.note.source_url.as_deref(),
             &record.body,
+            &known_tags,
         );
         let query = similar_query(&record);
-        (cfg, key, messages, query)
+        (ai, cfg, key, messages, query)
     };
 
+    let fused = if query.trim().is_empty() {
+        Vec::new()
+    } else {
+        let semantic_hits = semantic_lane(&state, &ai, &query).await;
+        let keyword_paths: Vec<String> = {
+            let core = crate::lock(&state.core);
+            core.search_limited(&query, RAG_KEYWORD_NOTES)
+                .into_iter()
+                .map(|record| record.rel_path)
+                .collect()
+        };
+        rag::fuse(&semantic_hits, &keyword_paths)
+    };
     let similar = {
         let core = crate::lock(&state.core);
-        similar_notes(&core, &rel_path, &query)
+        similar_citations(&rel_path, &fused, |path| core.get(path).ok())
     };
 
-    let reply = send_chat(&cfg, &key, &messages, 0.1, 500).await?;
-    let blurb = prompt::parse_blurb(&reply.content).unwrap_or_default();
+    let reply = send_chat(&cfg, &key, &messages, 0.1, 700).await?;
+    let result = prompt::parse_capture(&reply.content).unwrap_or_default();
+    let kind = (!result.kind.is_empty()).then_some(result.kind.clone());
     Ok(CaptureBlurb {
-        summary: blurb.summary,
-        tags: blurb.tags,
+        kind,
+        excerpt: result.excerpt,
+        reason: result.reason,
+        summary: result.summary,
+        tags: result.tags,
         similar,
     })
 }
@@ -1384,27 +1407,36 @@ fn similar_query(record: &NoteRecord) -> String {
     raw.chars().take(BLURB_QUERY_CHARS).collect()
 }
 
-/// 库里与这条便签相关的其它便签。
+/// 将融合后的命中整理成相似便签：排除自身、锁定与密钥便签，再取前几条。
 ///
-/// 只在本地检索、只回展示用的标题与片段：它是“你之前记过这些”的线索，不是
-/// 又一次外发。锁定中的加密便签没有可读正文，片段只会是空的，直接略过。
-fn similar_notes(core: &crate::core::Core, rel_path: &str, query: &str) -> Vec<NoteCitation> {
-    if query.trim().is_empty() {
-        return Vec::new();
-    }
-    // 多取几条再筛：被排除的自身占掉一个名次。
-    core.search_limited(query, BLURB_SIMILAR * 2)
-        .into_iter()
-        .filter(|record| record.rel_path != rel_path && !record.locked)
+/// 通过加载闭包读取记录，让排序、过滤与限额可以不依赖真实文件做单元测试。
+fn similar_citations(
+    rel_path: &str,
+    hits: &[rag::FusedHit],
+    mut get: impl FnMut(&str) -> Option<NoteRecord>,
+) -> Vec<NoteCitation> {
+    let mut citations = Vec::new();
+    for hit in hits {
+        if hit.rel_path == rel_path {
+            continue;
+        }
+        let Some(record) = get(&hit.rel_path) else {
+            continue;
+        };
         // 密钥便签不该因为“相似”被摆进 AI 面板。
-        .filter(|record| !super::is_blocked_secret(record))
-        .take(BLURB_SIMILAR)
-        .map(|record| NoteCitation {
+        if record.locked || super::is_blocked_secret(&record) {
+            continue;
+        }
+        citations.push(NoteCitation {
             title: super::display_title(record.note.source_title.as_deref()).to_string(),
             snippet: rag::snippet_of(&record.body),
             rel_path: record.rel_path,
-        })
-        .collect()
+        });
+        if citations.len() == BLURB_SIMILAR {
+            break;
+        }
+    }
+    citations
 }
 
 /// 逐段双语翻译：删除旧译文块后按段发送给聊天模型，回复必须与原段数一致，
@@ -1807,6 +1839,58 @@ mod tests {
         let long = "长".repeat(BLURB_QUERY_CHARS * 3);
         let record = blurb_record(Some(&long), "正文");
         assert_eq!(similar_query(&record).chars().count(), BLURB_QUERY_CHARS);
+    }
+
+    #[test]
+    fn similar_citations_fuse_filter_and_cap_in_order() {
+        let semantic = vec![
+            ("notes/semantic.md".to_string(), 0),
+            ("notes/a.md".to_string(), 0),
+            ("notes/locked.md".to_string(), 0),
+            ("notes/secret.md".to_string(), 0),
+        ];
+        let keyword = vec![
+            "notes/keyword.md".to_string(),
+            "notes/semantic.md".to_string(),
+            "notes/extra-1.md".to_string(),
+            "notes/extra-2.md".to_string(),
+        ];
+        let hits = rag::fuse(&semantic, &keyword);
+        let mut records = Vec::new();
+        for path in [
+            "notes/semantic.md",
+            "notes/keyword.md",
+            "notes/locked.md",
+            "notes/secret.md",
+            "notes/extra-1.md",
+            "notes/extra-2.md",
+        ] {
+            let mut record = blurb_record(Some(path), "相关正文");
+            record.rel_path = path.into();
+            record.locked = path == "notes/locked.md";
+            record.category = if path == "notes/secret.md" {
+                "secret".into()
+            } else {
+                "note".into()
+            };
+            records.push(record);
+        }
+
+        let citations = similar_citations("notes/a.md", &hits, |path| {
+            records
+                .iter()
+                .find(|record| record.rel_path == path)
+                .cloned()
+        });
+        let paths: Vec<&str> = citations
+            .iter()
+            .map(|citation| citation.rel_path.as_str())
+            .collect();
+        // 双路命中的 semantic 排最前；自身、锁定与密钥不占位，第四名被限额截掉。
+        assert_eq!(
+            paths,
+            vec!["notes/semantic.md", "notes/keyword.md", "notes/extra-1.md"]
+        );
     }
 
     #[test]

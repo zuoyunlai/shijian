@@ -460,9 +460,13 @@ export interface ClassifyReply {
  * tags are written only when the user picks one.
  */
 export interface CaptureBlurb {
+  /** Capture judgement returned by the same request as the understanding. */
+  kind: string | null;
+  excerpt: boolean;
+  reason: string;
   summary: string[];
   tags: string[];
-  /** Related notes from this library (local search, nothing sent). */
+  /** Related notes from local hybrid retrieval; never sent with the chat request. */
   similar: NoteCitation[];
 }
 
@@ -1085,8 +1089,11 @@ export function aiClassify(relPath: string): Promise<ClassifyReply> {
  * Read a freshly clipped note: a few summary lines, tag suggestions and related
  * notes from this library. Nothing is written; the panel shows the result.
  */
-export function aiCaptureBlurb(relPath: string): Promise<CaptureBlurb> {
-  return invoke<CaptureBlurb>("ai_capture_blurb", { relPath });
+export function aiCaptureBlurb(
+  relPath: string,
+  knownTags: string[],
+): Promise<CaptureBlurb> {
+  return invoke<CaptureBlurb>("ai_capture_blurb", { relPath, knownTags });
 }
 
 /**

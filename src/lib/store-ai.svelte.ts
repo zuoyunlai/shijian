@@ -11,6 +11,7 @@ import {
   appendSummary,
   appendTodos,
   canApplyResult,
+  captureTagVocabulary,
   noticeAccepted,
   resultMarkdown,
   shouldAutoClassify,
@@ -624,29 +625,6 @@ export function dismissAiResult(): void {
 // Capture classification (捕获判断)
 // ---------------------------------------------------------------------------
 
-/**
- * Auto-classify a clipboard capture when the fast provider is ready and its
- * outbound notice was accepted; otherwise leave the manual button for the
- * editor to show. Never sends before the provider is acked.
- */
-export async function classifyCapture(relPath: string): Promise<void> {
-  // Never auto-send a note that local rules already recognise as a secret.
-  const record = await noteByPath(relPath);
-  if (
-    record &&
-    (record.encrypted || record.note.secret || record.category === "secret")
-  ) {
-    return;
-  }
-  if (!store.ai.status) await refreshAiStatus();
-  const enabled = store.settings?.ai.enabled === true;
-  if (!shouldAutoClassify(store.ai.status, enabled)) {
-    store.ai.classPrompt = relPath;
-    return;
-  }
-  await runClassify(relPath);
-}
-
 /** Classify on explicit request (card menu / manual "让 AI 判断" button). */
 export async function classifyNote(relPath: string): Promise<void> {
   // Same first-outbound gate as translation. Classify used to skip it while
@@ -768,13 +746,12 @@ export function dismissClassSuggestion(): void {
 let captureSeq = 0;
 
 /**
- * Read a freshly clipped note: summary lines, tag ideas and related notes.
+ * Read a freshly clipped note: capture judgement, summary lines, tag ideas and
+ * related notes, all from one fast-model request.
  *
- * Auto-triggered right after a clip is saved, so the same gate as
- * classification applies — nothing is sent until the fast provider is ready and
- * its outbound notice is accepted. Failures stay inside the panel instead of the
- * global error banner: this is an extra the user never asked for, but "no panel
- * at all" would leave a broken setup indistinguishable from "nothing to say".
+ * Nothing is sent until the fast provider is ready and its outbound notice is
+ * accepted. When it is not ready, keep the manual classification entry. Failures
+ * stay inside the panels instead of the global error banner.
  */
 export async function understandCapture(relPath: string): Promise<void> {
   // Never auto-send a note local rules already recognise as a secret.
@@ -787,36 +764,68 @@ export async function understandCapture(relPath: string): Promise<void> {
   }
   if (!store.ai.status) await refreshAiStatus();
   const enabled = store.settings?.ai.enabled === true;
-  if (!shouldAutoClassify(store.ai.status, enabled)) return;
+  if (!shouldAutoClassify(store.ai.status, enabled)) {
+    store.ai.classPrompt = relPath;
+    return;
+  }
 
   const seq = ++captureSeq;
+  const classRequest = ++classSeq;
+  store.ai.classBusy = true;
   try {
-    const reply = await ipc.aiCaptureBlurb(relPath);
-    if (seq !== captureSeq) return;
-    // Nothing to show is not worth a bar: a clip the model had nothing to say
-    // about should look exactly like one it was never asked about.
-    if (
-      reply.summary.length === 0 &&
-      reply.tags.length === 0 &&
-      reply.similar.length === 0
-    ) {
-      return;
+    const reply = await ipc.aiCaptureBlurb(
+      relPath,
+      captureTagVocabulary(store.notes),
+    );
+    const classReply: ClassifyReply = {
+      kind: reply.kind,
+      excerpt: reply.excerpt,
+      reason: reply.reason,
+      raw: "",
+    };
+    if (classRequest === classSeq) {
+      store.ai.classSuggestion = { relPath, reply: classReply };
+      store.ai.classPrompt = null;
     }
-    store.ai.capture = {
-      relPath,
-      summary: reply.summary,
-      tags: reply.tags,
-      similar: reply.similar,
-    };
+    if (seq === captureSeq) {
+      // Nothing to show is not worth a capture panel; the classification bar
+      // above is independent and still receives the same reply.
+      if (
+        reply.summary.length > 0 ||
+        reply.tags.length > 0 ||
+        reply.similar.length > 0
+      ) {
+        store.ai.capture = {
+          relPath,
+          summary: reply.summary,
+          tags: reply.tags,
+          similar: reply.similar,
+        };
+      }
+    }
+    if (classRequest === classSeq) {
+      await autoEncryptIfSecret(relPath, classReply);
+    }
   } catch (error) {
-    if (seq !== captureSeq) return;
-    store.ai.capture = {
-      relPath,
-      summary: [],
-      tags: [],
-      similar: [],
-      error: describeError(error),
-    };
+    if (seq === captureSeq) {
+      store.ai.capture = {
+        relPath,
+        summary: [],
+        tags: [],
+        similar: [],
+        error: describeError(error),
+      };
+    }
+    if (classRequest === classSeq) {
+      store.ai.classSuggestion = {
+        relPath,
+        reply: null,
+        error: describeError(error),
+      };
+      store.ai.classPrompt = null;
+    }
+  } finally {
+    if (classRequest === classSeq) store.ai.classBusy = false;
   }
 }
 

@@ -211,10 +211,13 @@ pub fn parse_classify(reply: &str) -> Option<ClassifyResult> {
     matches!(result.kind.as_str(), "secret" | "link" | "note").then_some(result)
 }
 
-/// 剪藏理解：几条要点 + 标签候选。字段缺失时按空值处理。
+/// 采集理解结果：捕获判断、几条要点与标签候选。字段缺失时按空值处理。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct BlurbResult {
+pub struct CaptureResult {
+    pub kind: String,
+    pub excerpt: bool,
+    pub reason: String,
     pub summary: Vec<String>,
     pub tags: Vec<String>,
 }
@@ -226,17 +229,22 @@ pub const BLURB_LINE_CHARS: usize = 60;
 pub const BLURB_TAGS: usize = 5;
 pub const BLURB_TAG_CHARS: usize = 12;
 
-/// 采集即理解：要求只输出 `{"summary":[…],"tags":[…]}` 的 JSON。
-pub fn blurb_messages(
+/// 采集即理解：一次请求同时完成捕获判断、要点与标签建议。
+pub fn capture_messages(
     title: Option<&str>,
     source_url: Option<&str>,
     body: &str,
+    known_tags: &[String],
 ) -> Vec<ChatMessage> {
     let system = concat!(
         "你是剪藏理解助手。用户刚保存了一段剪藏，请阅读并输出一个 JSON 对象，包含字段：",
+        "kind（\"secret\" 表示包含密钥、口令或凭证；\"link\" 表示内容以链接为主；",
+        "其它情况为 \"note\"）、excerpt（布尔值，表示这段内容是否摘自他人或外部材料）、",
+        "reason（不超过 40 字的中文分类理由）、",
         "summary（字符串数组，最多 3 条，每条不超过 30 字，按重要性说明这段内容讲了什么），",
         "tags（字符串数组，2 到 5 个中文短标签，每个不超过 8 个字，不带 # 号，",
         "用于日后归类去重，不要出现“笔记”“文章”“内容”这类没有信息量的词）。",
+        "已有标签与内容相符时必须优先原样复用，只有都不合适时才新建，避免近义标签碎片化。",
         "只输出 JSON，不要输出解释、前后缀或 Markdown 代码块。"
     );
     let mut user = String::new();
@@ -246,6 +254,10 @@ pub fn blurb_messages(
     if let Some(url) = source_url.filter(|url| !url.trim().is_empty()) {
         user.push_str(&format!("来源链接：{url}\n"));
     }
+    let known_tags = crate::note::normalize_tags(known_tags.to_vec());
+    if !known_tags.is_empty() {
+        user.push_str(&format!("已有标签：\n{}\n", known_tags.join("、")));
+    }
     user.push_str(&format!("正文：\n{body}"));
     vec![
         ChatMessage::text("system", system),
@@ -253,14 +265,17 @@ pub fn blurb_messages(
     ]
 }
 
-/// 解析剪藏理解结果；不是合法 JSON 时返回 `None`。
+/// 解析采集理解结果；`kind` 不在白名单内或不是合法 JSON 时返回 `None`。
 ///
 /// 裁剪与去重在这里做，而不是信任模型：条数和长度直接决定面板会不会溢出，
 /// 标签还要和便签自己的标签规则（去 `#`、忽略大小写去重）保持一致，否则点
 /// 采纳时会存下一个和已有标签只差一个 `#` 的重复项。
-pub fn parse_blurb(reply: &str) -> Option<BlurbResult> {
+pub fn parse_capture(reply: &str) -> Option<CaptureResult> {
     let json = extract_json_object(reply)?;
-    let raw: BlurbResult = serde_json::from_str(&json).ok()?;
+    let raw: CaptureResult = serde_json::from_str(&json).ok()?;
+    if !matches!(raw.kind.as_str(), "secret" | "link" | "note") {
+        return None;
+    }
     let summary = raw
         .summary
         .iter()
@@ -274,7 +289,13 @@ pub fn parse_blurb(reply: &str) -> Option<BlurbResult> {
         .map(|tag| tag.chars().take(BLURB_TAG_CHARS).collect::<String>())
         .take(BLURB_TAGS)
         .collect();
-    Some(BlurbResult { summary, tags })
+    Some(CaptureResult {
+        kind: raw.kind,
+        excerpt: raw.excerpt,
+        reason: raw.reason,
+        summary,
+        tags,
+    })
 }
 
 #[cfg(test)]
@@ -373,20 +394,23 @@ mod tests {
     }
 
     #[test]
-    fn parse_blurb_reads_lines_and_tags() {
-        let r = parse_blurb(
-            "```json\n{\"summary\":[\"讲 Rust 所有权\",\"对比 GC\"],\"tags\":[\"Rust\",\"内存管理\"]}\n```",
+    fn parse_capture_reads_judgement_lines_and_tags() {
+        let r = parse_capture(
+            "```json\n{\"kind\":\"note\",\"excerpt\":true,\"reason\":\"外部资料\",\"summary\":[\"讲 Rust 所有权\",\"对比 GC\"],\"tags\":[\"Rust\",\"内存管理\"]}\n```",
         )
         .unwrap();
+        assert_eq!(r.kind, "note");
+        assert!(r.excerpt);
+        assert_eq!(r.reason, "外部资料");
         assert_eq!(r.summary, vec!["讲 Rust 所有权", "对比 GC"]);
         assert_eq!(r.tags, vec!["Rust", "内存管理"]);
     }
 
     #[test]
-    fn parse_blurb_caps_lines_and_cleans_tags() {
+    fn parse_capture_caps_lines_and_cleans_tags() {
         // 空行丢掉、超出三条截断；标签去 `#`、忽略大小写去重、超长截断。
-        let r = parse_blurb(
-            r##"{"summary":["一","  ","二","三","四"],"tags":["#采购","采购","","一个非常非常长的标签名称啊"]}"##,
+        let r = parse_capture(
+            r##"{"kind":"note","summary":["一","  ","二","三","四"],"tags":["#采购","采购","","一个非常非常长的标签名称啊"]}"##,
         )
         .unwrap();
         assert_eq!(r.summary, vec!["一", "二", "三"]);
@@ -396,41 +420,42 @@ mod tests {
     }
 
     #[test]
-    fn parse_blurb_accepts_missing_fields() {
-        let r = parse_blurb(r#"{"tags":["甲"]}"#).unwrap();
+    fn parse_capture_accepts_missing_fields_but_checks_kind() {
+        let r = parse_capture(r#"{"kind":"note","tags":["甲"]}"#).unwrap();
         assert!(r.summary.is_empty());
         assert_eq!(r.tags, vec!["甲"]);
-        assert!(parse_blurb("not json").is_none());
+        assert!(parse_capture(r#"{"kind":"image","tags":["甲"]}"#).is_none());
+        assert!(parse_capture("not json").is_none());
     }
 
     #[test]
-    fn blurb_messages_carry_source_and_body() {
-        let messages = blurb_messages(Some("标题"), Some("https://a.example/x"), "正文内容");
+    fn capture_messages_carry_source_vocabulary_and_body() {
+        let known = vec!["Rust".to_string(), "内存管理".to_string()];
+        let messages = capture_messages(
+            Some("标题"),
+            Some("https://a.example/x"),
+            "正文内容",
+            &known,
+        );
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].role, "system");
-        // 来源与正文都要进用户消息，否则模型只能凭空猜标签。
-        assert!(messages[1].content.plain_text().contains("来源标题：标题"));
-        assert!(
-            messages[1]
-                .content
-                .plain_text()
-                .contains("来源链接：https://a.example/x")
-        );
-        assert!(
-            messages[1]
-                .content
-                .plain_text()
-                .contains("正文：\n正文内容")
-        );
+        assert!(messages[0].content.plain_text().contains("优先原样复用"));
+        let user = messages[1].content.plain_text();
+        // 来源、词表与正文都要进用户消息，否则模型只能凭空猜标签。
+        assert!(user.contains("来源标题：标题"));
+        assert!(user.contains("来源链接：https://a.example/x"));
+        assert!(user.contains("已有标签：\nRust、内存管理"));
+        assert!(user.contains("正文：\n正文内容"));
     }
 
     #[test]
-    fn blurb_messages_skip_blank_source_lines() {
-        // 没有来源的普通剪藏不该留下「来源标题：」这种空字段误导模型。
-        let messages = blurb_messages(None, Some("  "), "只有正文");
+    fn capture_messages_skip_blank_source_and_empty_vocabulary() {
+        // 没有来源的普通剪藏不该留下空字段；空词表也不该诱导模型硬复用。
+        let messages = capture_messages(None, Some("  "), "只有正文", &[]);
         let user = messages[1].content.plain_text();
         assert!(!user.contains("来源标题"));
         assert!(!user.contains("来源链接"));
+        assert!(!user.contains("已有标签"));
         assert!(user.contains("只有正文"));
     }
 }

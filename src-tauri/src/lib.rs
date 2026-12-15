@@ -559,8 +559,10 @@ pub(crate) fn start_lan_capture(app: &AppHandle) -> Result<(), String> {
     let sink: lan::NoteSink = std::sync::Arc::new(move |text: &str| {
         let state = handle.state::<AppState>();
         let outcome = crate::lock(&state.core).import_lan_capture(text);
-        if matches!(outcome, Ok(crate::core::LanCapture::Created { .. })) {
+        if let Ok(crate::core::LanCapture::Created { rel_path }) = &outcome {
             let _ = handle.emit("notes-changed", ());
+            // 手机剪藏不抢走当前编辑面；主面板收到后走同一条采集理解通路。
+            let _ = handle.emit("lan-capture-saved", rel_path.clone());
         }
         outcome
     });

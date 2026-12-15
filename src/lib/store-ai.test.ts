@@ -7,7 +7,14 @@ import {
   understandCapture,
 } from "./store-ai.svelte";
 import { store } from "./store-state.svelte";
-import type { AiReply, AiStatus, AppSettings, CaptureBlurb, NoteRecord } from "./ipc";
+import type {
+  AiReply,
+  AiStatus,
+  AppSettings,
+  CaptureBlurb,
+  NoteRecord,
+  NoteSummary,
+} from "./ipc";
 
 const mocks = vi.hoisted(() => {
   // Minimal stand-in for the Tauri `Channel` the real IPC layer exports.
@@ -171,6 +178,9 @@ function fastStatus(fastReady: boolean, fastNoticeAccepted: boolean): void {
 
 function blurb(overrides: Partial<CaptureBlurb> = {}): CaptureBlurb {
   return {
+    kind: "note",
+    excerpt: false,
+    reason: "普通剪藏",
     summary: ["第一条要点"],
     tags: ["标签甲"],
     similar: [{ relPath: "notes/b.md", title: "旧便签", snippet: "片段" }],
@@ -182,6 +192,10 @@ describe("understandCapture", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     store.ai.capture = null;
+    store.ai.classSuggestion = null;
+    store.ai.classPrompt = null;
+    store.ai.classBusy = false;
+    store.notes = [];
     store.error = null;
     store.settings = { ai: { enabled: true } } as unknown as AppSettings;
     fastStatus(true, true);
@@ -210,11 +224,18 @@ describe("understandCapture", () => {
     expect(mocks.aiCaptureBlurb).not.toHaveBeenCalled();
   });
 
-  it("publishes summary, tags and similar notes for that note", async () => {
+  it("publishes both judgement and understanding from one request", async () => {
+    store.notes = [
+      { note: { tags: ["Rust"] } },
+    ] as unknown as NoteSummary[];
     mocks.aiCaptureBlurb.mockResolvedValue(blurb());
     await understandCapture(CAPTURE_PATH);
 
-    expect(mocks.aiCaptureBlurb).toHaveBeenCalledWith(CAPTURE_PATH);
+    expect(mocks.aiCaptureBlurb).toHaveBeenCalledTimes(1);
+    expect(mocks.aiCaptureBlurb).toHaveBeenCalledWith(CAPTURE_PATH, ["Rust"]);
+    expect(store.ai.classSuggestion?.relPath).toBe(CAPTURE_PATH);
+    expect(store.ai.classSuggestion?.reply?.kind).toBe("note");
+    expect(store.ai.classSuggestion?.reply?.reason).toBe("普通剪藏");
     expect(store.ai.capture?.relPath).toBe(CAPTURE_PATH);
     expect(store.ai.capture?.summary).toEqual(["第一条要点"]);
     expect(store.ai.capture?.tags).toEqual(["标签甲"]);

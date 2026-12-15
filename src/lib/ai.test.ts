@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { AiSettings, AiStatus, NoteRecord } from "./ipc";
+import type { AiSettings, AiStatus, NoteRecord, NoteSummary } from "./ipc";
 import {
   appendSummary,
   appendTodos,
   canApplyResult,
   canInsertTranslation,
+  captureTagVocabulary,
   classSuggestionActions,
   defaultEmbeddingModelFor,
   mergeSearchResults,
@@ -159,6 +160,20 @@ describe("ai helpers", () => {
     expect(shouldAutoClassify(status(false, true), true)).toBe(false);
     expect(shouldAutoClassify(status(true, true), false)).toBe(false);
     expect(shouldAutoClassify(null, true)).toBe(false);
+  });
+
+  it("ranks capture tag vocabulary by frequency and caps it at 30", () => {
+    const notes = [
+      { note: { tags: ["Rust", "采购"] } },
+      { note: { tags: ["rust", "Rust 语言", "采购"] } },
+      { note: { tags: ["Rust 语言"] } },
+    ] as unknown as NoteSummary[];
+    expect(captureTagVocabulary(notes)).toEqual(["Rust", "采购", "Rust 语言"]);
+
+    const many = Array.from({ length: 35 }, (_, index) => ({
+      note: { tags: [`标签${index}`] },
+    })) as unknown as NoteSummary[];
+    expect(captureTagVocabulary(many)).toHaveLength(30);
   });
 
   it("drops capture tags the note already carries, ignoring case", () => {

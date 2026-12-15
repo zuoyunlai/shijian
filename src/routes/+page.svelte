@@ -14,7 +14,6 @@
   import UnlockDialog from "#lib/components/UnlockDialog.svelte";
   import WorkWindow from "#lib/components/WorkWindow.svelte";
   import {
-    classifyCapture,
     collapsePanel,
     createNote,
     editingNote,
@@ -131,8 +130,7 @@
             sourceUrl: excerpt.url ?? null,
             excerpt: true,
           });
-          void classifyCapture(record.relPath);
-          // 采集即理解：和捕获判断并行发一次，面板各自独立可关。
+          // 捕获判断与采集理解合并为同一次请求。
           void understandCapture(record.relPath);
         }
         return;
@@ -141,7 +139,6 @@
       if (!text || !text.trim()) return;
       const record = await createNote(text);
       if (record) {
-        void classifyCapture(record.relPath);
         void understandCapture(record.relPath);
       }
     } catch (error) {
@@ -231,6 +228,11 @@
       // the list, keeping an active search fresh.
       listen("notes-changed", () => {
         void refreshNotes();
+      }),
+      // A phone capture is understood without opening or replacing the note
+      // currently being edited on the desktop.
+      listen<string>("lan-capture-saved", (event) => {
+        void understandCapture(event.payload);
       }),
       // Auto-lock fired: drop decrypted state, close the editor and refresh.
       listen("vault-locked", () => {

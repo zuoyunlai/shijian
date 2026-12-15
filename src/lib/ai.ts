@@ -6,6 +6,7 @@ import type {
   AiSettings,
   AiStatus,
   NoteRecord,
+  NoteSummary,
   OrganizeResult,
 } from "./ipc";
 
@@ -306,6 +307,35 @@ export function shouldAutoClassify(
     status.fastReady &&
     status.fastNoticeAccepted
   );
+}
+
+/**
+ * 高频已有标签词表，供采集理解优先复用，减少“Rust”与“Rust 语言”这类碎片。
+ * 同频时保留库中首次出现的顺序，大小写沿用第一次见到的写法。
+ */
+export function captureTagVocabulary(notes: NoteSummary[]): string[] {
+  const counts = new Map<
+    string,
+    { tag: string; count: number; first: number }
+  >();
+  let position = 0;
+  for (const record of notes) {
+    for (const raw of record.note.tags ?? []) {
+      const tag = raw.trim();
+      if (!tag) continue;
+      const key = tag.toLowerCase();
+      const existing = counts.get(key);
+      if (existing) {
+        existing.count++;
+      } else {
+        counts.set(key, { tag, count: 1, first: position++ });
+      }
+    }
+  }
+  return [...counts.values()]
+    .sort((a, b) => b.count - a.count || a.first - b.first)
+    .slice(0, 30)
+    .map(({ tag }) => tag);
 }
 
 /**
