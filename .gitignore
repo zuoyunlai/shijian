@@ -9,8 +9,9 @@ node_modules
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 
-# Qoder local workspace cache
+# Local agent workspace cache
 .qoder/
+.trae/
 
 # Superpowers working material: screenshots and diffs from the design
 # sessions. Not part of the source tree.

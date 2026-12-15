@@ -71,17 +71,24 @@ questions:
   multi-turn conversation with the current note or a set of search results as context. Answers and
   summaries can be saved as note cards in one click; the tray item "New card from clipboard"
   turns replies from other AI tools into notes.
+- **Images**: when a question carries notes with image attachments, those images travel with the
+  last user message to a vision model (encrypted notes must be unlocked and allowed for outbound
+  use; images are decrypted in memory). If the model cannot see images, they exceed the limits
+  (4 MiB each, at most 4 images, 10 MiB total) or cannot be read, the turn degrades to text only
+  and the answer explains why. Zhipu vision models take bare base64; the others take data URLs.
+  SiliconFlow and custom providers are not assumed to support vision, so images are not sent.
 - **Model setup**: Settings → AI assistant ships presets for OpenAI-compatible providers
-  (DeepSeek / SiliconFlow / OpenAI / Ollama / custom); base URL and model name are editable, and
-  local models such as Ollama need no API key.
+  (DeepSeek / Zhipu GLM / Alibaba Bailian / Moonshot Kimi / SiliconFlow / OpenAI / Ollama /
+  custom); base URL and model name are editable, and local models such as Ollama need no API key.
 - **Key handling**: API keys are stored in `ai.json.enc`, encrypted under the vault master key
   (so the vault must be unlocked), or kept in memory only via "This session only". They never go
   into `settings.json`, the index or the logs.
 - **Privacy boundary**: AI is off by default and every request is started by you; the first
   outbound request explains which provider will receive the text. Locking makes AI unavailable and
-  clears the conversation; locked encrypted notes are never sent, and encrypted notes need to be
-  explicitly allowed in settings; cards generated from an encrypted note are encrypted by default.
-  Conversations live in memory only and vanish on lock or exit.
+  clears the conversation; locked encrypted notes are never sent, and encrypted notes (including
+  their images) need to be explicitly allowed in settings; secret notes never send their text or
+  images; cards generated from an encrypted note are encrypted by default. Conversations live in
+  memory only and vanish on lock or exit.
 - **Cost**: token charges come from your provider. Shijian never calls in the background and never
   retries on its own.
 
@@ -161,9 +168,11 @@ larger window", from the note editor header, moves the note into a centered wind
 
 ## Daily review
 
-The first time the panel expands each day, a collapsible "Today's review" card appears above the
-list. Click the title to collapse or expand it; "Later" hides it for the rest of the day and it
-returns tomorrow. Three blocks:
+The first time the panel expands each day, a "Today's review" card appears above the list. It
+starts collapsed as a single summary line (counts of captured notes, todos and older notes);
+click the title to expand its three blocks. An expansion lasts for the rest of the local day and
+resets to collapsed the next day; "Later" hides the card for the rest of the day and it returns
+tomorrow. Three blocks:
 
 - **Captured today** — notes created today, counted by local date rather than UTC.
 - **Still open** — unchecked todos gathered across notes, with recently edited notes first.
