@@ -26,8 +26,26 @@ function seedNotes(count: number): SeedNote[] {
 /**
  * Minimal Tauri IPC mock installed before the app bundle runs, so the real
  * built frontend can be exercised in a normal browser without the Rust shell.
+ *
+ * `label` decides which surface the page draws: the side panel (`main`, the
+ * default) or the centered work window (`work`). `workNote` mirrors the
+ * backend's "the work window currently holds this note" state, which is what
+ * the panel uses to avoid a second editing surface. Playwright hands the
+ * initialiser a single argument, so the seed notes travel inside it.
  */
-function installTauriMock(notes: SeedNote[]) {
+function installTauriMock(config: {
+  notes: SeedNote[];
+  label?: string;
+  workNote?: string | null;
+  review?: Record<string, unknown>;
+}) {
+  const { notes, label = "main" } = config;
+  const workNote =
+    config.workNote === undefined
+      ? label === "work"
+        ? (notes[0]?.relPath ?? null)
+        : null
+      : config.workNote;
   const state = notes.map((note) => ({
     record: {
       relPath: note.relPath,
@@ -74,6 +92,7 @@ function installTauriMock(notes: SeedNote[]) {
     autoLockMinutes: 5,
     trashPurgeDays: 0,
     clipboardClear: true,
+    lanCapture: false,
     ai: {
       enabled: false,
       provider: "deepseek",
@@ -83,7 +102,7 @@ function installTauriMock(notes: SeedNote[]) {
       noticeAckFor: null,
       embedding: { useChat: true, provider: "", baseUrl: "", model: "" },
       fast: { useChat: true, provider: "", baseUrl: "", model: "" },
-      noticeAcks: [],
+      noticeAcks: ["deepseek|https://api.deepseek.com/v1"],
       semanticAutoUpdate: false,
       autoEncryptSecret: false,
     },
@@ -116,8 +135,8 @@ function installTauriMock(notes: SeedNote[]) {
 
   const internals = {
     metadata: {
-      currentWindow: { label: "main" },
-      currentWebview: { label: "main", windowLabel: "main" },
+      currentWindow: { label },
+      currentWebview: { label, windowLabel: label },
     },
     transformCallback() {
       return callbackId++;
@@ -219,10 +238,42 @@ function installTauriMock(notes: SeedNote[]) {
         }
         case "search_notes":
           return [];
+        case "review_digest":
+          // Empty by default, so tests that do not care about the review see
+          // the plain card list.
+          return (
+            config.review ?? {
+              day: "",
+              captured: [],
+              todos: [],
+              older: [],
+            }
+          );
+        case "review_mark_opened":
+          return null;
         case "semantic_search":
           return [];
         case "semantic_update":
           return { indexed: 0, skipped: 1, failed: 0 };
+        case "ai_translate": {
+          const found = state.find(
+            (entry) => entry.record.relPath === args.relPath,
+          );
+          if (!found) throw new Error("note not found");
+          const sourceBody = found.record.body;
+          return {
+            // The real backend merges `> 译文：…` blocks after each paragraph.
+            body: `${sourceBody}\n\n> 译文：Translated paragraph`,
+            sourceBody,
+            target: String(args.target ?? "en"),
+            translated: 1,
+          };
+        }
+        case "work_window_note":
+          return workNote;
+        case "open_work_window":
+        case "close_work_window":
+          return null;
         default:
           throw new Error(`unmocked Tauri command: ${cmd}`);
       }
@@ -231,9 +282,34 @@ function installTauriMock(notes: SeedNote[]) {
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = internals;
 }
 
-async function boot(page: Page, notes: SeedNote[]): Promise<void> {
-  await page.addInitScript(installTauriMock, notes);
+async function boot(
+  page: Page,
+  notes: SeedNote[],
+  label = "main",
+  workNote?: string | null,
+  review?: Record<string, unknown>,
+): Promise<void> {
+  await page.addInitScript(installTauriMock, {
+    notes,
+    label,
+    workNote,
+    review,
+  });
   await page.goto("/");
+}
+
+/** Commands the app has sent to the backend so far. */
+function invoked(
+  page: Page,
+): Promise<Array<{ cmd: string; args: Record<string, unknown> }>> {
+  return page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __E2E__: { calls: Array<{ cmd: string; args: Record<string, unknown> }> };
+        }
+      ).__E2E__.calls,
+  );
 }
 
 test("cards use summaries and fetch the full body only when opened", async ({ page }) => {
@@ -257,6 +333,18 @@ test("cards use summaries and fetch the full body only when opened", async ({ pa
       .length,
   );
   expect(after).toBe(1);
+
+  // The panel's own autosave still goes through the shared 800ms path.
+  await page.locator("textarea").first().fill("# Note 0\n\n改了一句。");
+  await expect
+    .poll(
+      async () =>
+        (await invoked(page)).filter((call) => call.cmd === "save_note").length,
+      { timeout: 5000 },
+    )
+    .toBe(1);
+  // Our own autosave must not be mistaken for an external edit.
+  await expect(page.locator(".conflict-bar")).toHaveCount(0);
 });
 
 test("the list loads the next page on demand", async ({ page }) => {
@@ -285,4 +373,248 @@ test("settings shows the update card last with the running version", async ({ pa
   const lastCard = page.locator(".settings > .field").last();
   await expect(lastCard).toContainText("更新");
   await expect(lastCard).toContainText("当前版本 0.7.0");
+});
+
+test("the work window edits on the left and previews on the right", async ({
+  page,
+}) => {
+  // The same bundle, told by the window label that it is the work window.
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await boot(page, seedNotes(1), "work");
+  const editor = page.locator("textarea");
+  await expect(editor).toHaveValue("# Note 0\n\nFull body of note 0.");
+
+  // Two panes side by side: the preview follows the body after typing.
+  const preview = page.locator(".preview");
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText("Full body of note 0.");
+  await editor.fill("# 改写\n\n右边的预览要跟着变。");
+  await expect(preview).toContainText("右边的预览要跟着变。");
+  await expect(page.locator(".panes")).not.toHaveClass(/narrow/);
+
+  // The same 800ms autosave as the panel: typing reaches `save_note`.
+  await expect
+    .poll(
+      async () =>
+        (await invoked(page)).filter((call) => call.cmd === "save_note").length,
+      { timeout: 5000 },
+    )
+    .toBe(1);
+  const saved = (await invoked(page)).find((call) => call.cmd === "save_note");
+  expect((saved?.args.patch as { body?: string })?.body).toContain("右边的预览要跟着变。");
+  // The saved body stays in the buffer: after a save the container mirrors the
+  // returned record, so its old copy is never mistaken for an external edit.
+  await expect(editor).toHaveValue("# 改写\n\n右边的预览要跟着变。");
+
+  // Narrow: one column with a switch instead of two cramped panes.
+  await page.setViewportSize({ width: 560, height: 700 });
+  await expect(page.locator(".panes")).toHaveClass(/narrow/);
+  await expect(editor).toBeVisible();
+  await expect(preview).toBeHidden();
+  await page.getByRole("button", { name: "预览" }).click();
+  await expect(preview).toBeVisible();
+  await expect(editor).toBeHidden();
+});
+
+test("the work window shows a temporary translation comparison", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await boot(page, seedNotes(1), "work");
+  const editor = page.locator("textarea");
+  await expect(editor).toHaveValue("# Note 0\n\nFull body of note 0.");
+
+  // Before translating, the right pane is only the preview.
+  await expect(page.locator(".preview")).toBeVisible();
+  await expect(page.locator(".compare")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "翻译" }).click();
+
+  // The preview is replaced by the paragraph-by-paragraph comparison.
+  const compare = page.locator(".compare");
+  await expect(compare).toBeVisible();
+  await expect(page.locator(".preview")).toHaveCount(0);
+  await expect(page.locator(".pair")).toHaveCount(2);
+  await expect(page.locator(".target")).toContainText("Translated paragraph");
+
+  // Editing the source invalidates insertion through the existing guard.
+  await editor.fill("# Note 0\n\n改了一句。");
+  await expect(page.locator(".compare-stale")).toBeVisible();
+  await expect(page.getByRole("button", { name: "插入译文" })).toBeDisabled();
+
+  // Closing returns to the plain preview, with no empty translation column.
+  await page.getByRole("button", { name: "关闭对照，回到预览" }).click();
+  await expect(page.locator(".compare")).toHaveCount(0);
+  await expect(page.locator(".preview")).toBeVisible();
+
+  // Narrow: the comparison lives in the single-column preview slot.
+  await page.getByRole("button", { name: "翻译" }).click();
+  await expect(page.locator(".compare")).toBeVisible();
+  await page.setViewportSize({ width: 560, height: 700 });
+  await expect(page.locator(".panes")).toHaveClass(/narrow/);
+  await expect(page.locator(".compare")).toBeHidden();
+  await page.getByRole("button", { name: "预览" }).click();
+  await expect(page.locator(".compare")).toBeVisible();
+  await expect(editor).toBeHidden();
+});
+
+test("inserting a translation writes the merged body through the same save path", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await boot(page, seedNotes(1), "work");
+  await page.getByRole("button", { name: "翻译" }).click();
+  await expect(page.locator(".compare")).toBeVisible();
+
+  await page.getByRole("button", { name: "插入译文" }).click();
+
+  // The compare view closes and the merged body is what is now saved.
+  await expect(page.locator(".compare")).toHaveCount(0);
+  await expect(page.locator(".preview")).toBeVisible();
+  // Our own write is not an external change.
+  await expect(page.locator(".conflict")).toHaveCount(0);
+  await expect(page.locator(".preview")).toContainText("Translated paragraph");
+  await expect
+    .poll(
+      async () => {
+        const calls = await invoked(page);
+        return calls
+          .filter((call) => call.cmd === "save_note")
+          .map((call) => (call.args.patch as { body?: string })?.body ?? "");
+      },
+      { timeout: 5000 },
+    )
+    .toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("> 译文：Translated paragraph"),
+      ]),
+    );
+});
+
+test("the panel opens the work window for the note it is editing", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  await boot(page, seedNotes(1));
+  await page.locator(".card .open").first().click();
+  await expect(page.locator("textarea")).toHaveValue(
+    "# Note 0\n\nFull body of note 0.",
+  );
+
+  await page.getByRole("button", { name: "在大窗中编辑" }).click();
+  await expect
+    .poll(
+      async () =>
+        (await invoked(page)).filter((call) => call.cmd === "open_work_window")
+          .length,
+    )
+    .toBe(1);
+  const call = (await invoked(page)).find(
+    (entry) => entry.cmd === "open_work_window",
+  );
+  expect(call?.args.relPath).toBe("notes/note-000.md");
+
+  // The panel keeps the note mounted, but hands the keyboard to the window.
+  await expect(page.locator("textarea")).toHaveAttribute("readonly", "");
+});
+
+test("a note held by the work window is focused instead of opened twice", async ({
+  page,
+}) => {
+  await boot(page, seedNotes(2), "main", "notes/note-000.md");
+  await page.locator(".card .open").first().click();
+
+  await expect
+    .poll(
+      async () =>
+        (await invoked(page)).filter((call) => call.cmd === "open_work_window")
+          .length,
+    )
+    .toBe(1);
+  // No second editable surface for the same file.
+  await expect(page.locator("textarea")).toHaveCount(0);
+});
+
+test("the daily review card shows its three blocks and can be put off", async ({
+  page,
+}) => {
+  const notes = seedNotes(3);
+  // The review aggregates a task out of the note body; make one exist.
+  notes[1].body = "- [ ] 还没做完的事\n";
+
+  const stamp = "2026-12-15T02:00:00.000Z";
+  const review = {
+    day: "2026-12-15",
+    captured: [
+      {
+        relPath: "notes/note-000.md",
+        preview: "今天捕获的想法",
+        category: "note",
+        created: stamp,
+        updated: stamp,
+        encrypted: false,
+        locked: false,
+        pinned: false,
+        categoryOverride: null,
+      },
+    ],
+    todos: [
+      {
+        relPath: "notes/note-001.md",
+        taskIndex: 0,
+        text: "还没做完的事",
+        updated: stamp,
+      },
+    ],
+    older: [
+      {
+        relPath: "notes/note-002.md",
+        preview: "很久以前的便签",
+        category: "link",
+        created: stamp,
+        updated: stamp,
+        pinned: false,
+        categoryOverride: null,
+      },
+    ],
+  };
+
+  await boot(page, notes, "main", undefined, review);
+
+  const card = page.locator(".review");
+  await expect(card).toBeVisible();
+  await expect(card.getByRole("heading", { name: "今天捕获了什么" })).toBeVisible();
+  await expect(card.getByRole("heading", { name: "还没做完的" })).toBeVisible();
+  await expect(card.getByRole("heading", { name: "旧事重提" })).toBeVisible();
+  await expect(card.getByText("今天捕获的想法")).toBeVisible();
+  await expect(card.getByText("很久以前的便签")).toBeVisible();
+
+  // Checking a task writes the same `- [x]` a todo view would. A plain click:
+  // the row disappears instead of becoming a checked box, so `check()` would
+  // wait forever for a state it never reaches.
+  await card.getByRole("checkbox").first().click();
+  await expect
+    .poll(
+      async () =>
+        (await invoked(page))
+          .filter((call) => call.cmd === "save_note")
+          .map((call) => (call.args.patch as { body?: string })?.body ?? ""),
+      { timeout: 5000 },
+    )
+    .toEqual([expect.stringContaining("- [x] 还没做完的事")]);
+  await expect(card.getByRole("checkbox")).toHaveCount(0);
+
+  // Collapsing leaves only the header; expanding brings the blocks back.
+  await card.getByRole("button", { name: "今日回顾" }).click();
+  await expect(
+    card.getByRole("heading", { name: "今天捕获了什么" }),
+  ).toHaveCount(0);
+  await card.getByRole("button", { name: "今日回顾" }).click();
+  await expect(
+    card.getByRole("heading", { name: "今天捕获了什么" }),
+  ).toBeVisible();
+
+  // "稍后再看" hides the card for the rest of the local day.
+  await card.getByRole("button", { name: "稍后再看" }).click();
+  await expect(page.locator(".review")).toHaveCount(0);
 });

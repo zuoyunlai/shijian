@@ -87,7 +87,9 @@ const aiCommands = readFileSync(
 );
 const settingsRs = readFileSync(join(root, "src-tauri/src/settings.rs"), "utf8");
 const sntRs = readFileSync(join(root, "src-tauri/src/import/snt.rs"), "utf8");
+const reviewRs = readFileSync(join(root, "src-tauri/src/core/review.rs"), "utf8");
 const commandsRs = readFileSync(join(root, "src-tauri/src/commands.rs"), "utf8");
+const lanRs = readFileSync(join(root, "src-tauri/src/lan/mod.rs"), "utf8");
 const libRs = readFileSync(join(root, "src-tauri/src/lib.rs"), "utf8");
 
 const pairs = [
@@ -119,6 +121,11 @@ const pairs = [
   { name: "SntFailure", source: sntRs },
   { name: "SntImportReport", source: sntRs },
   { name: "ClipboardExcerpt", source: commandsRs },
+  { name: "ReviewDigest", source: reviewRs },
+  { name: "ReviewCaptured", source: reviewRs },
+  { name: "ReviewTodo", source: reviewRs },
+  { name: "ReviewOlder", source: reviewRs },
+  { name: "LanStatus", source: lanRs },
 ];
 
 let failures = 0;
@@ -150,7 +157,7 @@ const invoked = new Set(
   ),
 );
 const registered = new Set(
-  [...libRs.matchAll(/(?:ai::commands|commands|window)::([a-z0-9_]+)/g)].map(
+  [...libRs.matchAll(/(?:ai::commands|commands|window|work)::([a-z0-9_]+)/g)].map(
     (match) => match[1],
   ),
 );
