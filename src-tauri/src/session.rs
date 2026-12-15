@@ -51,6 +51,9 @@ fn lock_now() {
     };
     if locked {
         crate::lock(&state.ai_session).clear();
+        // The work window holds the same decrypted body; a locked screen must
+        // not leave it readable behind the lock screen.
+        crate::work::close(app);
         let _ = app.emit("vault-locked", ());
     }
 }

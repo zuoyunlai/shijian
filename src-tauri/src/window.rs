@@ -155,6 +155,12 @@ pub fn on_focus_lost(window: &Window) {
     if !state.expanded.load(Ordering::SeqCst) {
         return;
     }
+    // Focus moved to our own work window, not to another app. Collapsing here
+    // would hide the panel the user is coming back to — and the work window is
+    // opened precisely so they can come back.
+    if crate::work::is_open(window.app_handle()) {
+        return;
+    }
     if crate::lock(&state.settings).collapse_on_blur {
         let _ = window.emit("collapse-requested", ());
     }

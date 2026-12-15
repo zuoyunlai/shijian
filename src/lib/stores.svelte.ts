@@ -4,6 +4,7 @@
 import * as ipc from "./ipc";
 import { resetAttachmentsRoot } from "./editor";
 import { SvelteSet } from "svelte/reactivity";
+import { emit } from "@tauri-apps/api/event";
 import { filterNotes, pinnedFirst, survivingDuplicateFlags } from "./filter";
 import type { CategoryFilter } from "./filter";
 import { summarizeRecord } from "./format";
@@ -846,6 +847,10 @@ export async function switchDataDir(
     store.duplicatePaths.clear();
     store.duplicateBanner = null;
     store.unlockPrompt = null;
+    // The work window would keep showing a note from the previous root.
+    await closeWorkWindow();
+    store.workNote = null;
+    // The digest described the previous library.
     invalidateReview();
     resetAi();
     resetAttachmentsRoot();
@@ -892,6 +897,13 @@ export async function saveSettings(settings: AppSettings): Promise<boolean> {
 
 export async function openNote(relPath: string): Promise<void> {
   store.error = null;
+  // The work window already holds this note: focus that window instead of
+  // opening a second editor for the same file. Two editable faces would race
+  // each other's autosaves, and the last writer would silently win.
+  if (store.workNote === relPath) {
+    await openWorkWindow(relPath);
+    return;
+  }
   if (store.editingPath && store.editingPath !== relPath) {
     if (!(await flushEditor())) return;
   }
@@ -905,6 +917,75 @@ export async function openNote(relPath: string): Promise<void> {
   }
 }
 
+/**
+ * Open (or focus) the centered work window for `rel_path`.
+ *
+ * The panel's editor stays mounted and keeps its caret and scroll position —
+ * it merely becomes read-only while the window owns the note, so coming back
+ * lands where the user left off instead of on a freshly opened note.
+ */
+export async function openWorkWindow(relPath: string): Promise<void> {
+  store.error = null;
+  // Whatever is pending in the panel must be on disk before the window reads
+  // the note, or the window would start from a stale body. The note is *not*
+  // discarded when blank: the window is exactly where it is going to be
+  // written in, so trashing it here would delete the user's new note.
+  if (!(await flushEditor({ discard: false }))) return;
+  try {
+    await ipc.openWorkWindow(relPath);
+    store.workNote = relPath;
+  } catch (error) {
+    store.error = describeError(error);
+  }
+}
+
+/**
+ * The work window closed: take its version of the open note back into the
+ * panel. The record is re-read from disk, and the editor adopts it without
+ * remounting, which is what keeps the caret and the scroll position.
+ */
+export async function onWorkWindowClosed(): Promise<void> {
+  store.workNote = null;
+  const relPath = store.editingPath;
+  if (!relPath) return;
+  try {
+    store.editingRecord = await ipc.getNote(relPath);
+  } catch {
+    // It was trashed (left blank) or became unreadable: back to the list.
+    store.editingPath = null;
+    store.editingRecord = null;
+  }
+}
+
+/** Close the work window (vault lock, data-directory switch). */
+export async function closeWorkWindow(): Promise<void> {
+  try {
+    await ipc.closeWorkWindow();
+  } catch (error) {
+    store.error = describeError(error);
+  }
+}
+
+/**
+ * Ask the work window to close itself — it flushes first — and wait until it is
+ * actually gone.
+ *
+ * `false` means it is still open, which only happens when its save failed: the
+ * caller must not exit the app past an unsaved buffer.
+ */
+export async function requestWorkWindowClose(
+  timeoutMs = 2000,
+): Promise<boolean> {
+  if (!store.workNote) return true;
+  const closed = ipc.waitForEvent("work-window-closed", timeoutMs);
+  try {
+    await emit("work-close-requested");
+  } catch {
+    return false;
+  }
+  return closed;
+}
+
 export function backToList(): void {
   store.editingPath = null;
   store.editingRecord = null;
@@ -912,17 +993,31 @@ export function backToList(): void {
 
 // The open note editor registers its pending-save flush here so collapsing the
 // panel, locking the vault, or switching views waits for the write to land.
-let editorFlush: (() => Promise<boolean>) | null = null;
+let editorFlush: ((options?: EditorFlushOptions) => Promise<boolean>) | null =
+  null;
 
-export function registerEditorFlush(fn: (() => Promise<boolean>) | null): void {
+export interface EditorFlushOptions {
+  /**
+   * Move a note that ended up blank to the trash (the editor is being left for
+   * good). `false` when the editor stays open — opening the work window must
+   * not discard the empty note the user is about to type into.
+   */
+  discard?: boolean;
+}
+
+export function registerEditorFlush(
+  fn: ((options?: EditorFlushOptions) => Promise<boolean>) | null,
+): void {
   editorFlush = fn;
 }
 
 /** Flush any open editor's pending changes. Returns `false` when save failed. */
-export async function flushEditor(): Promise<boolean> {
+export async function flushEditor(
+  options?: EditorFlushOptions,
+): Promise<boolean> {
   if (!editorFlush) return true;
   try {
-    return await editorFlush();
+    return await editorFlush(options);
   } catch (error) {
     store.error = describeError(error);
     return false;

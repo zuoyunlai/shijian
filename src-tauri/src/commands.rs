@@ -417,11 +417,13 @@ pub async fn vault_unlock(app: tauri::AppHandle, password: String) -> Result<(),
 }
 
 #[tauri::command]
-pub fn vault_lock(state: State<'_, AppState>) {
+pub fn vault_lock(app: tauri::AppHandle, state: State<'_, AppState>) {
     crate::lock(&state.core).lock();
     // Locking the vault must also drop every role's in-memory key.
     crate::lock(&state.ai_session).clear();
     *crate::lock(&state.last_activity) = None;
+    // The work window shows the same decrypted body; close it with the lock.
+    crate::work::close(&app);
 }
 
 /// 修改主密码：只重新包裹 VMK，不重加密任何便签。
@@ -676,7 +678,12 @@ pub fn save_settings(
     // Window-affecting settings take effect immediately: always-on-top at once,
     // and a re-layout when the docked edge moved.
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_always_on_top(settings.always_on_top);
+        // While the work window is open the panel stays non-topmost, or it
+        // would float over the window the user is typing in. The stored value
+        // is applied again when that window closes.
+        if !crate::work::is_open(&app) {
+            let _ = window.set_always_on_top(settings.always_on_top);
+        }
         if edge_changed {
             let expanded = state.expanded.load(std::sync::atomic::Ordering::SeqCst);
             if let Err(err) = crate::window::apply(&window, expanded) {

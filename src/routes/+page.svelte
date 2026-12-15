@@ -1,6 +1,7 @@
 <script lang="ts">
   import { listen } from "@tauri-apps/api/event";
   import { readText } from "@tauri-apps/plugin-clipboard-manager";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
   import Handle from "#lib/components/Handle.svelte";
   import Header from "#lib/components/Header.svelte";
@@ -11,6 +12,7 @@
   import OnboardingView from "#lib/components/OnboardingView.svelte";
   import SettingsView from "#lib/components/SettingsView.svelte";
   import UnlockDialog from "#lib/components/UnlockDialog.svelte";
+  import WorkWindow from "#lib/components/WorkWindow.svelte";
   import {
     classifyCapture,
     collapsePanel,
@@ -22,18 +24,40 @@
     loadSettings,
     needsOnboarding,
     onVaultAutoLocked,
+    onWorkWindowClosed,
+    openNote,
     openSettings,
     refreshAiStatus,
     refreshHealth,
     refreshNotes,
     refreshVaultStatus,
+    requestWorkWindowClose,
     saveNote,
+    startDueReminders,
     store,
     syncPanelState,
   } from "#lib/stores.svelte.ts";
-  import { clipboardExcerpt, finishQuit, cancelQuit, touchActivity } from "#lib/ipc.ts";
+  import {
+    clipboardExcerpt,
+    finishQuit,
+    cancelQuit,
+    touchActivity,
+    workWindowNote,
+  } from "#lib/ipc.ts";
   import { applyAppearance } from "#lib/theme.ts";
   import { t, setLocale } from "#lib/i18n.svelte.ts";
+
+  // The work window loads this same page in a second webview (a static build
+  // has no per-window entry point), so the label is what decides which of the
+  // two surfaces to draw.
+  function windowLabel(): string {
+    try {
+      return getCurrentWindow().label;
+    } catch {
+      return "main";
+    }
+  }
+  const isWorkWindow = windowLabel() === "work";
 
   const editing = $derived(editingNote());
   /** First run (or settings reset): show the data-directory wizard. */
@@ -53,6 +77,14 @@
       await expandPanel();
     }
     await loadNotes();
+    // A work window may already be open (page reload): ask the backend which
+    // note it holds, so the panel does not offer a second editing surface for
+    // the same file.
+    try {
+      store.workNote = await workWindowNote();
+    } catch {
+      store.workNote = null;
+    }
     // Report files that could not be read (cloud placeholders, corruption) so
     // a short note list is never mistaken for deleted data.
     void refreshHealth();
@@ -68,6 +100,17 @@
   async function openSettingsFromBackend(): Promise<void> {
     await expandPanel();
     await openSettings();
+  }
+
+  // A "task due" toast was clicked: show the note it was about. An encrypted
+  // note stays unreadable while the vault is locked, so ask for the password
+  // instead of dropping the user on the list.
+  async function openDueNote(relPath: string): Promise<void> {
+    await expandPanel();
+    await openNote(relPath);
+    if (store.editingRecord?.locked) {
+      store.unlockPrompt = { onSuccess: () => void openNote(relPath) };
+    }
   }
 
   // Tray action: create a card from the clipboard.
@@ -101,10 +144,18 @@
   }
 
   onMount(() => {
+    // The work window has its own bootstrap (and its own store); none of the
+    // panel's window plumbing belongs to it.
+    if (isWorkWindow) return;
+
     // Paint the default appearance immediately so a dark system does not flash
     // the light palette before settings arrive.
     applyAppearance("system", "ink");
     void initialize();
+    // Due reminders live here (not in the backend) because the optional
+    // `@YYYY-MM-DD` suffix is parsed in `todos.ts`; the backend only draws the
+    // toast and reports its click back as `due-todo-open`.
+    const stopDueReminders = startDueReminders();
 
     // Throttled activity pings keep the vault unlocked while the user is
     // interacting with the expanded panel; inactivity locks it after the
@@ -138,6 +189,10 @@
       listen("open-settings-requested", () => {
         void openSettingsFromBackend();
       }),
+      // A due toast was clicked: open the note it pointed at.
+      listen<string>("due-todo-open", (event) => {
+        void openDueNote(event.payload);
+      }),
       // The backend owns the window geometry; mirror its state here.
       listen<boolean>("panel-expanded-changed", (event) => {
         store.expanded = event.payload;
@@ -153,11 +208,18 @@
       }),
       // Tray requested quit: flush any open editor before exiting the process.
       // A failed save cancels the quit so the user can retry instead of
-      // losing the edit on the way out.
+      // losing the edit on the way out. The work window keeps its own buffer,
+      // so it is asked to flush and close first; if it cannot, the quit is
+      // cancelled rather than dropping whatever was typed there.
       listen("quit-requested", () => {
-        void flushEditor().then((ok) =>
-          ok ? finishQuit() : cancelQuit(),
-        );
+        void (async () => {
+          if (!(await requestWorkWindowClose())) {
+            cancelQuit();
+            return;
+          }
+          const ok = await flushEditor();
+          ok ? finishQuit() : cancelQuit();
+        })();
       }),
       // The data folder changed outside this app (sync, another editor): reload
       // the list, keeping an active search fresh.
@@ -167,6 +229,17 @@
       // Auto-lock fired: drop decrypted state, close the editor and refresh.
       listen("vault-locked", () => {
         void onVaultAutoLocked();
+      }),
+      // The work window took (or released) a note. It lives in another webview
+      // with its own store, so this is the only way the panel learns which note
+      // may not be edited here.
+      listen<string>("work-note-changed", (event) => {
+        store.workNote = event.payload;
+      }),
+      // The work window closed: re-read the note it was editing, keeping the
+      // panel's editor (and therefore its caret and scroll position) mounted.
+      listen("work-window-closed", () => {
+        void onWorkWindowClosed();
       }),
     ];
     // One failing subscription must not take the others down with it, and the
@@ -195,6 +268,7 @@
 
     return () => {
       disposed = true;
+      stopDueReminders();
       unlisteners.forEach((unlisten) => unlisten());
       unlisteners.length = 0;
       activityEvents.forEach((name) =>
@@ -204,7 +278,9 @@
   });
 </script>
 
-{#if !store.expanded}
+{#if isWorkWindow}
+  <WorkWindow />
+{:else if !store.expanded}
   <Handle />
 {:else}
   <main class="panel" class:edge-left={store.settings?.edge === "Left"}>

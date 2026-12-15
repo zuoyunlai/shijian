@@ -1,0 +1,259 @@
+// One note's editable buffer and its single save path.
+//
+// The 800ms debounce, the serialized queue, the disk-changed conflict, and the
+// "flush before leaving" rule live here rather than inside a component: the
+// side panel editor and the centered work window are two containers for the
+// same note, and a second copy of this logic would be a second way to lose an
+// edit (or to overwrite a newer version with an older one).
+
+import { untrack } from "svelte";
+import type { NotePatch, NoteRecord, SaveResult } from "./ipc";
+import { createNote, discardEmptyNote, saveNote } from "./stores.svelte";
+
+/** Idle time after the last keystroke before the body is written. */
+const AUTOSAVE_DELAY = 800;
+
+export interface NoteDraftOptions {
+  /** Reads the record reactively: the store replaces it after every save. */
+  record: () => NoteRecord;
+  /** Extra fields (source stamps) to write alongside the body. */
+  patch?: () => NotePatch | null;
+  /** The body was replaced from outside typing (external adopt, translation). */
+  onBodyReplaced?: () => void;
+  /** A write landed; the owner mirrors its own state from the result. */
+  onSaved?: (result: SaveResult, patch: NotePatch) => void;
+  /** Whether a blank buffer may be trashed (an image paste may be in flight). */
+  canDiscard?: () => boolean;
+}
+
+export class NoteDraft {
+  body = $state("");
+  /** The body last known to be on disk. */
+  saved = $state("");
+  saving = $state(false);
+  saveFailed = $state(false);
+  /** A different version on disk; while set, writing would destroy it. */
+  externalBody = $state<string | null>(null);
+  /** An explicit conflict choice is being written. */
+  resolvingExternal = $state(false);
+
+  #record: () => NoteRecord;
+  #patch: () => NotePatch | null;
+  #onBodyReplaced: () => void;
+  #onSaved: (result: SaveResult, patch: NotePatch) => void;
+  #canDiscard: () => boolean;
+  #timer: ReturnType<typeof setTimeout> | null = null;
+  // Serialize saves so a slow earlier request can never overwrite a newer body.
+  #queue: Promise<boolean> = Promise.resolve(true);
+  #onHide = (): void => {
+    // The window hides (panel collapse, work window hidden): flush first.
+    if (document.visibilityState === "hidden") void this.flush();
+  };
+
+  constructor(options: NoteDraftOptions) {
+    this.#record = options.record;
+    this.#patch = options.patch ?? (() => null);
+    this.#onBodyReplaced = options.onBodyReplaced ?? (() => {});
+    this.#onSaved = options.onSaved ?? (() => {});
+    this.#canDiscard = options.canDiscard ?? (() => true);
+    const initial = untrack(options.record).body;
+    this.body = initial;
+    this.saved = initial;
+
+    // Both effects belong to the component that owns this draft, so they are
+    // torn down with it.
+    $effect(() => this.#watchExternal());
+    $effect(() => this.#scheduleAutosave());
+    $effect(() => {
+      document.addEventListener("visibilitychange", this.#onHide);
+      return () =>
+        document.removeEventListener("visibilitychange", this.#onHide);
+    });
+  }
+
+  /** Whether `patch()` currently holds fields waiting to be written. */
+  #hasPendingPatch(): boolean {
+    const extra = this.#patch();
+    return !!extra && Object.keys(extra).length > 0;
+  }
+
+  #clearTimer(): void {
+    if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+  }
+
+  /**
+   * Adopt an external version when the buffer is clean; when it is not, raise
+   * the conflict bar instead of silently clobbering either side.
+   */
+  #watchExternal(): void {
+    if (this.resolvingExternal) return;
+    // While our own write is in flight the container's record still holds the
+    // pre-save body; judging that as an external change both raised a false
+    // conflict bar and could revert the just-saved buffer. Re-check after the
+    // save lands, when the record has been refreshed with the returned body.
+    if (this.saving) return;
+    const incoming = this.#record().body;
+    if (incoming === this.saved) return;
+    const hasPending = untrack(() => this.#hasPendingPatch());
+    if (this.body === this.saved && !hasPending && !this.saving) {
+      this.body = incoming;
+      this.saved = incoming;
+      this.externalBody = null;
+      this.#onBodyReplaced();
+      return;
+    }
+    // Stop the debounced autosave: writing the local body now would destroy
+    // the external version before the user has chosen what to do with it.
+    this.#clearTimer();
+    this.externalBody = incoming;
+  }
+
+  #scheduleAutosave(): (() => void) | void {
+    if (this.body === this.saved || this.externalBody !== null) return;
+    this.#clearTimer();
+    this.#timer = setTimeout(() => {
+      this.#timer = null;
+      void this.flush();
+    }, AUTOSAVE_DELAY);
+    return () => this.#clearTimer();
+  }
+
+  /**
+   * Write the pending body (and source stamps).
+   *
+   * `force` writes even when the buffer matches the last saved body — "keep
+   * mine" and "adopt external" both mean the local copy must win on disk.
+   */
+  flush(force = false): Promise<boolean> {
+    this.#clearTimer();
+    // An unresolved external change owns the note until the user picks a side;
+    // writing anything now would silently discard the external version.
+    if (!force && this.externalBody !== null) return Promise.resolve(false);
+    // Snapshot before queueing so later edits schedule their own save.
+    const record = this.#record();
+    const pendingBody = this.body;
+    const extra = untrack(() => this.#patch() ?? {});
+    const hasExtra = Object.keys(extra).length > 0;
+    if (
+      !force &&
+      !this.saveFailed &&
+      pendingBody === this.saved &&
+      !hasExtra
+    ) {
+      return this.#queue.then((ok) => ok && !this.saveFailed);
+    }
+
+    const run = this.#queue.then(async () => {
+      this.saving = true;
+      const previousSaved = this.saved;
+      // Claim this snapshot before the store receives the same body back:
+      // otherwise the external-change watcher can see our own save land as
+      // `record.body` while `saved` still holds the previous value and raise a
+      // false conflict on every autosave.
+      this.saved = pendingBody;
+      try {
+        const result = await saveNote(record.relPath, {
+          body: pendingBody,
+          ...extra,
+        });
+        if (!result) {
+          this.saved = previousSaved;
+          this.saveFailed = true;
+          return false;
+        }
+        this.saveFailed = false;
+        this.saved = result.record.body;
+        this.#onSaved(result, extra);
+        return true;
+      } finally {
+        this.saving = false;
+      }
+    });
+    this.#queue = run;
+    return run;
+  }
+
+  /** Replace the body wholesale and save it through the same queue. */
+  async write(next: string): Promise<boolean> {
+    const record = this.#record();
+    const run = this.#queue.then(async () => {
+      this.saving = true;
+      const previousSaved = this.saved;
+      this.saved = next;
+      try {
+        const result = await saveNote(record.relPath, { body: next });
+        if (!result) {
+          this.saved = previousSaved;
+          this.saveFailed = true;
+          return false;
+        }
+        this.saveFailed = false;
+        this.body = result.record.body;
+        this.saved = result.record.body;
+        this.#onBodyReplaced();
+        // A wholesale write is still a save: the container mirrors the returned
+        // record so it does not later mistake its own write for an external edit.
+        this.#onSaved(result, {});
+        return true;
+      } finally {
+        this.saving = false;
+      }
+    });
+    this.#queue = run;
+    return run;
+  }
+
+  /**
+   * Adopt the external version. It is written explicitly: a local autosave may
+   * already have won the race while the conflict bar was showing.
+   */
+  async acceptExternal(): Promise<void> {
+    const incoming = this.externalBody;
+    if (incoming === null) return;
+    this.#clearTimer();
+    this.resolvingExternal = true;
+    try {
+      this.body = incoming;
+      // Treat the adopted version as the known-saved one so the external
+      // watcher does not immediately re-open the conflict; `flush(true)` still
+      // writes it, even though the bodies are equal.
+      this.saved = incoming;
+      this.externalBody = null;
+      this.saveFailed = false;
+      this.#onBodyReplaced();
+      await this.flush(true);
+    } finally {
+      this.resolvingExternal = false;
+    }
+  }
+
+  /** Keep the local version on disk, replacing the external one. */
+  async keepLocalOverExternal(): Promise<void> {
+    this.resolvingExternal = true;
+    try {
+      this.externalBody = null;
+      await this.flush(true);
+    } finally {
+      this.resolvingExternal = false;
+    }
+  }
+
+  /** Keep the local text as a new note, then take the external version here. */
+  async saveLocalAsCopy(): Promise<void> {
+    const draft = this.body;
+    await this.acceptExternal();
+    await createNote(draft);
+  }
+
+  /** Flush, then trash the note if it ended up blank and metadata-free. */
+  async flushAndDiscard(): Promise<boolean> {
+    const ok = await this.flush();
+    if (!ok) return false;
+    if (this.body.trim() !== "" || !this.#canDiscard()) return true;
+    await discardEmptyNote(this.#record().relPath);
+    return true;
+  }
+}

@@ -83,6 +83,12 @@ export const store = $state({
   view: "list" as PanelView,
   /** `relPath` of the note being edited; `null` shows the list. */
   editingPath: null as string | null,
+  /**
+   * The note the centered work window holds, if it is open. The panel keeps
+   * its own editor mounted but read-only for this note: one note may only have
+   * one editable surface.
+   */
+  workNote: null as string | null,
   screen: "notes" as PanelScreen,
   /** `false` renders the collapsed edge handle instead of the full panel. */
   expanded: false,

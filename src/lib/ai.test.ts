@@ -10,6 +10,7 @@ import {
   mergeSearchResults,
   noticeAccepted,
   noticeFingerprint,
+  pairTranslation,
   resultMarkdown,
   shouldAutoClassify,
   shouldAutoEncrypt,
@@ -144,6 +145,23 @@ describe("ai helpers", () => {
   it("only inserts a translation while the source body is unchanged", () => {
     expect(canInsertTranslation("a", "a")).toBe(true);
     expect(canInsertTranslation("a", "a edited")).toBe(false);
+  });
+
+  it("pairs each paragraph with the translation that follows it", () => {
+    const merged =
+      "第一段\n\n> 译文：One\n\n```rust\nfn main() {}\n```\n\n第二段\n\n> 译文：Two";
+    expect(pairTranslation(merged)).toEqual([
+      { source: "第一段", translation: "One" },
+      { source: "```rust\nfn main() {}\n```", translation: null },
+      { source: "第二段", translation: "Two" },
+    ]);
+  });
+
+  it("keeps multi-line translations together", () => {
+    const merged = "原文\n\n> 译文：line one\n> line two";
+    expect(pairTranslation(merged)).toEqual([
+      { source: "原文", translation: "line one\nline two" },
+    ]);
   });
 
   it("accepts a notice from noticeAcks or the legacy field", () => {

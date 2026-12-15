@@ -17,6 +17,7 @@ mod store;
 mod vault;
 mod watcher;
 mod window;
+mod work;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -97,6 +98,14 @@ pub struct AppState {
     /// A tray quit is waiting for the editor to flush. The frontend sets this
     /// when saving fails, so the timeout thread must not exit and lose edits.
     pub quit_cancelled: AtomicBool,
+    /// The note the work window is showing, if it is open. It lives here (not
+    /// in either webview) because the panel and the work window have separate
+    /// stores: the "one note, one editing surface" rule is decided at the
+    /// single entry point that opens or retargets the window.
+    pub work_note: Mutex<Option<String>>,
+    /// Last known work-window rectangle, and when it was written to disk.
+    pub work_geometry: Mutex<Option<work::Geometry>>,
+    pub work_geometry_saved_at: Mutex<Option<Instant>>,
     /// Notes pointed at by the "task due" toasts that may still be on screen,
     /// by notification id. Only the path is kept: the toast text is built by
     /// the frontend, and a click here must not have to read the note again.
@@ -322,6 +331,10 @@ fn start_auto_lock_thread(app: AppHandle) {
             if locked {
                 // Auto-lock must also drop every role's in-memory key.
                 crate::lock(&state.ai_session).clear();
+                // A second webview showing the same note holds decrypted text:
+                // closing it is the only way to be sure nothing readable stays
+                // on screen after the vault locks.
+                work::close(&app);
                 let _ = app.emit("vault-locked", ());
             }
         }
@@ -706,6 +719,9 @@ pub fn run() {
                 ai_session: Mutex::new(HashMap::new()),
                 settings_read_failed: AtomicBool::new(settings_read_failed),
                 quit_cancelled: AtomicBool::new(false),
+                work_note: Mutex::new(None),
+                work_geometry: Mutex::new(None),
+                work_geometry_saved_at: Mutex::new(None),
                 due_toasts: Mutex::new(Vec::new()),
                 due_toast_seq: std::sync::atomic::AtomicI32::new(1),
             });
@@ -748,8 +764,29 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            tauri::WindowEvent::Focused(false) => window::on_focus_lost(window),
-            tauri::WindowEvent::ScaleFactorChanged { .. } => window::reapply(window),
+            // Both handlers below belong to the panel window: the work window
+            // is positioned by the user and must never be re-laid out by the
+            // panel's edge geometry.
+            tauri::WindowEvent::Focused(false) if window.label() == "main" => {
+                window::on_focus_lost(window)
+            }
+            tauri::WindowEvent::ScaleFactorChanged { .. } if window.label() == "main" => {
+                window::reapply(window)
+            }
+            // The window's own close (Alt+F4, taskbar) must flush first: the
+            // frontend saves, then calls `close_work_window`.
+            tauri::WindowEvent::CloseRequested { api, .. } if window.label() == work::LABEL => {
+                api.prevent_close();
+                let _ = window.emit("work-close-requested", ());
+            }
+            tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)
+                if window.label() == work::LABEL =>
+            {
+                work::remember(window)
+            }
+            tauri::WindowEvent::Destroyed if window.label() == work::LABEL => {
+                work::on_destroyed(window.app_handle())
+            }
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
@@ -818,6 +855,9 @@ pub fn run() {
             ai::commands::semantic_search,
             window::set_panel_expanded,
             window::panel_expanded,
+            work::open_work_window,
+            work::work_window_note,
+            work::close_work_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

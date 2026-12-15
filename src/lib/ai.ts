@@ -38,6 +38,81 @@ export function canInsertTranslation(
   return sourceBody === currentBody;
 }
 
+/** One paragraph of a translated note: the original and its translation. */
+export interface TranslationParagraph {
+  /** The original paragraph, exactly as it appears in the merged body. */
+  source: string;
+  /** The translated text, or `null` for layout blocks (headings, quotes, code). */
+  translation: string | null;
+}
+
+/** Start of a `> 译文：…` quote block, the shape `ai_translate` merges back. */
+const TRANSLATION_MARKER = "> 译文：";
+
+/**
+ * Split a body into blank-line-separated blocks, keeping fenced code blocks
+ * whole. This mirrors the backend's segment splitter closely enough to show
+ * the same paragraphs the translation was generated from.
+ */
+function splitBlocks(body: string): string[] {
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let inFence = false;
+  const flush = (): void => {
+    const text = current.join("\n").trim();
+    if (text) blocks.push(text);
+    current = [];
+  };
+  for (const line of body.split("\n")) {
+    const fence = line.trimStart().startsWith("```");
+    if (!inFence && !fence && line.trim() === "") {
+      flush();
+      continue;
+    }
+    current.push(line);
+    if (fence) inFence = !inFence;
+  }
+  flush();
+  return blocks;
+}
+
+/** Drop the `> 译文：` / `> ` quote prefixes from one translation block. */
+function unquoteTranslation(block: string): string {
+  return block
+    .split("\n")
+    .map((line) => line.replace(/^\s*>\s?/, ""))
+    .join("\n")
+    .replace(/^译文：/, "")
+    .trim();
+}
+
+/**
+ * Pair each original paragraph of a translated body with its `> 译文：…` block.
+ *
+ * The merged body is the original with translations interleaved, so the pairs
+ * are recovered by walking the blocks in order: a translation block belongs to
+ * the paragraph before it. Layout-only blocks (headings, quotes, code) get no
+ * translation, which is exactly what the backend does.
+ */
+export function pairTranslation(mergedBody: string): TranslationParagraph[] {
+  const pairs: TranslationParagraph[] = [];
+  for (const block of splitBlocks(mergedBody)) {
+    if (block.startsWith(TRANSLATION_MARKER)) {
+      const translation = unquoteTranslation(block);
+      const last = pairs[pairs.length - 1];
+      if (last && last.translation === null) {
+        last.translation = translation;
+      } else {
+        // A translation with no paragraph before it should not be dropped.
+        pairs.push({ source: "", translation });
+      }
+    } else {
+      pairs.push({ source: block, translation: null });
+    }
+  }
+  return pairs;
+}
+
 /** Preset base URL and model for each provider; `custom` starts blank. */
 export function defaultAiSettingsFor(provider: AiProvider): {
   baseUrl: string;

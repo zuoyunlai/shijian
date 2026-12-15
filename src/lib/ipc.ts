@@ -3,6 +3,7 @@
 // registered yet (they arrive in later tasks).
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { t } from "./i18n.svelte";
 
@@ -773,6 +774,50 @@ export function setPanelExpanded(expanded: boolean): Promise<void> {
  */
 export function panelExpanded(): Promise<boolean> {
   return invoke<boolean>("panel_expanded");
+}
+
+/**
+ * Open the centered work window for one note, or focus it and retarget it to
+ * that note when it is already open. One window, one note: there is no second
+ * instance.
+ */
+export function openWorkWindow(relPath: string): Promise<void> {
+  return invoke<void>("open_work_window", { relPath });
+}
+
+/** The note the work window should show; read on mount so a lost event cannot blank it. */
+export function workWindowNote(): Promise<string | null> {
+  return invoke<string | null>("work_window_note");
+}
+
+/** Close the work window; the caller flushes first. */
+export function closeWorkWindow(): Promise<void> {
+  return invoke<void>("close_work_window");
+}
+
+/**
+ * Wait for one event, or give up after `timeoutMs`.
+ *
+ * Used where going on (quitting the app) would destroy a buffer that lives in
+ * the other window: "closed" must be observed, not assumed.
+ */
+export function waitForEvent(name: string, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const subscription = listen(name, () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
+      resolve(true);
+    });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
+      resolve(false);
+    }, timeoutMs);
+  });
 }
 
 // ---------------------------------------------------------------------------

@@ -1,35 +1,28 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from "svelte";
-  import { openUrl } from "@tauri-apps/plugin-opener";
   import {
     applyClassSuggestion,
     applySuggestedCategory,
     confirmClassifyNotice,
     backToList,
-    createNote,
     classifyNote,
     confirmTranslationNotice,
-    discardEmptyNote,
     dismissClassSuggestion,
     dismissTranslation,
+    openWorkWindow,
     registerEditorFlush,
     openSettings,
     retranslate,
-    saveNote,
     store,
     translateNote,
   } from "#lib/stores.svelte.ts";
-  import { clipboardSource, attachmentDataUrl } from "#lib/ipc.ts";
+  import { clipboardSource } from "#lib/ipc.ts";
   import type { NotePatch, NoteRecord } from "#lib/ipc.ts";
   import { canInsertTranslation, classSuggestionActions } from "#lib/ai.ts";
-  import {
-    attachPasteHandler,
-    attachmentImageRefs,
-    attachmentsRoot,
-    renderMarkdown,
-    renderMarkdownWith,
-  } from "#lib/editor.ts";
-  import { enableTaskCheckboxes, toggleTask, toggleTaskLines } from "#lib/todos.ts";
+  import { attachPasteHandler } from "#lib/editor.ts";
+  import { markdownPreview, renderNotePreview, toggleTask } from "#lib/note-preview.ts";
+  import { NoteDraft } from "#lib/note-draft.svelte.ts";
+  import { toggleTaskLines } from "#lib/todos.ts";
   import { formatCardTime } from "#lib/format.ts";
   import { t } from "#lib/i18n.svelte.ts";
 
@@ -37,21 +30,7 @@
 
   // The editor is recreated per note (keyed in the page), so a one-time
   // snapshot is what we want here.
-  const initialBody = untrack(() => record.body);
   const initialNote = untrack(() => record.note);
-  let body = $state(initialBody);
-  let saved = initialBody;
-  let saving = $state(false);
-  let saveFailed = $state(false);
-  let externalBody = $state<string | null>(null);
-  /** True while an explicit conflict choice is being written to disk. */
-  let resolvingExternal = $state(false);
-  let pendingPasteCount = 0;
-  let insertingTranslation = $state(false);
-  let flushedOnExit = false;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  // Serialize saves so a slow earlier request can never overwrite a newer body.
-  let queue: Promise<boolean> = Promise.resolve(true);
 
   // Source display + edits. The source fields are written through the same
   // debounced save queue as the body, so ordering is preserved.
@@ -73,42 +52,69 @@
   let detachPaste: (() => void) | null = null;
 
   // Markdown preview ("预览" toggle). The textarea keeps the source; the
-  // preview renders `body` and its task checkboxes toggle the Markdown.
+  // preview renders the body and its task checkboxes toggle the Markdown.
   let previewing = $state(false);
   let previewHtml = $state("");
-  let previewRoot: string | null = null;
-  let previewEl: HTMLDivElement | undefined = $state();
 
-  async function buildPreviewHtml(): Promise<string> {
-    if (record.encrypted) {
-      // Encrypted attachments exist on disk only as ciphertext: fetch each
-      // referenced image as an in-memory data URL.
-      const urls = new Map<string, string>();
-      await Promise.all(
-        attachmentImageRefs(body).map(async (href) => {
-          const name = href.replaceAll("\\", "/").split("/").pop() ?? "";
-          try {
-            urls.set(
-              href,
-        await attachmentDataUrl(record.relPath, name),
-            );
-          } catch {
-            // Missing attachment: leave the image unresolved.
-          }
-        }),
-      );
-      return enableTaskCheckboxes(
-        renderMarkdownWith(body, (href) => urls.get(href) ?? ""),
-      );
-    }
-    if (previewRoot === null) {
-      try {
-        previewRoot = await attachmentsRoot();
-      } catch {
-        previewRoot = "";
+  let pendingPasteCount = 0;
+  let insertingTranslation = $state(false);
+  let flushedOnExit = false;
+
+  /**
+   * The buffer, the debounce and the save queue for this note.
+   *
+   * They live in `NoteDraft` because the centered work window edits the same
+   * file in another webview: both containers drive this one module, so there is
+   * exactly one way a body reaches `save_note`. What stays here is the panel's
+   * own chrome — source stamp, classification, translation.
+   */
+  const draft = new NoteDraft({
+    record: () => record,
+    patch: () => {
+      const patch: NotePatch = {};
+      if (pendingSource.title !== undefined) {
+        patch.sourceTitle = pendingSource.title;
       }
-    }
-    return enableTaskCheckboxes(renderMarkdown(body, previewRoot));
+      if (pendingSource.url !== undefined) {
+        patch.sourceUrl = pendingSource.url;
+      }
+      if (pendingSource.app !== undefined) {
+        patch.sourceApp = pendingSource.app;
+      }
+      return patch;
+    },
+    onBodyReplaced: () => {
+      if (previewing) void rebuildPreview();
+    },
+    onSaved: (_result, patch) => {
+      if (patch.sourceTitle !== undefined) {
+        if (pendingSource.title === patch.sourceTitle) delete pendingSource.title;
+        sourceTitle = patch.sourceTitle ?? "";
+      }
+      if (patch.sourceUrl !== undefined) {
+        if (pendingSource.url === patch.sourceUrl) delete pendingSource.url;
+        sourceUrl = patch.sourceUrl ?? "";
+      }
+      if (patch.sourceApp !== undefined) {
+        if (pendingSource.app === patch.sourceApp) delete pendingSource.app;
+        sourceApp = patch.sourceApp ?? "";
+      }
+    },
+    canDiscard: () => pendingPasteCount === 0,
+  });
+
+  /** The work window holds this note: the panel must not edit it too. */
+  const suspended = $derived(store.workNote === record.relPath);
+
+  $effect(() => {
+    // Back from the work window: the note is editable here again, so put the
+    // caret where it was without scrolling the note under the user.
+    if (suspended) return;
+    textarea?.focus({ preventScroll: true });
+  });
+
+  async function rebuildPreview(): Promise<void> {
+    previewHtml = await renderNotePreview(record, draft.body);
   }
 
   async function togglePreview(): Promise<void> {
@@ -117,30 +123,30 @@
       textarea?.focus();
       return;
     }
-    previewHtml = await buildPreviewHtml();
+    await rebuildPreview();
     previewing = true;
   }
 
   /** Toggle the `index`-th task checkbox from the rendered preview. */
   async function togglePreviewTask(index: number): Promise<void> {
-    const next = toggleTask(body, index);
-    if (next === body) return;
-    body = next;
-    await flush();
-    previewHtml = await buildPreviewHtml();
+    const next = toggleTask(draft.body, index);
+    if (next === draft.body) return;
+    draft.body = next;
+    await draft.flush();
+    await rebuildPreview();
   }
 
   /** Convert the selected lines (or the current line) to task items. */
   function convertTasks(): void {
-    if (!textarea || previewing) return;
+    if (!textarea || previewing || suspended) return;
     const result = toggleTaskLines(
-      body,
+      draft.body,
       textarea.selectionStart,
       textarea.selectionEnd,
     );
-    if (result.body === body) return;
-    body = result.body;
-    void flush();
+    if (result.body === draft.body) return;
+    draft.body = result.body;
+    void draft.flush();
     requestAnimationFrame(() => {
       textarea?.setSelectionRange(result.start, result.end);
       textarea?.focus();
@@ -158,211 +164,21 @@
     }
   }
 
-  function clearTimer(): void {
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
-    }
-  }
-
-  /** Preview links go to the OS browser; task checkboxes edit the Markdown. */
-  function onPreviewClick(event: MouseEvent): void {
-    const target = event.target as HTMLElement | null;
-    if (
-      target instanceof HTMLInputElement &&
-      target.type === "checkbox" &&
-      previewEl
-    ) {
-      event.preventDefault();
-      const boxes = Array.from(
-        previewEl.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
-      );
-      const index = boxes.indexOf(target);
-      if (index >= 0) {
-        void togglePreviewTask(index);
-      }
-      return;
-    }
-    const anchor = target?.closest("a");
-    if (!anchor) return;
-    event.preventDefault();
-    const href = anchor.getAttribute("href") ?? "";
-    if (/^(https?:|mailto:)/i.test(href)) {
-      void openUrl(href).catch((error) => console.error("打开链接失败", error));
-    }
-  }
-
-  /** Delegated click handling for rendered Markdown (an action, not markup). */
-  function previewLinks(node: HTMLElement) {
-    node.addEventListener("click", onPreviewClick);
-    return {
-      destroy: () => node.removeEventListener("click", onPreviewClick),
-    };
-  }
-
-  // Sync external updates (cloud sync / another editor) when the buffer is
-  // clean; when the user has unsaved local edits, surface a conflict bar
-  // instead of silently clobbering either side.
-  $effect(() => {
-    // A conflict choice is being persisted; do not treat our own body change
-    // as another external update.
-    if (resolvingExternal) return;
-    const incoming = record.body;
-    if (incoming === saved) return;
-    const hasPendingSource =
-      pendingSource.title !== undefined ||
-      pendingSource.url !== undefined ||
-      pendingSource.app !== undefined;
-    if (body === saved && !hasPendingSource && !saving) {
-      body = incoming;
-      saved = incoming;
-      externalBody = null;
-      if (previewing) {
-        void buildPreviewHtml().then((html) => (previewHtml = html));
-      }
-    } else {
-      // Stop the debounced autosave: writing the local body now would destroy
-      // the external version before the user has chosen what to do with it.
-      clearTimer();
-      externalBody = incoming;
-    }
-  });
-
-  /**
-   * Adopt the external version. It is written to disk explicitly: a local
-   * autosave may already have won the race while the conflict bar was showing.
-   */
-  async function acceptExternal(): Promise<void> {
-    if (externalBody === null) return;
-    clearTimer();
-    const incoming = externalBody;
-    resolvingExternal = true;
-    try {
-      body = incoming;
-      // Treat the adopted version as the known-saved one so the external
-      // watcher effect does not immediately re-open the conflict; `flush(true)`
-      // still writes it, even though the bodies are equal.
-      saved = incoming;
-      externalBody = null;
-      saveFailed = false;
-      await flush(true);
-    } finally {
-      resolvingExternal = false;
-    }
-    if (previewing) {
-      void buildPreviewHtml().then((html) => (previewHtml = html));
-    }
-  }
-
-  async function keepLocalOverExternal(): Promise<void> {
-    resolvingExternal = true;
-    try {
-      externalBody = null;
-      // Force a write even when the buffer matches the last saved body: "keep
-      // mine" means the local version must replace the external one on disk.
-      await flush(true);
-    } finally {
-      resolvingExternal = false;
-    }
-  }
-
-  async function saveLocalAsCopy(): Promise<void> {
-    const draft = body;
-    await acceptExternal();
-    await createNote(draft);
-  }
-
-  /** A note left with no body text and no metadata is moved to the trash. */
-  async function discardIfBlank(): Promise<void> {
-    if (pendingPasteCount > 0) return;
-    if (body.trim() !== "") return;
-    await discardEmptyNote(record.relPath);
-  }
-
   /** Flush the pending edit, then discard it if it ended up blank. */
-  async function flushAndDiscard(): Promise<boolean> {
-    const ok = await flush();
-    if (!ok) return false;
-    await discardIfBlank();
-    return true;
+  function flushAndDiscard(): Promise<boolean> {
+    return draft.flushAndDiscard();
   }
 
-  function flush(force = false): Promise<boolean> {
-    clearTimer();
-    // An unresolved external change owns the note until the user picks a side;
-    // writing anything now would silently discard the external version.
-    if (!force && externalBody !== null) return Promise.resolve(false);
-    // Snapshot before queueing so later edits schedule their own save.
-    const pendingBody = body;
-    const pendingTitle = pendingSource.title;
-    const pendingUrl = pendingSource.url;
-    const pendingApp = pendingSource.app;
-    if (
-      !force &&
-      !saveFailed &&
-      pendingBody === saved &&
-      pendingTitle === undefined &&
-      pendingUrl === undefined &&
-      pendingApp === undefined
-    ) {
-      return queue.then((ok) => ok && !saveFailed);
-    }
+  /** Flush for any reason; only a departure trashes an abandoned blank note. */
+  function flushForCaller(options?: { discard?: boolean }): Promise<boolean> {
+    return options?.discard === false ? draft.flush() : flushAndDiscard();
+  }
 
-    const run = queue.then(async () => {
-      saving = true;
-      const previousSaved = saved;
-      // Claim this snapshot before the store receives the same body back:
-      // otherwise the external-change effect can see our own save land as
-      // `record.body` while `saved` still holds the previous value and raise a
-      // false conflict on every autosave.
-      saved = pendingBody;
-      try {
-        const patch: NotePatch = { body: pendingBody };
-        if (pendingTitle !== undefined) patch.sourceTitle = pendingTitle;
-        if (pendingUrl !== undefined) patch.sourceUrl = pendingUrl;
-        if (pendingApp !== undefined) patch.sourceApp = pendingApp;
-        const result = await saveNote(record.relPath, patch);
-        if (!result) {
-          saved = previousSaved;
-          saveFailed = true;
-          return false;
-        }
-        saveFailed = false;
-        saved = result.record.body;
-        if (pendingTitle !== undefined) {
-          if (pendingSource.title === pendingTitle) delete pendingSource.title;
-          sourceTitle = pendingTitle;
-        }
-        if (pendingUrl !== undefined) {
-          if (pendingSource.url === pendingUrl) delete pendingSource.url;
-          sourceUrl = pendingUrl;
-        }
-        if (pendingApp !== undefined) {
-          if (pendingSource.app === pendingApp) delete pendingSource.app;
-          sourceApp = pendingApp;
-        }
-        return true;
-      } finally {
-        saving = false;
-      }
+  /** Delegated clicks for rendered Markdown (an action, not markup). */
+  function previewLinks(node: HTMLElement) {
+    return markdownPreview(node, {
+      onToggleTask: (index) => void togglePreviewTask(index),
     });
-    queue = run;
-    return run;
-  }
-
-  $effect(() => {
-    if (body === saved || externalBody !== null) return;
-    clearTimer();
-    timer = setTimeout(() => {
-      timer = null;
-      void flush();
-    }, 800);
-    return clearTimer;
-  });
-
-  function onVisibilityChange(): void {
-    // The panel hides (collapses) by hiding the window; flush before that.
-    if (document.visibilityState === "hidden") void flush();
   }
 
   function onPaste(): void {
@@ -375,7 +191,7 @@
         if (!url || sourceUrl || pendingSource.url !== undefined) return;
         pendingSource.url = url;
         sourceUrl = url;
-        void flush();
+        void draft.flush();
       })
       .catch(() => {
         // Ignore: the paste itself already happened.
@@ -400,7 +216,7 @@
       sourceApp = "";
     }
     editingSource = false;
-    void flush();
+    void draft.flush();
   }
 
   function clearSource(): void {
@@ -412,7 +228,7 @@
     sourceUrl = "";
     sourceApp = "";
     editingSource = false;
-    void flush();
+    void draft.flush();
   }
 
   function hostOf(url: string): string {
@@ -459,7 +275,7 @@
   );
   const translationStale = $derived(
     translation?.reply
-      ? !canInsertTranslation(translation.reply.sourceBody, body)
+      ? !canInsertTranslation(translation.reply.sourceBody, draft.body)
       : false,
   );
 
@@ -468,31 +284,16 @@
     if (insertingTranslation) return;
     const current = store.ai.translate;
     if (!current?.reply) return;
-    if (!canInsertTranslation(current.reply.sourceBody, body)) return;
+    if (!canInsertTranslation(current.reply.sourceBody, draft.body)) return;
     insertingTranslation = true;
     try {
-      const flushed = await flush();
+      const flushed = await draft.flush();
       if (!flushed) return;
       // Re-verify the user did not type while waiting for flush.
-      if (!canInsertTranslation(current.reply.sourceBody, body)) return;
-      const merged = current.reply.body;
-      const run = queue.then(async () => {
-        const previousSaved = saved;
-        saved = merged;
-        const result = await saveNote(record.relPath, { body: merged });
-        if (!result) {
-          saved = previousSaved;
-          saveFailed = true;
-          return false;
-        }
-        saveFailed = false;
-        body = result.record.body;
-        saved = result.record.body;
-        return true;
-      });
-      queue = run;
-      if (!(await run)) return;
-      if (previewing) previewHtml = await buildPreviewHtml();
+      if (!canInsertTranslation(current.reply.sourceBody, draft.body)) return;
+      // The merged body goes through the same queue, so it can never overtake
+      // a pending autosave of the text it replaced.
+      if (!(await draft.write(current.reply.body))) return;
       dismissTranslation();
     } finally {
       insertingTranslation = false;
@@ -502,13 +303,13 @@
   onMount(() => {
     // Collapsing from the backend awaits this so the debounced save lands and
     // an abandoned blank note is discarded before the window shrinks.
-    registerEditorFlush(flushAndDiscard);
+    registerEditorFlush(flushForCaller);
     textarea?.focus();
     if (textarea) {
       detachPaste = attachPasteHandler(
         textarea,
         record.relPath,
-        () => void flush(),
+        () => void draft.flush(),
         {
           onPendingChange: (pending) => {
             pendingPasteCount = Math.max(0, pendingPasteCount + (pending ? 1 : -1));
@@ -519,13 +320,11 @@
         },
       );
     }
-    document.addEventListener("visibilitychange", onVisibilityChange);
   });
 
   onDestroy(() => {
     detachPaste?.();
     registerEditorFlush(null);
-    document.removeEventListener("visibilitychange", onVisibilityChange);
     if (!flushedOnExit) {
       void flushAndDiscard();
     }
@@ -572,17 +371,29 @@
       ‹ {t("noteEditor.back")}
     </button>
     <div class="bar-right">
-      {#if saveFailed}
+      {#if draft.saveFailed}
         <button
           type="button"
           class="retry-save"
-          onclick={() => void flush()}
+          onclick={() => void draft.flush()}
         >
           {t("noteEditor.saveFailed")} · {t("noteEditor.retrySave")}
         </button>
       {:else}
-        <span class="state">{saving ? t("noteEditor.saving") : t("noteEditor.autoSave")}</span>
+        <span class="state">
+          {draft.saving ? t("noteEditor.saving") : t("noteEditor.autoSave")}
+        </span>
       {/if}
+      <button
+        type="button"
+        class="preview-toggle"
+        title={t("noteEditor.openWork")}
+        aria-label={t("noteEditor.openWork")}
+        disabled={suspended}
+        onclick={() => void openWorkWindow(record.relPath)}
+      >
+        ⤢
+      </button>
       <button
         type="button"
         class="preview-toggle"
@@ -607,7 +418,7 @@
               type="button"
               class="more-item"
               role="menuitem"
-              disabled={previewing}
+              disabled={previewing || suspended}
               title={t("noteEditor.todoHint")}
               onclick={() => {
                 moreOpen = false;
@@ -648,16 +459,33 @@
     </div>
   {/if}
 
-  {#if externalBody !== null}
+  {#if suspended}
+    <div class="ai-bar work-bar">
+      <span class="ai-text">{t("noteEditor.inWorkWindow")}</span>
+      <button
+        type="button"
+        class="ai-action"
+        onclick={() => void openWorkWindow(record.relPath)}
+      >
+        {t("noteEditor.focusWork")}
+      </button>
+    </div>
+  {/if}
+
+  {#if draft.externalBody !== null}
     <div class="ai-bar conflict-bar" role="alert">
       <span class="ai-text">{t("noteEditor.externalChanged")}</span>
-      <button type="button" class="ai-action" onclick={() => void acceptExternal()}>
+      <button type="button" class="ai-action" onclick={() => void draft.acceptExternal()}>
         {t("noteEditor.useExternal")}
       </button>
-      <button type="button" class="ai-action" onclick={() => void keepLocalOverExternal()}>
+      <button
+        type="button"
+        class="ai-action"
+        onclick={() => void draft.keepLocalOverExternal()}
+      >
         {t("noteEditor.keepMine")}
       </button>
-      <button type="button" class="ai-action" onclick={() => void saveLocalAsCopy()}>
+      <button type="button" class="ai-action" onclick={() => void draft.saveLocalAsCopy()}>
         {t("noteEditor.saveCopy")}
       </button>
     </div>
@@ -929,8 +757,10 @@
   <textarea
     class="body"
     class:hidden={previewing}
+    class:suspended
     bind:this={textarea}
-    bind:value={body}
+    bind:value={draft.body}
+    readonly={suspended}
     onpaste={onPaste}
     onkeydown={onBodyKeyDown}
     placeholder={t("noteEditor.bodyPlaceholder")}
@@ -938,7 +768,7 @@
   ></textarea>
 
   {#if previewing}
-    <div class="preview" bind:this={previewEl} use:previewLinks>{@html previewHtml}</div>
+    <div class="preview" use:previewLinks>{@html previewHtml}</div>
   {/if}
 
   <div class="foot">{t("noteEditor.updated")} {formatCardTime(record.note.updated, new Date())}</div>
@@ -1329,6 +1159,23 @@
 
   .body.hidden {
     display: none;
+  }
+
+  /* The work window owns this note: the panel keeps its caret and scroll
+     position but not a second keyboard. */
+  .body.suspended {
+    background: var(--panel);
+    color: var(--muted-foreground);
+    cursor: default;
+  }
+
+  .body.suspended:focus {
+    border-color: var(--input);
+    box-shadow: none;
+  }
+
+  .work-bar {
+    background: color-mix(in oklab, var(--primary) 12%, var(--card));
   }
 
   .preview {
