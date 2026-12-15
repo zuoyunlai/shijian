@@ -17,6 +17,7 @@ describe("summaryRuns", () => {
     expect(
       plain("# 标题\n> **重点** *斜体* ~~删除~~ hello ![图](x.png)"),
     ).toBe("标题 重点 斜体 删除 hello");
+    expect(plain("__粗体__ 和 ___都是___")).toBe("粗体 和 都是");
   });
 
   it("keeps link text and keeps URLs out of the summary", () => {

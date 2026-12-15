@@ -47,6 +47,8 @@ const HTML_TAG_RE =
 const INLINE_CODE_RE = /`+([^`\n]*)`+/g;
 const BOLD_ITALIC_RE = /\*\*\*([^*\n]+)\*\*\*/g;
 const BOLD_RE = /\*\*([^*\n]+)\*\*/g;
+const BOLD_ITALIC_UNDERSCORE_RE = /___([^_\n]+)___/g;
+const BOLD_UNDERSCORE_RE = /__([^_\n]+)__/g;
 // Emphasis cannot open or close on whitespace, and `*` / `_` must not touch a
 // word character: `2 * 3 * 4` and `snake_case` are left exactly as written.
 const ITALIC_STAR_RE = /(^|[^\w*])\*(?!\s)([^*\n]*?[^\s*])\*(?![\w*])/g;
@@ -71,6 +73,8 @@ function stripInline(text: string): string {
     .replace(INLINE_CODE_RE, "$1")
     .replace(BOLD_ITALIC_RE, "$1")
     .replace(BOLD_RE, "$1")
+    .replace(BOLD_ITALIC_UNDERSCORE_RE, "$1")
+    .replace(BOLD_UNDERSCORE_RE, "$1")
     .replace(ITALIC_STAR_RE, "$1$2")
     .replace(ITALIC_UNDERSCORE_RE, "$1$2")
     .replace(STRIKETHROUGH_RE, "$1")
