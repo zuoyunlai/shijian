@@ -25,12 +25,14 @@ mod content;
 mod inbox;
 mod indexing;
 mod notes;
+mod review;
 mod search;
 pub mod time;
 mod trash;
 mod vault_ops;
 
 pub use inbox::{INBOX_STABLE_AGE, InboxImportReport, LanCapture};
+pub use review::ReviewDigest;
 #[cfg(test)]
 mod tests;
 

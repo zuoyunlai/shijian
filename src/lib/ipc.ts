@@ -75,6 +75,55 @@ export interface NotePage {
   total: number;
 }
 
+/** One note captured today, as the daily review sees it. */
+export interface ReviewCaptured {
+  relPath: string;
+  /** First line only; empty while an encrypted note is locked. */
+  preview: string;
+  category: string;
+  created: string;
+  updated: string;
+  encrypted: boolean;
+  /** Encrypted and the vault is locked: show the mask, never text. */
+  locked: boolean;
+  /** Filed as a secret without being encrypted: the body is withheld here. */
+  secretMasked: boolean;
+  pinned: boolean;
+  categoryOverride?: string | null;
+}
+
+/** One unchecked task aggregated across notes. */
+export interface ReviewTodo {
+  relPath: string;
+  /** Task position in the note body, using the todo view's numbering. */
+  taskIndex: number;
+  text: string;
+  updated: string;
+}
+
+/** One dormant note offered for a revisit. */
+export interface ReviewOlder {
+  relPath: string;
+  preview: string;
+  category: string;
+  created: string;
+  updated: string;
+  pinned: boolean;
+  categoryOverride?: string | null;
+}
+
+/**
+ * The daily review. Built by the backend from local rules only: no AI, no
+ * network, and no full bodies (only a capped preview line per note).
+ */
+export interface ReviewDigest {
+  /** Local day (`YYYY-MM-DD`) the digest was built for. */
+  day: string;
+  captured: ReviewCaptured[];
+  todos: ReviewTodo[];
+  older: ReviewOlder[];
+}
+
 /** Whether a master password is configured and whether the vault is unlocked. */
 export interface VaultStatus {
   configured: boolean;
@@ -464,6 +513,18 @@ export function searchNotes(query: string): Promise<NoteRecord[]> {
   return invoke<NoteRecord[]>("search_notes", { query });
 }
 
+/**
+ * Today's review: what was captured, open todos and dormant notes. Aggregated
+ * in the backend so it never assumes the first list page is the whole library.
+ */
+export function reviewDigest(): Promise<ReviewDigest> {
+  return invoke<ReviewDigest>("review_digest");
+}
+
+/** Records notes opened from the review so they are not offered again. */
+export function reviewMarkOpened(relPaths: string[]): Promise<void> {
+  return invoke<void>("review_mark_opened", { relPaths });
+}
 export function duplicateGroups(): Promise<DuplicateGroup[]> {
   return invoke<DuplicateGroup[]>("duplicate_groups");
 }

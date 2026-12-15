@@ -724,6 +724,8 @@ pub fn run() {
             commands::restore_note,
             commands::purge_trash_entry,
             commands::search_notes,
+            commands::review_digest,
+            commands::review_mark_opened,
             commands::duplicate_groups,
             commands::vault_status,
             commands::vault_set_password,

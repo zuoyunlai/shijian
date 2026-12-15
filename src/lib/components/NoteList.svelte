@@ -1,11 +1,14 @@
 <script lang="ts">
   import NoteCard from "./NoteCard.svelte";
+  import ReviewCard from "./ReviewCard.svelte";
   import Timeline from "./Timeline.svelte";
   import TodoView from "./TodoView.svelte";
   import {
     ensureAllSummaries,
     ensureTodoNotes,
+    invalidateReview,
     loadMoreNotes,
+    loadReviewDigest,
     openNote,
     rebuildIndexNow,
     refreshHealth,
@@ -16,6 +19,7 @@
   } from "#lib/stores.svelte.ts";
   import type { CategoryFilter } from "#lib/stores.svelte.ts";
   import { t } from "#lib/i18n.svelte.ts";
+  import { hasReviewContent, localDayKey } from "#lib/review.ts";
   import { heightsFor, offsetsFor, rangeFor } from "#lib/virtual.ts";
 
   /**
@@ -65,6 +69,43 @@
   const scanError = $derived(store.health?.scanError ?? null);
   /** Readable encrypted files that the current vault key cannot open. */
   const undecryptable = $derived(store.health?.undecryptable ?? 0);
+
+  /**
+   * The daily review card: shown at the top of the card flow, hidden while
+   * searching or on the timeline/todo views, and gone for the rest of the
+   * local day once dismissed with "稍后再看".
+   */
+  const reviewDay = localDayKey();
+  const reviewVisible = $derived(
+    !searching &&
+      store.view === "list" &&
+      store.review !== null &&
+      store.reviewDismissedDay !== reviewDay &&
+      hasReviewContent(store.review),
+  );
+
+  // The digest is loaded on the first expansion of the session (this component
+  // is only mounted while the panel is open and the list is showing). A digest
+  // built before midnight belongs to yesterday and is rebuilt.
+  $effect(() => {
+    if (searching || store.view !== "list") return;
+    const day = store.review?.day ?? "";
+    if (day && day !== reviewDay) {
+      invalidateReview();
+      void loadReviewDigest();
+      return;
+    }
+    if (store.review !== null || store.reviewLoading) return;
+    if (store.reviewDismissedDay === reviewDay) return;
+    void loadReviewDigest();
+  });
+
+  /** Collapsing or acting on the review card changes the list's offset. */
+  function syncListTop(): void {
+    requestAnimationFrame(() => {
+      listTop = listEl?.offsetTop ?? 0;
+    });
+  }
 
   // --- windowing state -----------------------------------------------------
   /** Measured card heights, keyed by note path (heights change with content). */
@@ -224,6 +265,9 @@
   </div>
 
   <div class="scroll" bind:this={scrollEl} onscroll={onScroll}>
+    {#if reviewVisible && store.review !== null}
+      <ReviewCard digest={store.review} onlayout={syncListTop} />
+    {/if}
     {#if searching && store.semanticUsed}
       <p class="semantic-hint">{t("search.semantic")}</p>
     {/if}

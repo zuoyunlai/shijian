@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS notes(
   encrypted INTEGER NOT NULL DEFAULT 0, excerpt INTEGER NOT NULL DEFAULT 0,
   category_override TEXT);
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated DESC);
+CREATE INDEX IF NOT EXISTS idx_notes_created ON notes(created DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_hash ON notes(content_hash);
 CREATE INDEX IF NOT EXISTS idx_notes_id ON notes(id);
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(path UNINDEXED, body, source_title, tokenize='trigram');
@@ -31,6 +32,8 @@ CREATE TABLE IF NOT EXISTS note_vectors(
   path TEXT PRIMARY KEY, model_key TEXT NOT NULL, dim INTEGER NOT NULL,
   vector BLOB NOT NULL, updated TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_vectors_model ON note_vectors(model_key);
+CREATE TABLE IF NOT EXISTS review_opened(
+  path TEXT PRIMARY KEY, opened_at TEXT NOT NULL);
 ";
 
 /// Columns selected for every `IndexedNote` query; `n` is the `notes` alias.
@@ -228,6 +231,7 @@ impl Index {
         tx.execute("DELETE FROM notes_fts WHERE path = ?1", params![rel])?;
         tx.execute("DELETE FROM notes WHERE path = ?1", params![rel])?;
         tx.execute("DELETE FROM note_vectors WHERE path = ?1", params![rel])?;
+        tx.execute("DELETE FROM review_opened WHERE path = ?1", params![rel])?;
         tx.commit()?;
         self.invalidate_ann();
         Ok(())
@@ -296,13 +300,26 @@ impl Index {
                 ],
             )?;
         }
-        tx.commit()
+        tx.commit()?;
+        // A note that no longer exists must not keep its "seen in review"
+        // mark forever; otherwise the table grows without bound. This is a
+        // separate statement because `commit` consumes the transaction.
+        if let Err(err) = self.conn.execute(
+            "DELETE FROM review_opened WHERE path NOT IN (SELECT path FROM notes)",
+            [],
+        ) {
+            eprintln!("回顾打开记录清理失败: {err}");
+        }
+        Ok(())
     }
 
     fn try_clear(&self) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM notes_fts", [])?;
         tx.execute("DELETE FROM notes", [])?;
+        // The index file is shared across data roots; "opened in review" only
+        // means something for the library it was recorded in.
+        tx.execute("DELETE FROM review_opened", [])?;
         tx.commit()
     }
 
@@ -617,6 +634,77 @@ impl Index {
             &format!("SELECT {SELECT_COLUMNS} FROM notes n ORDER BY n.updated DESC, n.path ASC"),
             [],
         )
+    }
+
+    /// Notes created in `[from, to)`, newest first.
+    ///
+    /// The bounds are UTC instants (the stored format); callers turn the local
+    /// "today" into them, so a +08:00 user before 08:00 is not handed the
+    /// previous UTC day.
+    pub fn list_created_between(&self, from: &str, to: &str, limit: usize) -> Vec<IndexedNote> {
+        self.query_notes(
+            &format!(
+                "SELECT {SELECT_COLUMNS} FROM notes n \
+                 WHERE n.created >= ?1 AND n.created < ?2 \
+                 ORDER BY n.created DESC, n.path ASC LIMIT ?3"
+            ),
+            params![from, to, limit as i64],
+        )
+    }
+
+    /// Dormant notes for the daily review: plaintext, not a secret category,
+    /// untouched since `before`, never opened from a review, in random order.
+    ///
+    /// Random rather than "oldest first" on purpose: the same unloved notes
+    /// every day would be a punishment, not a revisit.
+    pub fn list_review_dormant(&self, before: &str, limit: usize) -> Vec<IndexedNote> {
+        self.query_notes(
+            &format!(
+                "SELECT {SELECT_COLUMNS} FROM notes n \
+                 WHERE n.encrypted = 0 AND n.secret = 0 AND n.category <> 'secret' \
+                   AND n.updated < ?1 AND trim(n.body) <> '' \
+                   AND n.path NOT IN (SELECT path FROM review_opened) \
+                 ORDER BY RANDOM() LIMIT ?2"
+            ),
+            params![before, limit as i64],
+        )
+    }
+
+    /// Streams plaintext notes, newest-updated first, for aggregations that
+    /// must not build the whole library in memory. `visit` returns `false` to
+    /// stop early.
+    ///
+    /// Encrypted bodies are not in SQLite, so those rows are skipped: the
+    /// review never shows a body it could not read.
+    pub fn for_each_plain_note(
+        &self,
+        mut visit: impl FnMut(&str, &str, &str) -> bool,
+    ) -> rusqlite::Result<()> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path, updated, body FROM notes \
+             WHERE encrypted = 0 ORDER BY updated DESC, path ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            let updated: String = row.get(1)?;
+            let body: String = row.get(2)?;
+            if !visit(&path, &updated, &body) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Remembers that `rel` was opened from the daily review, so it is not
+    /// offered again as a dormant note.
+    pub fn mark_review_opened(&self, rel: &str, at: &str) {
+        if let Err(err) = self.conn.execute(
+            "INSERT OR REPLACE INTO review_opened(path, opened_at) VALUES (?1, ?2)",
+            params![rel, at],
+        ) {
+            eprintln!("回顾打开记录写入失败: {err}");
+        }
     }
 
     /// Substring search. Queries of 3+ chars use the FTS5 trigram index (wrapped

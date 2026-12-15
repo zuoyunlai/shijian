@@ -1,0 +1,46 @@
+// Daily review helpers: the local "once a day" boundary and card visibility.
+
+/** Local storage key holding the day the review card was dismissed. */
+const DISMISS_KEY = "suishouji.review.dismissed";
+
+/**
+ * Local calendar day key (`YYYY-MM-DD`).
+ *
+ * Never `toISOString()`: that is UTC, so a +08:00 user before 08:00 would get
+ * yesterday's key and the once-a-day gate would reopen the card. The backend
+ * computes its own local day the same way (see `core/time.rs`).
+ */
+export function localDayKey(date = new Date()): string {
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** The day the review card was last dismissed, or `""` when it never was. */
+export function dismissedReviewDay(): string {
+  try {
+    return localStorage.getItem(DISMISS_KEY) ?? "";
+  } catch {
+    // Private mode / storage disabled: simply show the card.
+    return "";
+  }
+}
+
+/** Hide the review card for the rest of `date`'s local day; returns that day. */
+export function dismissReviewForDay(date = new Date()): string {
+  const key = localDayKey(date);
+  try {
+    localStorage.setItem(DISMISS_KEY, key);
+  } catch {
+    // Best effort: the card reappears next time, nothing is lost.
+  }
+  return key;
+}
+
+/** Whether the digest has anything worth showing a card for. */
+export function hasReviewContent(digest: {
+  captured: unknown[];
+  todos: unknown[];
+  older: unknown[];
+}): boolean {
+  return digest.captured.length + digest.todos.length + digest.older.length > 0;
+}

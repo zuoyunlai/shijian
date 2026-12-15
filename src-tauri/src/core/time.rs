@@ -15,7 +15,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::fmt::temporal::DateTimePrinter;
+use jiff::tz::TimeZone;
 
 /// Millisecond precision on purpose: see the module comment.
 const PRINTER: DateTimePrinter = DateTimePrinter::new().precision(Some(3));
@@ -23,6 +25,49 @@ const PRINTER: DateTimePrinter = DateTimePrinter::new().precision(Some(3));
 /// The current instant, as the stored timestamp format.
 pub fn now_rfc3339() -> String {
     stamp(Timestamp::now())
+}
+
+/// Formats any instant in the stored UTC format.
+pub fn rfc3339(timestamp: Timestamp) -> String {
+    stamp(timestamp)
+}
+
+/// A local calendar day and the UTC instants that bound it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalDay {
+    /// `YYYY-MM-DD` in the given zone.
+    pub key: String,
+    /// First instant of the day, in the stored UTC format (inclusive).
+    pub start: String,
+    /// First instant of the next day (exclusive).
+    pub end: String,
+}
+
+/// The local calendar day that contains `now`.
+///
+/// Stored timestamps are UTC, but "today" is a local-day question: at 08:00
+/// local in +08:00 the UTC date is still the previous day, so truncating the
+/// stored string would put the review a day behind. The conversion is explicit
+/// through the zone so both sides of the boundary agree.
+pub fn local_day(now: Timestamp, tz: &TimeZone) -> Option<LocalDay> {
+    bounds(now.to_zoned_datetime(tz.clone()).date(), tz)
+}
+
+fn bounds(date: Date, tz: &TimeZone) -> Option<LocalDay> {
+    // `to_zoned_datetime` resolves midnight in the zone (a forward transition
+    // may skip it), which is why the bounds are not computed as now ± 24h.
+    let start = date.to_zoned_datetime(tz.clone()).ok()?.timestamp();
+    let end = date
+        .tomorrow()
+        .ok()?
+        .to_zoned_datetime(tz.clone())
+        .ok()?
+        .timestamp();
+    Some(LocalDay {
+        key: date.to_string(),
+        start: stamp(start),
+        end: stamp(end),
+    })
 }
 
 /// A stored-format timestamp for an instant given in epoch milliseconds.
@@ -99,5 +144,30 @@ mod tests {
             rfc3339_from_system_time(before_epoch),
             "1970-01-01T00:00:00.000Z"
         );
+    }
+
+    /// "Today" is a local-day question, not a UTC one.
+    ///
+    /// 2026-12-14T23:30:00Z is 07:30 on the 15th in +08:00. Truncating the
+    /// stored string would call it the 14th and show yesterday's notes.
+    #[test]
+    fn local_day_uses_the_zone_boundary() {
+        let tz = jiff::tz::offset(8).to_time_zone();
+        let now = "2026-12-14T23:30:00Z".parse::<Timestamp>().unwrap();
+        let day = local_day(now, &tz).unwrap();
+        assert_eq!(day.key, "2026-12-15");
+        assert_eq!(day.start, "2026-12-14T16:00:00.000Z");
+        assert_eq!(day.end, "2026-12-15T16:00:00.000Z");
+    }
+
+    /// A UTC-negative zone sees the opposite offset: 01:00Z is still the 14th.
+    #[test]
+    fn local_day_handles_negative_offsets() {
+        let tz = jiff::tz::offset(-5).to_time_zone();
+        let now = "2026-12-15T01:00:00Z".parse::<Timestamp>().unwrap();
+        let day = local_day(now, &tz).unwrap();
+        assert_eq!(day.key, "2026-12-14");
+        assert_eq!(day.start, "2026-12-14T05:00:00.000Z");
+        assert_eq!(day.end, "2026-12-15T05:00:00.000Z");
     }
 }

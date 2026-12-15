@@ -7,8 +7,8 @@ use tauri::{Emitter, Manager, State};
 
 use crate::AppState;
 use crate::core::{
-    BatchResult, NotePage, NotePatch, NoteRecord, SaveResult, ScanHealthDto, ScanResult,
-    TrashEntryDto, VaultStatus,
+    BatchResult, NotePage, NotePatch, NoteRecord, ReviewDigest, SaveResult, ScanHealthDto,
+    ScanResult, TrashEntryDto, VaultStatus,
 };
 use crate::index::DuplicateGroup;
 use crate::settings::{self, AppSettings};
@@ -260,6 +260,26 @@ pub async fn purge_trash_entry(app: tauri::AppHandle, trash_name: String) -> Res
 #[tauri::command]
 pub async fn search_notes(app: tauri::AppHandle, query: String) -> Vec<NoteRecord> {
     run_blocking(app, move |state| crate::lock(&state.core).search(&query)).await
+}
+
+/// 每日回顾：今天新增、未完成待办、沉睡便签，全部由本地规则聚合。
+///
+/// Returns lightweight rows (metadata plus one preview line), never full
+/// bodies, and goes through the index instead of assuming the first page of
+/// the list is the whole library.
+#[tauri::command]
+pub async fn review_digest(app: tauri::AppHandle) -> ReviewDigest {
+    run_blocking(app, |state| crate::lock(&state.core).review_digest()).await
+}
+
+/// Records notes opened from the review so they are not offered as "old news"
+/// again.
+#[tauri::command]
+pub async fn review_mark_opened(app: tauri::AppHandle, rel_paths: Vec<String>) {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core).mark_review_opened(&rel_paths);
+    })
+    .await
 }
 
 /// 保险箱状态：是否存在密码、是否已解锁。

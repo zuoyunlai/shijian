@@ -24,6 +24,7 @@ import type {
   NoteSummary,
   OrganizeReply,
   PaletteId,
+  ReviewDigest,
   SaveResult,
   ScanHealth,
   ScanResult,
@@ -31,6 +32,7 @@ import type {
   TranslateReply,
   VaultStatus,
 } from "./ipc";
+import { dismissedReviewDay } from "./review";
 
 export type PanelView = "list" | "timeline" | "todo";
 export type PanelScreen = "notes" | "settings" | "ai";
@@ -103,6 +105,15 @@ export const store = $state({
   duplicateBanner: null as { relPath: string; duplicate: DuplicateInfo } | null,
   /** Vault state (`null` until the first status read). */
   vaultStatus: null as VaultStatus | null,
+  /**
+   * Today's review digest. Loaded once per session on the first expansion, so
+   * collapsing and reopening the panel does not rebuild it (the dormant block
+   * is random and would otherwise reshuffle).
+   */
+  review: null as ReviewDigest | null,
+  reviewLoading: false,
+  /** Local day the card was dismissed with "稍后再看"; `""` when never. */
+  reviewDismissedDay: dismissedReviewDay(),
   /**
    * When set, the unlock dialog is shown; `onSuccess` runs after a successful
    * unlock (e.g. opening the locked note the user clicked).

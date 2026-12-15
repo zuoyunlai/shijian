@@ -4,7 +4,7 @@
 import * as ipc from "./ipc";
 import { store, describeError, triggerSemanticUpdate } from "./store-state.svelte";
 import type { BatchResult, NoteRecord } from "./ipc";
-import { flushEditor, refreshNotes } from "./stores.svelte";
+import { flushEditor, invalidateReview, refreshNotes } from "./stores.svelte";
 import { refreshAiStatus, resetAi } from "./store-ai.svelte";
 
 export async function refreshVaultStatus(): Promise<void> {
@@ -29,6 +29,9 @@ async function refreshAfterVaultChange(): Promise<void> {
   await refreshVaultStatus();
   await refreshNotes();
   await refreshAiStatus();
+  // The review may hold previews of encrypted notes from the previous lock
+  // state; rebuild it with the current one.
+  invalidateReview();
 }
 
 export async function setMasterPassword(
@@ -173,6 +176,7 @@ export async function onVaultAutoLocked(): Promise<void> {
   store.searchResults = null;
   store.unlockPrompt = null;
   resetAi();
+  invalidateReview();
   await refreshVaultStatus();
   await refreshNotes();
 }
