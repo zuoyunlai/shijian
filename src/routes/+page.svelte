@@ -16,6 +16,7 @@
   import {
     collapsePanel,
     createNote,
+    describeError,
     editingNote,
     expandPanel,
     flushEditor,
@@ -142,7 +143,7 @@
         void understandCapture(record.relPath);
       }
     } catch (error) {
-      store.error = error instanceof Error ? error.message : String(error);
+      store.error = describeError(error);
     }
   }
 

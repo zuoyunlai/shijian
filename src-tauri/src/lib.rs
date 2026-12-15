@@ -307,6 +307,27 @@ fn show_and_emit(app: &AppHandle, event: &str) {
     let _ = app.emit(event, ());
 }
 
+/// 剪藏热键：先在前台应用里模拟复制当前选区，再滑出面板剪藏剪贴板。
+///
+/// 复制放在后台线程里，不阻塞事件循环；模拟按键若再次命中热键回调，会被
+/// `capture::selection::begin` 的闸门忽略。
+fn clip_selection_then_show(app: &AppHandle) {
+    if !crate::capture::selection::begin() {
+        return;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        crate::capture::selection::copy_foreground_selection();
+        let emitter = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            show_and_emit(&emitter, "new-note-from-clipboard-requested");
+        });
+        // 模拟按键可能在事件循环处理前再触发一次回调，稍后再放开闸门。
+        std::thread::sleep(std::time::Duration::from_millis(180));
+        crate::capture::selection::end();
+    });
+}
+
 /// Locks the vault once the user has been inactive for the configured delay,
 /// whether the panel is collapsed or expanded. Also receives OS lock/suspend
 /// events from `session`, which lock immediately.
@@ -653,12 +674,11 @@ pub fn run() {
                     // Both hotkeys share one handler, so the combination decides
                     // what happens. The settings hold the only copy of each
                     // combination; see `hotkey::is_clip_combo`.
-                    let event_name = if hotkey::is_clip_combo(app, shortcut) {
-                        "new-note-from-clipboard-requested"
+                    if hotkey::is_clip_combo(app, shortcut) {
+                        clip_selection_then_show(app);
                     } else {
-                        "new-note-requested"
-                    };
-                    show_and_emit(app, event_name);
+                        show_and_emit(app, "new-note-requested");
+                    }
                 })
                 .build(),
         )

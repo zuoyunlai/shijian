@@ -42,6 +42,8 @@ const PATTERNS: Array<[string, string]> = [
   ["创建数据目录失败", "error.dataDirFailed"],
   ["迁移便签失败", "error.migrationFailed"],
   ["写入剪贴板失败", "error.clipboardFailed"],
+  // 剪贴板插件（arboard）在剪贴板为空或只有图片/文件时抛出的原始英文错误。
+  ["clipboard contents were not available", "error.clipboardEmpty"],
   ["未知的分类", "error.badCategory"],
   ["不支持的加密算法", "error.badAlgorithm"],
   ["不支持的加密版本", "error.badAlgorithm"],

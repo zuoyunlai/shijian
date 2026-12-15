@@ -19,6 +19,16 @@ describe("describeBackendError", () => {
     expect(describeBackendError(raw)).toBe(raw);
   });
 
+  it("turns an empty clipboard plugin error into an actionable hint", () => {
+    const raw =
+      "The clipboard contents were not available in the requested format or the clipboard is empty.";
+    setLocale("zh");
+    expect(describeBackendError(raw)).toContain("Ctrl+C");
+    setLocale("en");
+    expect(describeBackendError(raw)).toContain("Ctrl+C");
+    setLocale("zh");
+  });
+
   it("follows the locale", () => {
     setLocale("zh");
     expect(describeBackendError("保险箱已锁定")).toBe(

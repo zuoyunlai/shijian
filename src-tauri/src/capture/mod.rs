@@ -5,6 +5,7 @@
 #[cfg(any(windows, test))]
 mod cfhtml;
 mod foreground;
+pub mod selection;
 
 #[cfg(windows)]
 pub use cfhtml::source_url_from_cf_html;
