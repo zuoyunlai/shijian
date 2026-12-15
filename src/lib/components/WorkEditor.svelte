@@ -8,9 +8,10 @@
 
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
-  import { onDestroy, onMount } from "svelte";
-  import { closeWorkWindow, resolveNoteLink, type NoteRecord } from "#lib/ipc.ts";
+  import { onDestroy, onMount, untrack } from "svelte";
+  import { closeWorkWindow, resolveNoteLink, type NotePatch, type NoteRecord } from "#lib/ipc.ts";
   import { NoteDraft } from "#lib/note-draft.svelte.ts";
+  import TagEditor from "./TagEditor.svelte";
   import {
     markdownPreview,
     renderNotePreview,
@@ -40,11 +41,37 @@
   } = $props();
 
   let pendingPasteCount = 0;
+
+  // Tags ride the same save queue as the body, so a tag edit can never overtake
+  // the body autosave. `pendingTags` is what the next save should store; `null`
+  // means "nothing to write".
+  let tags = $state<string[]>(untrack(() => record.note.tags ?? []));
+  let pendingTags: string[] | null = null;
+
   const draft = new NoteDraft({
     record: () => record,
-    onSaved: (result) => onrecord?.(result.record),
+    patch: () => {
+      const patch: NotePatch = {};
+      if (pendingTags !== null) patch.tags = pendingTags;
+      return patch;
+    },
+    onSaved: (result, patch) => {
+      onrecord?.(result.record);
+      if (patch.tags !== undefined) {
+        // The backend is authoritative: it trims, de-duplicates and caps.
+        tags = result.record.note.tags ?? [];
+        pendingTags = null;
+      }
+    },
     canDiscard: () => pendingPasteCount === 0,
   });
+
+  /** Queue a tag list for the next save; the editor shows it immediately. */
+  function applyTags(next: string[]): void {
+    pendingTags = next;
+    tags = next;
+    void draft.flush();
+  }
 
   let root: HTMLDivElement | undefined = $state();
   let panes: HTMLDivElement | undefined = $state();
@@ -369,6 +396,12 @@
     <p class="notice" role="alert">{t("workWindow.closeBlocked")}</p>
   {/if}
 
+  <!-- Tags belong to the note, not to one pane: keep them above the split so
+       they stay visible in both edit and preview layouts. -->
+  <div class="tag-bar">
+    <TagEditor tags={tags} onchange={applyTags} />
+  </div>
+
   {#if draft.externalBody !== null}
     <div class="conflict" role="alert">
       <span class="conflict-text">{t("noteEditor.externalChanged")}</span>
@@ -589,6 +622,10 @@
     /* The whole strip is the drag handle; the buttons inside it still click. */
     cursor: default;
     user-select: none;
+  }
+
+  .tag-bar {
+    padding: 0 0 var(--space-4);
   }
 
   .state,
