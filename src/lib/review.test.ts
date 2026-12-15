@@ -5,6 +5,8 @@ import {
   dismissReviewForDay,
   hasReviewContent,
   localDayKey,
+  rememberReviewExpanded,
+  reviewExpandedForDay,
 } from "./review";
 
 describe("localDayKey", () => {
@@ -28,6 +30,26 @@ describe("dismissal", () => {
     expect(dismissedReviewDay()).toBe("2026-12-15");
     // A new local day is a different key, so the card comes back.
     expect(dismissedReviewDay()).not.toBe(localDayKey(new Date(2026, 11, 16, 9, 0)));
+  });
+});
+
+describe("expansion", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it("is collapsed by default and remembers only today's expansion", () => {
+    const today = new Date(2026, 11, 15, 9, 0);
+    const tomorrow = new Date(2026, 11, 16, 9, 0);
+    expect(reviewExpandedForDay(today)).toBe(false);
+    rememberReviewExpanded(true, today);
+    expect(localStorage.getItem("suishouji.review.expanded")).toBe("2026-12-15");
+    expect(reviewExpandedForDay(today)).toBe(true);
+    // A new local day forgets the expansion and returns to collapsed.
+    expect(reviewExpandedForDay(tomorrow)).toBe(false);
+    // Collapsing clears the stored day too.
+    rememberReviewExpanded(false, today);
+    expect(reviewExpandedForDay(today)).toBe(false);
   });
 });
 

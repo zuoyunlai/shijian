@@ -8,6 +8,10 @@
   import { formatCardTime } from "#lib/format.ts";
   import { summaryRuns } from "#lib/summary.ts";
   import {
+    rememberReviewExpanded,
+    reviewExpandedForDay,
+  } from "#lib/review.ts";
+  import {
     completeReviewTodo,
     dismissReview,
     openReviewNote,
@@ -42,11 +46,27 @@
   ];
 
   const now = new Date();
-  let collapsed = $state(false);
+  /** Collapsed is the default; only an explicit expansion lasts the day. */
+  let collapsed = $state(!reviewExpandedForDay());
   /** `relPath` whose light actions (pin / category) are expanded. */
   let menuFor = $state<string | null>(null);
   /** One action at a time; holds a prefixed key so rows disable themselves. */
   let busyKey = $state<string | null>(null);
+
+  /** The collapsed header's one-line digest, counted from the loaded digest. */
+  const summary = $derived.by(() => {
+    const parts: string[] = [];
+    if (digest.captured.length > 0) {
+      parts.push(t("review.summaryCaptured", digest.captured.length));
+    }
+    if (digest.todos.length > 0) {
+      parts.push(t("review.summaryTodos", digest.todos.length));
+    }
+    if (digest.older.length > 0) {
+      parts.push(t("review.summaryOlder", digest.older.length));
+    }
+    return parts.join(" · ");
+  });
 
   function itemKey(relPath: string): string {
     return `item:${relPath}`;
@@ -69,6 +89,7 @@
 
   function toggleCollapsed(): void {
     collapsed = !collapsed;
+    rememberReviewExpanded(!collapsed);
     relayout();
   }
 
@@ -217,7 +238,7 @@
   </li>
 {/snippet}
 
-<section class="review" aria-label={t("review.title")}>
+<section class="review" class:collapsed aria-label={t("review.title")}>
   <div class="head">
     <button
       type="button"
@@ -227,7 +248,11 @@
       onclick={toggleCollapsed}
     >
       <span class="name">{t("review.title")}</span>
-      <span class="day">{digest.day}</span>
+      {#if collapsed}
+        <span class="summary">{summary}</span>
+      {:else}
+        <span class="day">{digest.day}</span>
+      {/if}
       <svg
         class="chev"
         class:up={collapsed}
@@ -308,6 +333,11 @@
     background: var(--card);
   }
 
+  /* Collapsed, the card is a single header line above the list. */
+  .review.collapsed {
+    padding: var(--space-3) var(--space-4);
+  }
+
   .head {
     display: flex;
     align-items: center;
@@ -332,8 +362,21 @@
   }
 
   .name {
+    flex: none;
     font-size: var(--text-md);
     font-weight: 600;
+    white-space: nowrap;
+  }
+
+  /* The counts are the only thing that may give way on a 360px panel. */
+  .summary {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   .day {

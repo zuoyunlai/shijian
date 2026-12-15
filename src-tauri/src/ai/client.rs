@@ -1,5 +1,7 @@
 //! OpenAI 兼容的 `/chat/completions` 客户端：请求构造、回复解析与 HTTP 调用。
 
+use serde::de::{self, Deserializer};
+use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -9,7 +11,172 @@ use super::config::normalize_base_url;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
-    pub content: String,
+    pub content: MessageContent,
+}
+
+impl ChatMessage {
+    /// 纯文本消息。
+    pub fn text(role: &str, content: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            content: MessageContent::Text(content.into()),
+        }
+    }
+}
+
+/// 消息内容：纯文本，或 `text` / `image_url` 内容块。
+///
+/// 没有图片时序列化成**字符串**，与以前逐字节一致：所有纯文本路径（整理、
+/// 待办、翻译、联网、测试连接、前端发来的历史）都不必为图片改动付出回归风险。
+/// 只有真的要带图时才变成内容块数组。
+#[derive(Clone, Debug, PartialEq)]
+pub enum MessageContent {
+    Text(String),
+    Parts(Vec<ContentPart>),
+}
+
+/// 一个内容块。请求方向只需要文本与图片两种。
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContentPart {
+    Text(String),
+    /// 图片地址：`data:` URL，或智谱要求的裸 base64。
+    Image(String),
+}
+
+impl From<String> for MessageContent {
+    fn from(text: String) -> Self {
+        MessageContent::Text(text)
+    }
+}
+
+impl From<&str> for MessageContent {
+    fn from(text: &str) -> Self {
+        MessageContent::Text(text.to_string())
+    }
+}
+
+impl MessageContent {
+    /// 所有文本块拼成的正文；图片块不参与。
+    ///
+    /// 联网预检索要拿最后一条用户消息的正文当查询词，而带图的消息是数组
+    /// 形式，不能只按字符串取。
+    pub fn plain_text(&self) -> String {
+        match self {
+            MessageContent::Text(text) => text.clone(),
+            MessageContent::Parts(parts) => parts
+                .iter()
+                .filter_map(|part| match part {
+                    ContentPart::Text(text) => Some(text.as_str()),
+                    ContentPart::Image(_) => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// 正文字符数（图片块不计）。
+    pub fn chars(&self) -> usize {
+        match self {
+            MessageContent::Text(text) => text.chars().count(),
+            MessageContent::Parts(parts) => parts
+                .iter()
+                .map(|part| match part {
+                    ContentPart::Text(text) => text.chars().count(),
+                    ContentPart::Image(_) => 0,
+                })
+                .sum(),
+        }
+    }
+
+    /// 图片块数。
+    pub fn image_count(&self) -> usize {
+        match self {
+            MessageContent::Text(_) => 0,
+            MessageContent::Parts(parts) => parts
+                .iter()
+                .filter(|part| matches!(part, ContentPart::Image(_)))
+                .count(),
+        }
+    }
+
+    /// 图片载荷的字节数：base64 的长度就是请求体多出来的体积。
+    pub fn image_bytes(&self) -> usize {
+        match self {
+            MessageContent::Text(_) => 0,
+            MessageContent::Parts(parts) => parts
+                .iter()
+                .map(|part| match part {
+                    ContentPart::Text(_) => 0,
+                    ContentPart::Image(url) => url.len(),
+                })
+                .sum(),
+        }
+    }
+
+    /// 追加图片块；纯文本消息就地升级成内容块数组。
+    pub fn push_images(&mut self, urls: &[String]) {
+        if urls.is_empty() {
+            return;
+        }
+        let mut parts: Vec<ContentPart> = match self {
+            MessageContent::Text(text) => {
+                let text = std::mem::take(text);
+                if text.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![ContentPart::Text(text)]
+                }
+            }
+            MessageContent::Parts(parts) => std::mem::take(parts),
+        };
+        parts.extend(urls.iter().cloned().map(ContentPart::Image));
+        *self = MessageContent::Parts(parts);
+    }
+}
+
+impl Serialize for MessageContent {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            MessageContent::Text(text) => serializer.serialize_str(text),
+            MessageContent::Parts(parts) => parts.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MessageContent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value {
+            serde_json::Value::String(text) => Ok(MessageContent::Text(text)),
+            // The frontend only ever sends strings; the array form exists so a
+            // request we built ourselves round-trips (and so tests can read it
+            // back). Unknown block types are dropped rather than fatal.
+            serde_json::Value::Array(items) => Ok(MessageContent::Parts(
+                items
+                    .iter()
+                    .filter_map(|item| match item.get("type")?.as_str()? {
+                        "text" => Some(ContentPart::Text(item.get("text")?.as_str()?.into())),
+                        "image_url" => Some(ContentPart::Image(
+                            item.get("image_url")?.get("url")?.as_str()?.into(),
+                        )),
+                        _ => None,
+                    })
+                    .collect(),
+            )),
+            _ => Err(de::Error::custom("content 必须是字符串或内容块数组")),
+        }
+    }
+}
+
+impl Serialize for ContentPart {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let value = match self {
+            ContentPart::Text(text) => serde_json::json!({"type": "text", "text": text}),
+            ContentPart::Image(url) => {
+                serde_json::json!({"type": "image_url", "image_url": {"url": url}})
+            }
+        };
+        value.serialize(serializer)
+    }
 }
 
 /// 令牌用量；服务商不返回 `usage` 时整体为 `None`。
@@ -130,16 +297,14 @@ pub fn parse_reply(body: &str) -> Result<ChatReply, AiError> {
             .unwrap_or("未知错误");
         return Err(AiError::ServerError(super::http::redact_secrets(message)));
     }
-    let message = value
-        .get("choices")
-        .and_then(|choices| choices.get(0))
-        .and_then(|choice| choice.get("message"));
+    let choice = value.get("choices").and_then(|choices| choices.get(0));
+    let message = choice.and_then(|choice| choice.get("message"));
     let content = message
         .and_then(|message| message.get("content"))
         .and_then(|content| content.as_str())
         .map(str::to_string)
         .filter(|text| !text.trim().is_empty())
-        .ok_or_else(|| AiError::Parse(INVALID_REPLY.into()))?;
+        .ok_or_else(|| AiError::Parse(empty_content_reason(choice, message)))?;
     let citations = message
         .and_then(|message| message.get("annotations"))
         .and_then(|annotations| annotations.as_array())
@@ -186,6 +351,35 @@ pub fn parse_reply(body: &str) -> Result<ChatReply, AiError> {
         citations,
         searches,
     })
+}
+
+/// 说清楚 `content` 为什么是空的。
+///
+/// 思考型模型（`deepseek-flash` 等）先写 `reasoning_content` 再写正文；预算
+/// 被思考吃光时服务端仍回 200，正文为空、`finish_reason` 为 `length`。这种情况
+/// 以前只说一句“格式无效”：技术上没错，但用户无从下手。
+fn empty_content_reason(
+    choice: Option<&serde_json::Value>,
+    message: Option<&serde_json::Value>,
+) -> String {
+    let reason = choice
+        .and_then(|choice| choice.get("finish_reason"))
+        .and_then(|reason| reason.as_str())
+        .unwrap_or_default();
+    if reason != "length" {
+        return INVALID_REPLY.into();
+    }
+    let only_thought = message
+        .and_then(|message| message.get("reasoning_content"))
+        .and_then(|text| text.as_str())
+        .is_some_and(|text| !text.trim().is_empty());
+    if only_thought {
+        format!(
+            "{INVALID_REPLY}：模型只输出了思考内容，正文被 max_tokens 截断（finish_reason=length）"
+        )
+    } else {
+        format!("{INVALID_REPLY}：回复被 max_tokens 截断（finish_reason=length）")
+    }
 }
 
 /// POST 到 `{base_url}/chat/completions`。`api_key` 为 `None`（如 Ollama）时
@@ -289,13 +483,13 @@ mod tests {
 
     #[test]
     fn build_request_has_openai_shape() {
-        let msgs = vec![ChatMessage {
-            role: "user".into(),
-            content: "hi".into(),
-        }];
+        let msgs = vec![ChatMessage::text("user", "hi")];
         let req = build_request("m1", &msgs, 0.2, 64, None, false, &[]);
         assert_eq!(req["model"], "m1");
         assert_eq!(req["messages"][0]["role"], "user");
+        // A message without images is still the plain string form: the request
+        // body of every text-only path must stay byte-for-byte what it was.
+        assert_eq!(req["messages"][0]["content"], serde_json::json!("hi"));
         assert_eq!(req["temperature"], 0.2);
         assert_eq!(req["max_tokens"], 64);
         // No tools unless the caller declares them.
@@ -304,10 +498,7 @@ mod tests {
 
     #[test]
     fn extra_body_fields_land_at_the_top_level() {
-        let msgs = vec![ChatMessage {
-            role: "user".into(),
-            content: "hi".into(),
-        }];
+        let msgs = vec![ChatMessage::text("user", "hi")];
         // 百炼把搜索开关放在顶层；放错层级（塞进 tools）会被拒。
         let extra = [("enable_search", serde_json::json!(true))];
         let req = build_request("qwen-plus", &msgs, 0.2, 64, None, false, &extra);
@@ -321,10 +512,7 @@ mod tests {
 
     #[test]
     fn web_tools_are_declared_only_when_asked() {
-        let msgs = vec![ChatMessage {
-            role: "user".into(),
-            content: "hi".into(),
-        }];
+        let msgs = vec![ChatMessage::text("user", "hi")];
         let tools = vec![serde_json::json!({
             "type": "deepseek_web_search",
             "name": "deepseek_web_search",
@@ -335,6 +523,45 @@ mod tests {
         // Thinking has to be switched off explicitly, otherwise the service runs
         // deep thinking search (many searches and page opens) instead of one.
         assert_eq!(req["thinking"]["type"], "disabled");
+    }
+
+    #[test]
+    fn an_image_turns_the_content_into_text_and_image_blocks() {
+        let mut message = ChatMessage::text("user", "这张图是什么");
+        message
+            .content
+            .push_images(&["data:image/png;base64,QUJD".into()]);
+        let req = build_request("glm-4v-plus", &[message], 0.2, 64, None, false, &[]);
+        let content = &req["messages"][0]["content"];
+        assert!(content.is_array(), "images need the block form");
+        // Text first: the question is read before the picture.
+        assert_eq!(content[0]["type"], serde_json::json!("text"));
+        assert_eq!(content[0]["text"], serde_json::json!("这张图是什么"));
+        assert_eq!(content[1]["type"], serde_json::json!("image_url"));
+        assert_eq!(
+            content[1]["image_url"]["url"],
+            serde_json::json!("data:image/png;base64,QUJD")
+        );
+    }
+
+    #[test]
+    fn the_frontend_still_sends_plain_strings() {
+        // The transcript crosses IPC as `{role, content: string}`; reading it
+        // back must not require the block form.
+        let messages: Vec<ChatMessage> =
+            serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
+        assert_eq!(messages[0].content, MessageContent::Text("hi".into()));
+        assert_eq!(messages[0].content.plain_text(), "hi");
+        // And a block message round-trips through JSON unchanged.
+        let mut message = ChatMessage::text("user", "看图");
+        message
+            .content
+            .push_images(&["data:image/png;base64,QUJD".into()]);
+        let json = serde_json::to_string(&message).unwrap();
+        let back: ChatMessage = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, message);
+        assert_eq!(back.content.image_count(), 1);
+        assert_eq!(back.content.plain_text(), "看图");
     }
 
     #[test]
@@ -389,6 +616,37 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_reply_says_why_it_was_empty() {
+        // A thinking model whose whole budget went into reasoning: status 200,
+        // empty content, `finish_reason: "length"`. Reported verbatim from
+        // deepseek-flash with `max_tokens: 16`.
+        let thought = r#"{"choices":[{"message":{"role":"assistant","content":"","reasoning_content":"The user said ping."},"finish_reason":"length"}],"usage":{"completion_tokens":16}}"#;
+        match parse_reply(thought) {
+            Err(AiError::Parse(message)) => {
+                assert!(message.contains("思考内容"), "got {message}");
+                assert!(message.contains("返回格式无效"));
+            }
+            other => panic!("expected Parse, got {other:?}"),
+        }
+        // A plain truncation keeps the shorter explanation.
+        let truncated = r#"{"choices":[{"message":{"content":""},"finish_reason":"length"}]}"#;
+        match parse_reply(truncated) {
+            Err(AiError::Parse(message)) => {
+                assert!(message.contains("max_tokens"), "got {message}");
+                assert!(!message.contains("思考内容"));
+            }
+            other => panic!("expected Parse, got {other:?}"),
+        }
+        // Anything else stays the original one-liner.
+        let filtered =
+            r#"{"choices":[{"message":{"content":""},"finish_reason":"content_filter"}]}"#;
+        assert_eq!(
+            parse_reply(filtered).unwrap_err().to_string(),
+            "返回格式无效：模型返回格式无效"
+        );
+    }
+
+    #[test]
     fn chat_hits_a_mock_endpoint() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -406,10 +664,7 @@ mod tests {
             );
             stream.write_all(response.as_bytes()).unwrap();
         });
-        let msgs = vec![ChatMessage {
-            role: "user".into(),
-            content: "ping".into(),
-        }];
+        let msgs = vec![ChatMessage::text("user", "ping")];
         let base = format!("http://{}/v1", addr);
         let reply = tauri::async_runtime::block_on(chat(ChatParams {
             base_url: &base,

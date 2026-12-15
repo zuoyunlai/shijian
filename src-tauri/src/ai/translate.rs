@@ -207,14 +207,8 @@ pub fn translate_messages(target: &str, segments: &[String]) -> Vec<ChatMessage>
     );
     let user = serde_json::json!({ "segments": segments }).to_string();
     vec![
-        ChatMessage {
-            role: "system".into(),
-            content: system,
-        },
-        ChatMessage {
-            role: "user".into(),
-            content: user,
-        },
+        ChatMessage::text("system", system),
+        ChatMessage::text("user", user),
     ]
 }
 

@@ -322,6 +322,12 @@ export interface AiReply {
   skippedLocked: number;
   skippedEncrypted: number;
   truncated: boolean;
+  /** Images actually sent with this turn. */
+  imagesSent: number;
+  /** Images the model never saw: it cannot see images, or they were too big. */
+  imagesSkipped: number;
+  /** i18n key for why those images were skipped; empty when nothing was. */
+  imagesSkippedReason: string;
 }
 
 export interface OrganizeResult {

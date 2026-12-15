@@ -7,6 +7,7 @@ const getNote = vi.fn();
 const copySensitive = vi.fn();
 const writeText = vi.fn();
 const requestUnlock = vi.fn();
+const openWorkWindow = vi.fn();
 
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: (...args: unknown[]) => writeText(...args),
@@ -14,6 +15,7 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 
 vi.mock("#lib/stores.svelte.ts", () => ({
   requestUnlock: (...args: unknown[]) => requestUnlock(...args),
+  openWorkWindow: (...args: unknown[]) => openWorkWindow(...args),
 }));
 
 vi.mock("#lib/ipc.ts", () => ({
@@ -86,6 +88,24 @@ describe("NoteCard", () => {
     expect(getNote).toHaveBeenCalledWith("notes/01TEST.md");
   });
 
+  it("opens the note in the work window from the card footer", async () => {
+    render(NoteCard, { props: { record: summary(), onopen: vi.fn() } });
+    const open = screen.getByRole("button", { name: "在大窗中编辑" });
+    expect(open.getAttribute("title")).toBe("在大窗中编辑");
+    await fireEvent.click(open);
+    expect(openWorkWindow).toHaveBeenCalledWith("notes/01TEST.md");
+  });
+
+  it("labels both footer actions for pointers and assistive tech", () => {
+    render(NoteCard, { props: { record: summary(), onopen: vi.fn() } });
+    const copy = screen.getByRole("button", { name: "复制正文" });
+    expect(copy.getAttribute("title")).toBe("复制正文");
+    expect(copy.getAttribute("aria-label")).toBe("复制正文");
+    // The visible word is short; the accessible name stays the full action.
+    expect(copy.textContent?.trim()).toBe("复制");
+    expect(screen.getByRole("button", { name: "更多操作" })).toBeTruthy();
+  });
+
   it("masks locked notes and asks for unlock before opening", async () => {
     const onopen = vi.fn();
     const record = summary({
@@ -101,5 +121,20 @@ describe("NoteCard", () => {
     await fireEvent.click(openButton!);
     expect(onopen).not.toHaveBeenCalled();
     expect(requestUnlock).toHaveBeenCalled();
+  });
+
+  it("still offers the work window for a locked note", async () => {
+    // The window applies the same masking; the card must not intercept it.
+    render(NoteCard, {
+      props: {
+        record: summary({ encrypted: true, locked: true, preview: "" }),
+        onopen: vi.fn(),
+      },
+    });
+    const open = screen.getByRole("button", { name: "在大窗中编辑" });
+    expect(open.hasAttribute("disabled")).toBe(false);
+    await fireEvent.click(open);
+    expect(requestUnlock).not.toHaveBeenCalled();
+    expect(openWorkWindow).toHaveBeenCalledWith("notes/01TEST.md");
   });
 });

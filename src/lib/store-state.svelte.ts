@@ -52,6 +52,9 @@ export interface AiChatMeta {
   searches: number;
   /** A search was attempted and did not produce results; the answer is offline. */
   searchFailed: boolean;
+  /** Images the model never saw, and why (an i18n key). */
+  imagesSkipped: number;
+  imagesSkippedReason: string;
 }
 
 export const store = $state({

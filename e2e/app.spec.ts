@@ -518,6 +518,51 @@ test("the panel opens the work window for the note it is editing", async ({
   await expect(page.locator("textarea")).toHaveAttribute("readonly", "");
 });
 
+test("a card opens its note in the work window without overflowing the panel", async ({
+  page,
+}) => {
+  // The panel is a 360px drawer: the footer row must fit inside the card with
+  // both primary actions, the icon-only menu trigger and nothing clipped.
+  await page.setViewportSize({ width: 360, height: 760 });
+  await boot(page, seedNotes(2));
+
+  const card = page.locator(".card").first();
+  await expect(card.getByRole("button", { name: "复制正文" })).toBeVisible();
+
+  const footer = card.locator(".footer-row");
+  const footerBox = await footer.evaluate((node) => ({
+    scrollWidth: node.scrollWidth,
+    clientWidth: node.clientWidth,
+    right: node.getBoundingClientRect().right,
+  }));
+  expect(footerBox.scrollWidth).toBeLessThanOrEqual(footerBox.clientWidth);
+  expect(footerBox.right).toBeLessThanOrEqual(360);
+
+  // The icon-only trigger keeps its accessible name.
+  const more = card.getByRole("button", { name: "更多操作" });
+  await more.click();
+  const menu = card.locator(".popover");
+  await expect(menu).toBeVisible();
+  for (const label of ["复制便签", "置顶", "标记为摘录", "删除"]) {
+    const item = menu.getByRole("menuitem", { name: label });
+    await expect(item).toBeVisible();
+    expect(await item.locator("svg").count()).toBe(1);
+  }
+  const menuBox = await menu.boundingBox();
+  expect(menuBox!.x).toBeGreaterThanOrEqual(0);
+  expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(360);
+  await page.keyboard.press("Escape");
+
+  await card.getByRole("button", { name: "在大窗中编辑" }).click();
+  await expect
+    .poll(async () =>
+      (await invoked(page))
+        .filter((call) => call.cmd === "open_work_window")
+        .map((call) => call.args.relPath),
+    )
+    .toEqual(["notes/note-000.md"]);
+});
+
 test("a note held by the work window is focused instead of opened twice", async ({
   page,
 }) => {
@@ -535,9 +580,11 @@ test("a note held by the work window is focused instead of opened twice", async 
   await expect(page.locator("textarea")).toHaveCount(0);
 });
 
-test("the daily review card shows its three blocks and can be put off", async ({
+test("the daily review card starts collapsed and can be put off", async ({
   page,
 }) => {
+  // The panel is a 360px drawer: the collapsed header must stay one line.
+  await page.setViewportSize({ width: 360, height: 760 });
   const notes = seedNotes(3);
   // The review aggregates a task out of the note body; make one exist.
   notes[1].body = "- [ ] 还没做完的事\n";
@@ -583,11 +630,35 @@ test("the daily review card shows its three blocks and can be put off", async ({
 
   const card = page.locator(".review");
   await expect(card).toBeVisible();
+  // Collapsed by default: one header line carrying today's counts, no blocks.
+  await expect(
+    card.getByRole("heading", { name: "今天捕获了什么" }),
+  ).toHaveCount(0);
+  await expect(card.getByText("1 条捕获 · 1 个待办 · 1 条旧事")).toBeVisible();
+
+  // One line at 360px, with no horizontal overflow.
+  const headBox = await card.locator(".head").evaluate((node) => ({
+    scrollWidth: node.scrollWidth,
+    clientWidth: node.clientWidth,
+    height: node.getBoundingClientRect().height,
+  }));
+  expect(headBox.scrollWidth).toBeLessThanOrEqual(headBox.clientWidth);
+  expect(headBox.height).toBeLessThan(32);
+
+  // Expanding reveals the three blocks.
+  await card.getByRole("button", { name: "今日回顾" }).click();
   await expect(card.getByRole("heading", { name: "今天捕获了什么" })).toBeVisible();
   await expect(card.getByRole("heading", { name: "还没做完的" })).toBeVisible();
   await expect(card.getByRole("heading", { name: "旧事重提" })).toBeVisible();
   await expect(card.getByText("今天捕获的想法")).toBeVisible();
   await expect(card.getByText("很久以前的便签")).toBeVisible();
+
+  // The expanded card pushes the list down instead of overlapping it.
+  const expandedBox = await card.boundingBox();
+  const firstCardBox = await page.locator(".card").first().boundingBox();
+  expect(firstCardBox!.y).toBeGreaterThanOrEqual(
+    expandedBox!.y + expandedBox!.height - 1,
+  );
 
   // Checking a task writes the same `- [x]` a todo view would. A plain click:
   // the row disappears instead of becoming a checked box, so `check()` would
@@ -604,12 +675,25 @@ test("the daily review card shows its three blocks and can be put off", async ({
     .toEqual([expect.stringContaining("- [x] 还没做完的事")]);
   await expect(card.getByRole("checkbox")).toHaveCount(0);
 
-  // Collapsing leaves only the header; expanding brings the blocks back.
+  // Collapsing leaves only the header, and the choice survives a reload
+  // (only for today; the store is the per-day localStorage key).
   await card.getByRole("button", { name: "今日回顾" }).click();
   await expect(
     card.getByRole("heading", { name: "今天捕获了什么" }),
   ).toHaveCount(0);
+  await page.reload();
+  await expect(card).toBeVisible();
+  await expect(
+    card.getByRole("heading", { name: "今天捕获了什么" }),
+  ).toHaveCount(0);
   await card.getByRole("button", { name: "今日回顾" }).click();
+  await expect(
+    card.getByRole("heading", { name: "今天捕获了什么" }),
+  ).toBeVisible();
+  // Expanding is the state worth remembering, so reload once more: the card
+  // must come back open (the per-day key stores the expansion, not the default).
+  await page.reload();
+  await expect(card).toBeVisible();
   await expect(
     card.getByRole("heading", { name: "今天捕获了什么" }),
   ).toBeVisible();

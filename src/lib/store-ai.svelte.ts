@@ -265,6 +265,8 @@ export async function askAi(text: string): Promise<AskAiOutcome> {
       truncated: reply.truncated,
       searches: reply.searches ?? 0,
       searchFailed: reply.searchFailed ?? false,
+      imagesSkipped: reply.imagesSkipped,
+      imagesSkippedReason: reply.imagesSkippedReason,
     };
     return "ok";
   } catch (error) {

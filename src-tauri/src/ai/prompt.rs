@@ -24,14 +24,8 @@ pub fn organize_messages(title: Option<&str>, body: &str) -> Vec<ChatMessage> {
     );
     let user = format!("标题：{}\n\n正文：\n{}", display_title(title), body);
     vec![
-        ChatMessage {
-            role: "system".into(),
-            content: system.into(),
-        },
-        ChatMessage {
-            role: "user".into(),
-            content: user,
-        },
+        ChatMessage::text("system", system),
+        ChatMessage::text("user", user),
     ]
 }
 
@@ -44,14 +38,8 @@ pub fn todos_messages(title: Option<&str>, body: &str) -> Vec<ChatMessage> {
     );
     let user = format!("标题：{}\n\n正文：\n{}", display_title(title), body);
     vec![
-        ChatMessage {
-            role: "system".into(),
-            content: system.into(),
-        },
-        ChatMessage {
-            role: "user".into(),
-            content: user,
-        },
+        ChatMessage::text("system", system),
+        ChatMessage::text("user", user),
     ]
 }
 
@@ -148,14 +136,8 @@ pub fn classify_messages(
     }
     user.push_str(&format!("正文：\n{body}"));
     vec![
-        ChatMessage {
-            role: "system".into(),
-            content: system.into(),
-        },
-        ChatMessage {
-            role: "user".into(),
-            content: user,
-        },
+        ChatMessage::text("system", system),
+        ChatMessage::text("user", user),
     ]
 }
 

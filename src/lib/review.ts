@@ -3,6 +3,9 @@
 /** Local storage key holding the day the review card was dismissed. */
 const DISMISS_KEY = "suishouji.review.dismissed";
 
+/** Local storage key holding the day the review card was left expanded. */
+const EXPANDED_KEY = "suishouji.review.expanded";
+
 /**
  * Local calendar day key (`YYYY-MM-DD`).
  *
@@ -43,4 +46,33 @@ export function hasReviewContent(digest: {
   older: unknown[];
 }): boolean {
   return digest.captured.length + digest.todos.length + digest.older.length > 0;
+}
+
+/**
+ * Whether the review card is expanded for `date`'s local day.
+ *
+ * Collapsed is the default: the card sits above the note list, so an open
+ * digest would push the list down before the user asked to see it. Only an
+ * explicit expansion is remembered, so a new day falls back to collapsed.
+ */
+export function reviewExpandedForDay(date = new Date()): boolean {
+  try {
+    return localStorage.getItem(EXPANDED_KEY) === localDayKey(date);
+  } catch {
+    // Private mode / storage disabled: keep the compact default.
+    return false;
+  }
+}
+
+/** Remember the card's open/closed state for the rest of `date`'s local day. */
+export function rememberReviewExpanded(
+  expanded: boolean,
+  date = new Date(),
+): void {
+  try {
+    if (expanded) localStorage.setItem(EXPANDED_KEY, localDayKey(date));
+    else localStorage.removeItem(EXPANDED_KEY);
+  } catch {
+    // Best effort: the card simply opens collapsed again.
+  }
 }

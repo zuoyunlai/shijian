@@ -27,6 +27,12 @@ use serde_json::{Value, json};
 pub const REASON_NOT_NATIVE: &str = "ai.webUnsupportedProvider";
 /// A locally hosted model has no search to turn on.
 pub const REASON_LOCAL_MODEL: &str = "ai.webUnsupportedLocal";
+/// The provider is known to have vision models, but the chosen one is not.
+pub const REASON_VISION_MODEL: &str = "ai.visionUnsupportedModel";
+/// Nothing is known about this endpoint's vision support, so it is not assumed.
+pub const REASON_VISION_PROVIDER: &str = "ai.visionUnsupportedProvider";
+/// A local server only sees images when a vision model is pulled.
+pub const REASON_VISION_LOCAL: &str = "ai.visionUnsupportedLocal";
 
 /// Who runs the search, which also decides how to ask for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +174,146 @@ pub fn search_support(provider: &str, base_url: &str, model: &str) -> SearchSupp
             native: true,
             reason: "",
             reports_count: false,
+        },
+    }
+}
+
+/// 图片地址的两种写法。
+///
+/// 智谱是唯一不收 `data:` 前缀的一家：它的 `image_url.url` 要裸 base64。
+/// 其余（OpenAI 兼容、DeepSeek、Kimi、百炼、本机 Ollama）都收 `data:` URL。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageUrlStyle {
+    DataUrl,
+    BareBase64,
+}
+
+impl ImageUrlStyle {
+    /// 把便签附件产出的 `data:` URL 换成该服务商要的形状。
+    pub fn wrap(self, data_url: &str) -> String {
+        match self {
+            ImageUrlStyle::DataUrl => data_url.to_string(),
+            ImageUrlStyle::BareBase64 => data_url.split_once(',').map_or_else(
+                || data_url.to_string(),
+                |(_meta, payload)| payload.to_string(),
+            ),
+        }
+    }
+}
+
+/// The vision (image input) capability of one connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VisionSupport {
+    pub supported: bool,
+    /// i18n key explaining the gap; empty when `supported` is true.
+    pub reason: &'static str,
+    pub url_style: ImageUrlStyle,
+}
+
+/// 谁家的端点，决定用哪套模型名规则。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VisionVendor {
+    DeepSeek,
+    Zhipu,
+    Qwen,
+    Kimi,
+    OpenAI,
+    Local,
+}
+
+fn vision_vendor(provider: &str, base_url: &str) -> Option<VisionVendor> {
+    match provider {
+        "deepseek" => Some(VisionVendor::DeepSeek),
+        "zhipu" => Some(VisionVendor::Zhipu),
+        "qwen" => Some(VisionVendor::Qwen),
+        "kimi" => Some(VisionVendor::Kimi),
+        "openai" => Some(VisionVendor::OpenAI),
+        "ollama" => Some(VisionVendor::Local),
+        // 老配置里智谱/百炼/Kimi 仍是 "custom" + URL，不能因此失去看图。
+        "custom" if is_zhipu(base_url) => Some(VisionVendor::Zhipu),
+        "custom" if is_dashscope(base_url) => Some(VisionVendor::Qwen),
+        "custom" if is_kimi(base_url) => Some(VisionVendor::Kimi),
+        "custom" if base_url.to_ascii_lowercase().contains("api.openai.com") => {
+            Some(VisionVendor::OpenAI)
+        }
+        _ => None,
+    }
+}
+
+/// OpenAI 常规视觉型号。
+///
+/// `o1-mini` / `o3-mini` 这类小号推理模型收不了图片，给它们发图会被拒；
+/// 所以 o 系列要先排除 mini。
+fn is_openai_vision_model(model: &str) -> bool {
+    if ["gpt-4o", "gpt-4.1", "gpt-4-turbo", "gpt-5", "chatgpt-4o"]
+        .iter()
+        .any(|prefix| model.starts_with(prefix))
+    {
+        return true;
+    }
+    ["o1", "o3", "o4"]
+        .iter()
+        .any(|family| model.starts_with(family))
+        && !model.contains("mini")
+}
+
+/// 本机 Ollama 上有视觉能力的模型族。名字里带 tag（`llava:13b`），所以用包含匹配。
+const LOCAL_VISION_MODELS: &[&str] = &[
+    "llava",
+    "bakllava",
+    "moondream",
+    "minicpm-v",
+    "llama3.2-vision",
+    "llama3.3-vision",
+    "llama4",
+    "gemma3",
+    "qwen2-vl",
+    "qwen2.5-vl",
+    "qwen3-vl",
+    "pixtral",
+    "granite3.2-vision",
+];
+
+/// Whether this connection can take images, and how to address them.
+///
+/// Both the provider and the model take part: 百炼 hosts GLM and Kimi next to
+/// Qwen, and DeepSeek's vision lives in one model family only. Assuming "this
+/// vendor supports images" would send a picture to a text-only model and come
+/// back as a 400 the user cannot act on — so an unsupported pair degrades to
+/// text with a readable reason instead.
+pub fn vision_support(provider: &str, base_url: &str, model: &str) -> VisionSupport {
+    let model = model.trim().to_ascii_lowercase();
+    let vendor = vision_vendor(provider, base_url);
+    let supported = match vendor {
+        Some(VisionVendor::DeepSeek) => model.starts_with("deepseek-flash"),
+        Some(VisionVendor::Zhipu) => model.starts_with("glm-4v"),
+        // 百炼的视觉型号是 qwen-vl 家族（`qwen-vl-max`、`qwen2.5-vl-72b`…）。
+        Some(VisionVendor::Qwen) => model.starts_with("qwen") && model.contains("vl"),
+        Some(VisionVendor::Kimi) => true,
+        Some(VisionVendor::OpenAI) => is_openai_vision_model(&model),
+        Some(VisionVendor::Local) => LOCAL_VISION_MODELS
+            .iter()
+            .any(|family| model.contains(family)),
+        None => false,
+    };
+    if !supported {
+        let reason = match vendor {
+            None => REASON_VISION_PROVIDER,
+            Some(VisionVendor::Local) => REASON_VISION_LOCAL,
+            Some(_) => REASON_VISION_MODEL,
+        };
+        return VisionSupport {
+            supported: false,
+            reason,
+            url_style: ImageUrlStyle::DataUrl,
+        };
+    }
+    VisionSupport {
+        supported: true,
+        reason: "",
+        url_style: match vendor {
+            Some(VisionVendor::Zhipu) => ImageUrlStyle::BareBase64,
+            _ => ImageUrlStyle::DataUrl,
         },
     }
 }
@@ -427,5 +573,84 @@ mod tests {
         let support = search_support("openai", "https://api.openai.com/v1", "gpt-5-search-api");
         assert!(support.native);
         assert!(!support.reports_count);
+    }
+
+    const KIMI_URL: &str = "https://api.moonshot.cn/v1";
+
+    #[test]
+    fn vision_is_decided_by_model_as_well_as_provider() {
+        // DeepSeek: vision only in the flash family.
+        assert!(vision_support("deepseek", DEEPSEEK_URL, "deepseek-flash").supported);
+        assert!(!vision_support("deepseek", DEEPSEEK_URL, "deepseek-chat").supported);
+        // 智谱: glm-4v* only.
+        assert!(vision_support("zhipu", ZHIPU_URL, "glm-4v-plus").supported);
+        assert!(vision_support("zhipu", "", "GLM-4V").supported);
+        assert!(!vision_support("zhipu", ZHIPU_URL, "glm-4-air").supported);
+        // 百炼: the qwen-vl family, not every qwen.
+        assert!(vision_support("qwen", DASHSCOPE_URL, "qwen-vl-max").supported);
+        assert!(vision_support("qwen", DASHSCOPE_URL, "qwen2.5-vl-72b-instruct").supported);
+        assert!(!vision_support("qwen", DASHSCOPE_URL, "qwen-plus").supported);
+        // A GLM model served from 百炼 is still not a vision model.
+        assert!(!vision_support("qwen", DASHSCOPE_URL, "glm-4-air").supported);
+        // Kimi does take images.
+        assert!(vision_support("kimi", KIMI_URL, "kimi-k3").supported);
+        // OpenAI: regular vision models yes, the mini reasoning models no.
+        assert!(vision_support("openai", "https://api.openai.com/v1", "gpt-4o").supported);
+        assert!(vision_support("openai", "https://api.openai.com/v1", "gpt-5.1").supported);
+        assert!(!vision_support("openai", "https://api.openai.com/v1", "o1-mini").supported);
+        // Custom gateways are not assumed to see anything.
+        assert!(!vision_support("custom", "https://example.com/v1", "whatever").supported);
+        assert!(!vision_support("siliconflow", "https://api.siliconflow.cn/v1", "x").supported);
+    }
+
+    #[test]
+    fn a_custom_endpoint_is_recognised_by_address_for_vision_too() {
+        assert!(vision_support("custom", ZHIPU_URL, "glm-4v-flash").supported);
+        assert!(vision_support("custom", DASHSCOPE_URL, "qwen-vl-plus").supported);
+        assert!(vision_support("custom", KIMI_URL, "moonshot-v1-8k-vision-preview").supported);
+        assert!(vision_support("custom", "https://api.openai.com/v1", "gpt-4o-mini").supported);
+    }
+
+    #[test]
+    fn a_local_server_needs_a_pulled_vision_model() {
+        assert!(vision_support("ollama", "http://localhost:11434/v1", "llava:13b").supported);
+        assert!(vision_support("ollama", "http://localhost:11434/v1", "qwen2.5-vl:7b").supported);
+        let text_only = vision_support("ollama", "http://localhost:11434/v1", "llama3.1");
+        assert!(!text_only.supported);
+        assert_eq!(text_only.reason, REASON_VISION_LOCAL);
+    }
+
+    #[test]
+    fn every_unsupported_vision_pair_carries_a_reason() {
+        let model = vision_support("deepseek", DEEPSEEK_URL, "deepseek-chat");
+        assert!(!model.supported);
+        assert_eq!(model.reason, REASON_VISION_MODEL);
+        let provider = vision_support("custom", "https://example.com/v1", "anything");
+        assert_eq!(provider.reason, REASON_VISION_PROVIDER);
+        assert!(
+            vision_support("kimi", KIMI_URL, "kimi-k3")
+                .reason
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn zhipu_takes_bare_base64_and_everyone_else_takes_a_data_url() {
+        let data_url = "data:image/png;base64,QUJD";
+        let zhipu = vision_support("zhipu", ZHIPU_URL, "glm-4v-plus").url_style;
+        assert_eq!(zhipu, ImageUrlStyle::BareBase64);
+        assert_eq!(zhipu.wrap(data_url), "QUJD");
+        // DeepSeek / Kimi / 百炼 / OpenAI / Ollama keep the `data:` prefix.
+        for (provider, base, model) in [
+            ("deepseek", DEEPSEEK_URL, "deepseek-flash"),
+            ("kimi", KIMI_URL, "kimi-k3"),
+            ("qwen", DASHSCOPE_URL, "qwen-vl-max"),
+            ("openai", "https://api.openai.com/v1", "gpt-4o"),
+            ("ollama", "http://localhost:11434/v1", "llava"),
+        ] {
+            let style = vision_support(provider, base, model).url_style;
+            assert_eq!(style, ImageUrlStyle::DataUrl, "{provider}");
+            assert_eq!(style.wrap(data_url), data_url);
+        }
     }
 }

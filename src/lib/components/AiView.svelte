@@ -587,6 +587,16 @@
         {#if lastMeta.skippedLocked > 0}
           <span>{t("ai.skippedLocked")}</span>
         {/if}
+        {#if lastMeta.imagesSkipped > 0}
+          <!-- 有图没发出去：不说清楚，用户会以为模型看过这张图。 -->
+          <span>
+            {t(
+              "ai.imagesSkipped",
+              lastMeta.imagesSkipped,
+              t(lastMeta.imagesSkippedReason || "ai.imagesUnreadable"),
+            )}
+          </span>
+        {/if}
         {#if lastMeta.truncated}
           <span>{t("ai.truncated")}</span>
         {/if}

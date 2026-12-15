@@ -70,6 +70,12 @@ pub struct AiReply {
     /// 联网搜索尝试过但失败（超时、被拒、没结果）。UI 要说出来，
     /// 否则用户会以为答案基于网上的资料。
     pub search_failed: bool,
+    /// 本轮随请求发出的图片张数。
+    pub images_sent: usize,
+    /// 有图片没发出去：模型不支持看图、体积/张数超限或读取失败。
+    pub images_skipped: usize,
+    /// 图片没发出的原因（i18n key）；为空表示没有需要解释的跳过。
+    pub images_skipped_reason: String,
 }
 
 /// 整理回复：解析成功给出结构化结果，失败只返回原始文本。
@@ -522,10 +528,7 @@ pub async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
         (cfg, key)
     };
 
-    let messages = vec![ChatMessage {
-        role: "user".into(),
-        content: "ping".into(),
-    }];
+    let messages = vec![ChatMessage::text("user", "ping")];
     let api_key = key
         .as_ref()
         .map(|key| key.api_key.as_str())
@@ -536,7 +539,9 @@ pub async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
         api_key,
         messages: &messages,
         temperature: 0.2,
-        max_tokens: 16,
+        // 16 个 token 不够：思考型模型（deepseek-flash 等）会把预算全花在
+        // `reasoning_content` 上，正文为空，测试连接被误判成“格式无效”。
+        max_tokens: 512,
         tools: None,
         disable_thinking: false,
         extra_body: &[],
@@ -551,12 +556,15 @@ pub async fn ai_test(state: State<'_, AppState>) -> Result<String, String> {
 const SEARCH_QUERY_CHARS: usize = 200;
 
 /// 取最后一条用户消息作为搜索查询词。
+///
+/// 带图的消息是内容块数组，正文要从 `text` 块里取；只按字符串读会让联网搜索
+/// 在“提问 + 配图”时拿不到查询词。
 fn last_user_query(messages: &[client::ChatMessage]) -> Option<String> {
     let text = messages
         .iter()
         .rev()
         .find(|message| message.role == "user")
-        .map(|message| message.content.as_str())?;
+        .map(|message| message.content.plain_text())?;
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;
@@ -727,10 +735,10 @@ pub async fn ai_chat(
         match search_query.as_deref() {
             Some(query) => match crate::ai::kimi::search(&cfg.base_url, api_key, query).await {
                 Ok(hits) if !hits.is_empty() => {
-                    injected.push(client::ChatMessage {
-                        role: "system".into(),
-                        content: crate::ai::kimi::context_message(&hits),
-                    });
+                    injected.push(ChatMessage::text(
+                        "system",
+                        crate::ai::kimi::context_message(&hits),
+                    ));
                     web_citations = hits
                         .iter()
                         .map(|hit| client::Citation {
@@ -754,6 +762,33 @@ pub async fn ai_chat(
             .into_iter()
             .filter(|message| message.role != "system"),
     );
+
+    // 图片挂在最后一条 user 消息上。模型看不懂图时整批降级为纯文本：发过去
+    // 只会换回一个 400，而用户什么也读不懂。
+    let vision = crate::ai::capability::vision_support(&cfg.provider, &cfg.base_url, &cfg.model);
+    let mut images_sent = 0usize;
+    let mut images_skipped = bundle.skipped_images;
+    let mut images_skipped_reason = bundle.image_skip_reason.clone();
+    if !bundle.images.is_empty() {
+        if vision.supported {
+            let urls: Vec<String> = bundle
+                .images
+                .iter()
+                .map(|data_url| vision.url_style.wrap(data_url))
+                .collect();
+            images_sent = context::attach_images(&mut request, &urls);
+            // 没有 user 消息可挂：这些图与体积超限一样属于“有图未发送”。
+            if images_sent == 0 {
+                images_skipped += urls.len();
+                images_skipped_reason = context::IMAGE_UNREADABLE.to_string();
+            }
+        } else {
+            images_skipped += bundle.images.len();
+            if images_skipped_reason.is_empty() {
+                images_skipped_reason = vision.reason.to_string();
+            }
+        }
+    }
 
     // 只有实现了适配器的服务商才认服务端工具；别家会直接 400，所以按能力表
     // 判断而不是看设置。
@@ -790,6 +825,9 @@ pub async fn ai_chat(
         skipped_encrypted: bundle.skipped_encrypted + bundle.skipped_secret,
         truncated: bundle.truncated,
         search_failed,
+        images_sent,
+        images_skipped,
+        images_skipped_reason,
     })
 }
 
@@ -1333,6 +1371,22 @@ mod tests {
             locked: false,
         };
         assert!(note_send_gate(&plain, false).is_ok());
+    }
+
+    #[test]
+    fn the_search_query_reads_text_blocks_of_an_image_turn() {
+        // A turn with an image is a block array; the query must still be found,
+        // otherwise web search silently gets no query whenever the user attaches
+        // a picture.
+        let mut message = ChatMessage::text("user", "上海明天天气");
+        message
+            .content
+            .push_images(&["data:image/png;base64,QUJD".into()]);
+        assert_eq!(last_user_query(&[message]).as_deref(), Some("上海明天天气"));
+        assert_eq!(
+            last_user_query(&[ChatMessage::text("assistant", "x")]),
+            None
+        );
     }
 
     #[test]

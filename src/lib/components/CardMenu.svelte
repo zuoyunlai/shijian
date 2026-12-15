@@ -14,12 +14,24 @@
     translateNote,
   } from "#lib/stores.svelte.ts";
   import ColorPalette from "./ColorPalette.svelte";
+  import Icon from "./Icon.svelte";
   import { t } from "#lib/i18n.svelte.ts";
 
   let { record }: { record: NoteSummary } = $props();
 
   const locked = $derived(record.locked);
   const unlocked = $derived(store.vaultStatus?.unlocked === true);
+  const pinLabel = $derived(
+    record.note.pinned ? t("cardMenu.unpin") : t("cardMenu.pin"),
+  );
+  const excerptLabel = $derived(
+    record.note.excerpt
+      ? t("cardMenu.unmarkExcerpt")
+      : t("cardMenu.markExcerpt"),
+  );
+  const encryptionLabel = $derived(
+    record.encrypted ? t("vault.decryptNote") : t("vault.encryptNote"),
+  );
 
   let open = $state(false);
   let busy = $state(false);
@@ -236,7 +248,7 @@
     aria-expanded={open}
     onclick={toggle}
   >
-    ⋯
+    <Icon name="more" size={16} />
   </button>
 
   {#if open}
@@ -253,9 +265,12 @@
           class="item"
           role="menuitem"
           disabled={busy}
+          title={t("cardMenu.duplicateNote")}
+          aria-label={t("cardMenu.duplicateNote")}
           onclick={() => void duplicate()}
         >
-          {t("cardMenu.duplicateNote")}
+          <Icon name="duplicate" />
+          <span class="item-label">{t("cardMenu.duplicateNote")}</span>
         </button>
         <div class="item category" role="group" aria-label={t("cardMenu.category")}>
           <span class="cat-label">{t("cardMenu.category")}</span>
@@ -283,22 +298,24 @@
           class="item"
           role="menuitem"
           disabled={busy}
+          title={pinLabel}
+          aria-label={pinLabel}
           onclick={() => void togglePinned()}
         >
-          {record.note.pinned
-            ? t("cardMenu.unpin")
-            : t("cardMenu.pin")}
+          <Icon name={record.note.pinned ? "unpin" : "pin"} />
+          <span class="item-label">{pinLabel}</span>
         </button>
         <button
           type="button"
           class="item"
           role="menuitem"
           disabled={busy}
+          title={excerptLabel}
+          aria-label={excerptLabel}
           onclick={() => void toggleExcerpt()}
         >
-          {record.note.excerpt
-            ? t("cardMenu.unmarkExcerpt")
-            : t("cardMenu.markExcerpt")}
+          <Icon name={record.note.excerpt ? "excerptOff" : "excerpt"} />
+          <span class="item-label">{excerptLabel}</span>
         </button>
         {#if store.settings?.ai.enabled}
           <button
@@ -306,27 +323,36 @@
             class="item"
             role="menuitem"
             disabled={busy}
+            title={t("cardMenu.aiClassify")}
+            aria-label={t("cardMenu.aiClassify")}
             onclick={aiClassify}
           >
-            {t("cardMenu.aiClassify")}
+            <Icon name="sparkle" />
+            <span class="item-label">{t("cardMenu.aiClassify")}</span>
           </button>
           <button
             type="button"
             class="item"
             role="menuitem"
             disabled={busy}
+            title={t("cardMenu.askAi")}
+            aria-label={t("cardMenu.askAi")}
             onclick={askAi}
           >
-            {t("cardMenu.askAi")}
+            <Icon name="chat" />
+            <span class="item-label">{t("cardMenu.askAi")}</span>
           </button>
           <button
             type="button"
             class="item"
             role="menuitem"
             disabled={busy}
+            title={t("cardMenu.translate")}
+            aria-label={t("cardMenu.translate")}
             onclick={aiTranslate}
           >
-            {t("cardMenu.translate")}
+            <Icon name="translate" />
+            <span class="item-label">{t("cardMenu.translate")}</span>
           </button>
         {/if}
       {/if}
@@ -336,11 +362,12 @@
           class="item"
           role="menuitem"
           disabled={busy}
+          title={encryptionLabel}
+          aria-label={encryptionLabel}
           onclick={() => void toggleEncryption()}
         >
-          {record.encrypted
-            ? t("vault.decryptNote")
-            : t("vault.encryptNote")}
+          <Icon name={record.encrypted ? "unlock" : "lock"} />
+          <span class="item-label">{encryptionLabel}</span>
         </button>
       {/if}
       <button
@@ -348,9 +375,12 @@
         class="item danger"
         role="menuitem"
         disabled={busy}
+        title={t("cardMenu.delete")}
+        aria-label={t("cardMenu.delete")}
         onclick={() => void remove()}
       >
-        {t("cardMenu.delete")}
+        <Icon name="trash" />
+        <span class="item-label">{t("cardMenu.delete")}</span>
       </button>
     </div>
   {/if}
@@ -373,8 +403,6 @@
     background: transparent;
     color: inherit;
     font: inherit;
-    font-size: 15px;
-    line-height: 1;
     cursor: pointer;
   }
 
@@ -405,7 +433,12 @@
     box-shadow: var(--shadow-popover);
   }
 
+  /* Icon then label, so every row in the menu starts on the same vertical
+     line and reads as one list rather than loose text. */
   .item {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
     padding: var(--space-3) var(--space-4);
     border: none;
     border-radius: var(--radius-sm);
@@ -415,6 +448,18 @@
     font-size: var(--text-sm);
     text-align: left;
     cursor: pointer;
+  }
+
+  .item :global(svg) {
+    flex: none;
+    opacity: 0.85;
+  }
+
+  .item-label {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   .item:hover:not(:disabled) {

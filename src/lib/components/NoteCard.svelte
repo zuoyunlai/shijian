@@ -8,12 +8,13 @@
     type Note,
     type NoteSummary,
   } from "#lib/ipc.ts";
-  import { requestUnlock } from "#lib/stores.svelte.ts";
+  import { openWorkWindow, requestUnlock } from "#lib/stores.svelte.ts";
   import { colorFor } from "#lib/colors.ts";
   import { formatCardTime } from "#lib/format.ts";
   import { summaryRuns } from "#lib/summary.ts";
   import { assetUrlForAttachment, attachmentsRoot } from "#lib/editor.ts";
   import CardMenu from "./CardMenu.svelte";
+  import Icon from "./Icon.svelte";
   import SummaryText from "./SummaryText.svelte";
   import { t } from "#lib/i18n.svelte.ts";
 
@@ -217,10 +218,24 @@
         aria-label={t("noteCard.copyBody")}
         onclick={() => void copyBody()}
       >
-        {t("noteCard.copy")}
+        <Icon name="copy" />
+        <span class="label">{t("noteCard.copy")}</span>
       </button>
     {/if}
-    <!-- Only the ⋯ reveals on hover: copy is the common action and stays out. -->
+    <!-- Deliberately not gated on the vault: a locked note still opens in the
+         window, which applies the same masking rules there. The backend also
+         focuses an already-open window instead of building a second one. -->
+    <button
+      type="button"
+      class="action"
+      title={t("noteCard.openWork")}
+      aria-label={t("noteCard.openWork")}
+      onclick={() => void openWorkWindow(record.relPath)}
+    >
+      <Icon name="expand" />
+      <span class="label">{t("noteCard.openWorkShort")}</span>
+    </button>
+    <!-- Only the ⋯ reveals on hover: the two icon'd actions stay out. -->
     <span class="menu-slot">
       <CardMenu {record} />
     </span>
@@ -392,14 +407,16 @@
     box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 12%, transparent);
   }
 
-  /* A real row inside the card: copy on the left, the ⋯ menu on the right. The
-     row is always laid out, so hovering never shifts the list. Copy is a common
-     action and stays visible; only the ⋯ waits for hover. */
+  /* A real row inside the card: the two primary actions on the left, the ⋯
+     menu on the right. The row is always laid out, so hovering never shifts
+     the list. */
   .footer-row {
     display: flex;
+    flex-wrap: nowrap;
     align-items: center;
     gap: var(--space-3);
     padding: 0 var(--space-5) var(--space-4);
+    min-width: 0;
     min-height: 24px;
   }
 
@@ -408,19 +425,39 @@
      hover (see CardMenu) as well as on click. */
   .menu-slot {
     display: inline-flex;
+    flex: none;
+    margin-left: auto;
   }
 
-  /* Pushes the menu to the right whether or not the copy button is present. */
+  /* Icon + short label. The panel is 360px wide, so the label may shrink and
+     ellipsise instead of pushing the ⋯ out of the card; the icon never
+     shrinks, because half a glyph is worse than a truncated word. */
   .action {
-    margin-inline-end: auto;
-    padding: 1px var(--space-3);
+    display: inline-flex;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    padding: 2px var(--space-3);
     border: 1px solid color-mix(in oklab, currentColor 26%, transparent);
     border-radius: var(--radius-xs);
     background: transparent;
     color: inherit;
     font: inherit;
     font-size: var(--text-xs);
+    line-height: 1;
     cursor: pointer;
+  }
+
+  .action :global(svg) {
+    flex: none;
+  }
+
+  .label {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   .action:hover {

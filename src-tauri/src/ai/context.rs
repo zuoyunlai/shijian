@@ -1,4 +1,7 @@
-//! 为 AI 请求组装便签上下文：按路径读取便签、应用保险箱规则、截断过长正文。
+//! 为 AI 请求组装便签上下文：按路径读取便签、应用保险箱规则、截断过长正文、
+//! 取出正文引用的图片。
+
+use std::sync::OnceLock;
 
 use crate::core::Core;
 
@@ -14,6 +17,34 @@ pub const MAX_TOTAL_CHARS: usize = 12000;
 const MAX_HISTORY_MESSAGES: usize = 40;
 /// 单次请求历史消息正文合计最多保留的字符数。
 const MAX_HISTORY_CHARS: usize = 24_000;
+/// 图片块在历史预算里按这个字符数起算。
+///
+/// 服务商对一张图收多少 token 与字符数没有可比单位，但「一张图不要钱」显然
+/// 是错的：给每张图一个偏保守的固定开销，避免一堆小图在字符预算里显得免费。
+const IMAGE_BLOCK_CHARS: usize = 1000;
+
+/// 单张图片（解密后）的体积上限。
+pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+/// 单次请求最多携带的图片张数。
+pub const MAX_IMAGES: usize = 4;
+/// 单次请求所有图片合计的体积上限。
+pub const MAX_TOTAL_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+/// 图片超过张数上限。
+pub const IMAGE_TOO_MANY: &str = "ai.imagesTooMany";
+/// 图片超过体积上限。
+pub const IMAGE_TOO_LARGE: &str = "ai.imagesTooLarge";
+/// 图片读不出来（不存在、路径不安全，或保险箱锁定导致解密失败）。
+pub const IMAGE_UNREADABLE: &str = "ai.imagesUnreadable";
+
+/// 一条消息在历史预算里的占用：正文字符 + 图片固定开销 + 图片字节。
+///
+/// base64 的长度就是请求体多出来的体积；只按字符算会让图片把请求体撑爆。
+fn message_cost(message: &ChatMessage) -> usize {
+    message.content.chars()
+        + message.content.image_count() * IMAGE_BLOCK_CHARS
+        + message.content.image_bytes()
+}
 
 /// Keeps the most recent turns within the history budget.
 ///
@@ -23,15 +54,15 @@ const MAX_HISTORY_CHARS: usize = 24_000;
 /// with a user message.
 pub fn trim_history(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
     let mut kept: Vec<ChatMessage> = Vec::new();
-    let mut chars = 0usize;
+    let mut cost = 0usize;
     for message in messages.into_iter().rev() {
-        let len = message.content.chars().count();
+        let len = message_cost(&message);
         if !kept.is_empty()
-            && (kept.len() >= MAX_HISTORY_MESSAGES || chars + len > MAX_HISTORY_CHARS)
+            && (kept.len() >= MAX_HISTORY_MESSAGES || cost + len > MAX_HISTORY_CHARS)
         {
             break;
         }
-        chars += len;
+        cost += len;
         kept.push(message);
     }
     kept.reverse();
@@ -58,6 +89,99 @@ pub struct ContextBundle {
     /// Unencrypted notes marked or classified as secrets: refused by default.
     pub skipped_secret: usize,
     pub truncated: bool,
+    /// 从便签正文里取出、可以随请求发出的图片（`data:` URL）。
+    pub images: Vec<String>,
+    /// 因为体积、张数或读取失败被跳过的图片张数。
+    pub skipped_images: usize,
+    /// 图片被跳过的第一个原因（i18n key）；没有跳过时为空。
+    pub image_skip_reason: String,
+}
+
+/// 正文里引用的附件图片文件名，按出现顺序去重。
+///
+/// 规则与前端 `attachmentImageRefs` / `isAttachmentPath` 对齐：只认
+/// `attachments/{id}/{name}.{png|jpg|jpeg|gif|webp}`，三段、无穿越、无控制字符。
+/// 这里返回的是**文件名**：真正取附件时按便签自己的路径去找，Markdown 里写的
+/// id 不参与定位（它只用于前端渲染，写错了也不能让我们读到别人的附件）。
+fn attachment_image_names(body: &str) -> Vec<String> {
+    static IMAGE_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static PATH_RE: OnceLock<regex::Regex> = OnceLock::new();
+    let image_re = IMAGE_RE.get_or_init(|| {
+        regex::Regex::new(r"!\[[^\]]*\]\((attachments[\\/][^)\s]+)\)")
+            .expect("attachment image regex")
+    });
+    let path_re = PATH_RE.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)^attachments/[A-Za-z0-9_-]{1,64}/[^/\\:*?"<>|\x00-\x1f]+\.(png|jpe?g|gif|webp)$"#,
+        )
+        .expect("attachment path regex")
+    });
+    let mut names: Vec<String> = Vec::new();
+    for capture in image_re.captures_iter(body) {
+        let path = capture[1].replace('\\', "/");
+        if !path_re.is_match(&path) {
+            continue;
+        }
+        let Some(name) = path.rsplit('/').next() else {
+            continue;
+        };
+        if !names.iter().any(|seen| seen == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+/// `data:` URL 里 base64 载荷解码后的字节数。
+fn data_url_bytes(data_url: &str) -> usize {
+    let payload = data_url
+        .split_once(',')
+        .map_or(data_url, |(_meta, payload)| payload);
+    let padding = payload
+        .bytes()
+        .rev()
+        .take_while(|byte| *byte == b'=')
+        .count()
+        .min(2);
+    // 载荷一定是 4 的倍数，`saturating_sub` 只是不让一个畸形输入变成 panic。
+    (payload.len() / 4 * 3).saturating_sub(padding)
+}
+
+/// 记一张没发出去的图片，并留下第一处原因。
+fn skip_image(bundle: &mut ContextBundle, reason: &str) {
+    bundle.skipped_images += 1;
+    if bundle.image_skip_reason.is_empty() {
+        bundle.image_skip_reason = reason.to_string();
+    }
+}
+
+/// 把一条便签正文里的图片读成 `data:` URL。
+///
+/// 加密便签的附件由 [`Core::attachment_data_url`] 在保险箱解锁时于内存里解密；
+/// 读不到、超体积、超出张数都只计数并跳过这一张，这一轮仍然发文本——绝不让
+/// 整次对话因为一张图失败。
+fn collect_note_images(core: &Core, rel: &str, body: &str, bundle: &mut ContextBundle) {
+    for name in attachment_image_names(body) {
+        let Ok(data_url) = core.attachment_data_url(rel, &name) else {
+            skip_image(bundle, IMAGE_UNREADABLE);
+            continue;
+        };
+        let bytes = data_url_bytes(&data_url);
+        if bytes > MAX_IMAGE_BYTES {
+            skip_image(bundle, IMAGE_TOO_LARGE);
+            continue;
+        }
+        if bundle.images.len() >= MAX_IMAGES {
+            skip_image(bundle, IMAGE_TOO_MANY);
+            continue;
+        }
+        let total: usize = bundle.images.iter().map(|url| data_url_bytes(url)).sum();
+        if total + bytes > MAX_TOTAL_IMAGE_BYTES {
+            skip_image(bundle, IMAGE_TOO_LARGE);
+            continue;
+        }
+        bundle.images.push(data_url);
+    }
 }
 
 /// 逐条读取 `rel_paths` 并组装上下文。读取失败的路径静默跳过；锁定便签与
@@ -70,6 +194,7 @@ pub fn build_context(core: &Core, rel_paths: &[String], allow_encrypted: bool) -
         let Ok(rec) = core.get(rel) else {
             continue;
         };
+        // 安全闸门与正文完全一致：没通过闸门的便签，它的图片也不许外发。
         if rec.locked {
             bundle.skipped_locked += 1;
             continue;
@@ -102,8 +227,30 @@ pub fn build_context(core: &Core, rel_paths: &[String], allow_encrypted: bool) -
             title: rec.note.source_title,
             body,
         });
+        // 图片引用从完整正文里找：正文截断只该影响文字预算，不该让一张写在
+        // 6000 字之后的图凭空消失。
+        collect_note_images(core, rel, &rec.body, &mut bundle);
     }
     bundle
+}
+
+/// 把图片挂到**最后一条 user 消息**上，返回实际挂上的张数。
+///
+/// 只挂用户消息：助手消息是模型自己说的话，给它配图既没有语义，也会被服务商
+/// 当成“模型看过这张图”。没有 user 消息时一张都不挂。
+pub fn attach_images(messages: &mut [ChatMessage], images: &[String]) -> usize {
+    if images.is_empty() {
+        return 0;
+    }
+    let Some(last_user) = messages
+        .iter_mut()
+        .rev()
+        .find(|message| message.role == "user")
+    else {
+        return 0;
+    };
+    last_user.content.push_images(images);
+    images.len()
 }
 
 /// 中文系统提示：只依据提供的便签回答，不编造，不知道就说不知道。
@@ -119,14 +266,13 @@ pub fn system_message(bundle: &ContextBundle, extend: bool) -> ChatMessage {
     // know — with an empty note list, that is every question. So the no-context
     // case gets a plain assistant prompt instead.
     if bundle.notes.is_empty() {
-        return ChatMessage {
-            role: "system".into(),
-            content: "你是「拾笺」中的笔记助理。这次用户没有附带任何便签，\
-                      请正常回答提出的问题。\
-                      不要声称引用了便签内容，也不要假装看过用户的笔记。\
-                      使用 Markdown 格式组织回答。"
-                .into(),
-        };
+        return ChatMessage::text(
+            "system",
+            "你是「拾笺」中的笔记助理。这次用户没有附带任何便签，\
+             请正常回答提出的问题。\
+             不要声称引用了便签内容，也不要假装看过用户的笔记。\
+             使用 Markdown 格式组织回答。",
+        );
     }
 
     let mut content = if extend {
@@ -161,15 +307,13 @@ pub fn system_message(bundle: &ContextBundle, extend: bool) -> ChatMessage {
     } else {
         content.push_str("只依据以上便签回答，不编造；不知道就说不知道。");
     }
-    ChatMessage {
-        role: "system".into(),
-        content,
-    }
+    ChatMessage::text("system", content)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::client::{ContentPart, MessageContent};
     use crate::core::Core;
 
     fn core_with_note(body: &str) -> (tempfile::TempDir, Core, String) {
@@ -187,11 +331,11 @@ mod tests {
         let empty = build_context(&core, &[], false);
         assert!(empty.notes.is_empty());
         let message = system_message(&empty, false);
-        assert!(message.content.contains("没有附带任何便签"));
+        assert!(message.content.plain_text().contains("没有附带任何便签"));
         // The grounding rules must not leak into the no-context case: they
         // would forbid every answer that is not in the (empty) note list.
-        assert!(!message.content.contains("只依据"));
-        assert!(!message.content.contains("以下是可用便签"));
+        assert!(!message.content.plain_text().contains("只依据"));
+        assert!(!message.content.plain_text().contains("以下是可用便签"));
     }
 
     #[test]
@@ -202,16 +346,16 @@ mod tests {
         let loose = system_message(&bundle, true);
 
         // Both still carry the note itself.
-        assert!(strict.content.contains("会议记录：下周上线"));
-        assert!(loose.content.contains("会议记录：下周上线"));
+        assert!(strict.content.plain_text().contains("会议记录：下周上线"));
+        assert!(loose.content.plain_text().contains("会议记录：下周上线"));
         // Only the loose prompt lets the model add what it knows...
-        assert!(loose.content.contains("补充自己已有的知识"));
-        assert!(!strict.content.contains("补充自己已有的知识"));
+        assert!(loose.content.plain_text().contains("补充自己已有的知识"));
+        assert!(!strict.content.plain_text().contains("补充自己已有的知识"));
         // ...and it has to say which parts are not from the notes.
-        assert!(loose.content.contains("明确标注"));
+        assert!(loose.content.plain_text().contains("明确标注"));
         // Neither may invent note content.
-        assert!(loose.content.contains("不得编造"));
-        assert!(strict.content.contains("不得编造"));
+        assert!(loose.content.plain_text().contains("不得编造"));
+        assert!(strict.content.plain_text().contains("不得编造"));
     }
 
     #[test]
@@ -219,8 +363,8 @@ mod tests {
         let (_d, core, rel) = core_with_note("今天开会说了三件事");
         let bundle = build_context(&core, &[rel], false);
         let message = system_message(&bundle, false);
-        assert!(message.content.contains("只依据"));
-        assert!(message.content.contains("今天开会说了三件事"));
+        assert!(message.content.plain_text().contains("只依据"));
+        assert!(message.content.plain_text().contains("今天开会说了三件事"));
     }
 
     #[test]
@@ -282,10 +426,7 @@ mod tests {
     }
 
     fn message(role: &str, content: String) -> ChatMessage {
-        ChatMessage {
-            role: role.into(),
-            content,
-        }
+        ChatMessage::text(role, content)
     }
 
     #[test]
@@ -295,8 +436,8 @@ mod tests {
             .collect();
         let trimmed = trim_history(messages);
         assert_eq!(trimmed.len(), MAX_HISTORY_MESSAGES);
-        assert_eq!(trimmed.last().unwrap().content, "m99");
-        assert_eq!(trimmed.first().unwrap().content, "m60");
+        assert_eq!(trimmed.last().unwrap().content.plain_text(), "m99");
+        assert_eq!(trimmed.first().unwrap().content.plain_text(), "m60");
     }
 
     #[test]
@@ -317,12 +458,210 @@ mod tests {
             message("user", "c".repeat(10_000)),
         ];
         let trimmed = trim_history(messages);
-        let total: usize = trimmed.iter().map(|m| m.content.len()).sum();
+        let total: usize = trimmed.iter().map(|m| m.content.chars()).sum();
         assert!(total <= MAX_HISTORY_CHARS);
-        assert_eq!(trimmed.last().unwrap().content, "c".repeat(10_000));
+        assert_eq!(
+            trimmed.last().unwrap().content.plain_text(),
+            "c".repeat(10_000)
+        );
 
         let huge = trim_history(vec![message("user", "z".repeat(30_000))]);
         assert_eq!(huge.len(), 1);
-        assert_eq!(huge[0].content.len(), 30_000);
+        assert_eq!(huge[0].content.chars(), 30_000);
+    }
+
+    #[test]
+    fn trim_history_counts_image_bytes_against_the_budget() {
+        // A base64 payload is what actually fills the request body; counting
+        // only the text of the same message would keep it and blow the limit.
+        let mut with_image = message("user", "看图".into());
+        with_image
+            .content
+            .push_images(&[format!("data:image/png;base64,{}", "A".repeat(30_000))]);
+        let trimmed = trim_history(vec![
+            message("user", "older question".into()),
+            message("assistant", "older answer".into()),
+            with_image.clone(),
+        ]);
+        assert_eq!(trimmed.len(), 1, "the image alone exceeds the budget");
+        assert_eq!(trimmed[0].content.image_count(), 1);
+
+        // A small image plus text stays: the count is a cost, not a veto.
+        let mut small = message("user", "看图".into());
+        small
+            .content
+            .push_images(&["data:image/png;base64,AAAA".into()]);
+        let trimmed = trim_history(vec![
+            message("user", "older question".into()),
+            message("assistant", "older answer".into()),
+            small,
+        ]);
+        assert_eq!(trimmed.len(), 3);
+    }
+
+    /// A note plus one real attachment in the note's own directory.
+    fn core_with_image(body_prefix: &str, bytes: Vec<u8>) -> (tempfile::TempDir, Core, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = Core::open(dir.path(), &dir.path().join("index.sqlite")).unwrap();
+        let rec = core.create(Some(body_prefix.into()), None).unwrap();
+        let id = core.get(&rec.rel_path).unwrap().note.id;
+        core.save_image(&rec.rel_path, bytes, "png").unwrap();
+        let body = format!("{body_prefix}\n![图片](attachments/{id}/img-1.png)");
+        core.save(
+            &rec.rel_path,
+            crate::core::NotePatch {
+                body: Some(body),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        (dir, core, rec.rel_path)
+    }
+
+    /// PNG signature + filler: `sniff_mime` needs the real signature.
+    fn png_bytes(len: usize) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.resize(len, 0);
+        bytes
+    }
+
+    #[test]
+    fn note_images_are_collected_as_data_urls() {
+        let (_d, core, rel) = core_with_image("一张截图", png_bytes(64));
+        let bundle = build_context(&core, &[rel], false);
+        assert_eq!(bundle.images.len(), 1);
+        assert!(bundle.images[0].starts_with("data:image/png;base64,"));
+        assert_eq!(bundle.skipped_images, 0);
+        assert!(bundle.image_skip_reason.is_empty());
+    }
+
+    #[test]
+    fn an_attachment_is_taken_from_the_notes_own_path_not_the_markdown_id() {
+        // The Markdown claims a directory that is not this note's. Trusting it
+        // would let one note read another note's attachments.
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = Core::open(dir.path(), &dir.path().join("index.sqlite")).unwrap();
+        let rec = core.create(Some(String::new()), None).unwrap();
+        core.save_image(&rec.rel_path, png_bytes(64), "png")
+            .unwrap();
+        core.save(
+            &rec.rel_path,
+            crate::core::NotePatch {
+                body: Some("![图片](attachments/01JBORROW/img-1.png)".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let bundle = build_context(&core, &[rec.rel_path], false);
+        assert_eq!(bundle.images.len(), 1, "found through the note's own id");
+    }
+
+    #[test]
+    fn a_locked_encrypted_note_sends_text_only() {
+        let (_d, mut core, rel) = core_with_image("加密的截图", png_bytes(64));
+        core.vault.configure("pw").unwrap();
+        core.encrypt_note(&rel).unwrap();
+        core.vault.lock();
+        let bundle = build_context(&core, &[rel], true);
+        assert!(bundle.notes.is_empty());
+        assert!(bundle.images.is_empty(), "no image may leave while locked");
+        assert_eq!(bundle.images.len(), 0);
+    }
+
+    #[test]
+    fn an_encrypted_note_needs_the_allowance_before_its_images_go_out() {
+        let (_d, mut core, rel) = core_with_image("加密的截图", png_bytes(64));
+        core.vault.configure("pw").unwrap();
+        core.encrypt_note(&rel).unwrap();
+        // Vault unlocked but the setting is off: text and image both stay home.
+        let denied = build_context(&core, std::slice::from_ref(&rel), false);
+        assert!(denied.notes.is_empty() && denied.images.is_empty());
+        // Allowed: both go out, the attachment decrypted in memory.
+        let allowed = build_context(&core, &[rel], true);
+        assert_eq!(allowed.notes.len(), 1);
+        assert_eq!(allowed.images.len(), 1);
+    }
+
+    #[test]
+    fn a_secret_note_never_ships_its_image_either() {
+        let (_d, core, rel) =
+            core_with_image("ghp_abcdefghijklmnopqrstuvwx1234567890", png_bytes(64));
+        let bundle = build_context(&core, &[rel], true);
+        assert!(bundle.notes.is_empty());
+        assert!(bundle.images.is_empty());
+        assert_eq!(bundle.skipped_secret, 1);
+    }
+
+    #[test]
+    fn an_oversized_image_is_skipped_and_counted() {
+        let (_d, core, rel) = core_with_image("大图", png_bytes(MAX_IMAGE_BYTES + 1));
+        let bundle = build_context(&core, &[rel], false);
+        assert_eq!(bundle.notes.len(), 1, "the text still goes");
+        assert!(bundle.images.is_empty());
+        assert_eq!(bundle.skipped_images, 1);
+        assert_eq!(bundle.image_skip_reason, IMAGE_TOO_LARGE);
+    }
+
+    #[test]
+    fn at_most_four_images_are_sent_and_the_rest_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = Core::open(dir.path(), &dir.path().join("index.sqlite")).unwrap();
+        let rec = core.create(Some(String::new()), None).unwrap();
+        let id = core.get(&rec.rel_path).unwrap().note.id;
+        let mut body = String::from("五张图");
+        for _ in 0..5 {
+            // save_image picks img-1…img-5, and returns the Markdown for each.
+            body.push('\n');
+            body.push_str(
+                &core
+                    .save_image(&rec.rel_path, png_bytes(64), "png")
+                    .unwrap(),
+            );
+        }
+        core.save(
+            &rec.rel_path,
+            crate::core::NotePatch {
+                body: Some(body.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let bundle = build_context(&core, &[rec.rel_path], false);
+        assert_eq!(bundle.images.len(), MAX_IMAGES);
+        assert_eq!(bundle.skipped_images, 1);
+        assert_eq!(bundle.image_skip_reason, IMAGE_TOO_MANY);
+        assert!(body.contains(&id));
+    }
+
+    #[test]
+    fn images_are_attached_to_the_last_user_message_only() {
+        let mut messages = vec![
+            message("user", "first".into()),
+            message("assistant", "reply".into()),
+            message("user", "look".into()),
+            message("assistant", "tail".into()),
+            message("user", "last".into()),
+        ];
+        let images = vec!["data:image/png;base64,AAAA".to_string()];
+        assert_eq!(attach_images(&mut messages, &images), 1);
+        assert_eq!(messages[0].content.image_count(), 0);
+        assert_eq!(messages[1].content.image_count(), 0);
+        assert_eq!(messages[4].content.image_count(), 1);
+        assert_eq!(messages[4].content.plain_text(), "last");
+        // Text stays first, so the model reads the question before the picture.
+        match &messages[4].content {
+            MessageContent::Parts(parts) => {
+                assert!(matches!(parts.first(), Some(ContentPart::Text(text)) if text == "last"))
+            }
+            other => panic!("expected parts, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn images_without_a_user_turn_are_not_attached() {
+        let mut messages = vec![message("assistant", "unsolicited".into())];
+        let images = vec!["data:image/png;base64,AAAA".to_string()];
+        assert_eq!(attach_images(&mut messages, &images), 0);
+        assert_eq!(messages[0].content.image_count(), 0);
     }
 }
