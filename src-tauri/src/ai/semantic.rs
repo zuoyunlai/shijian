@@ -1,4 +1,8 @@
-//! 语义索引的纯函数与索引辅助：模型标识、可索引便签、余弦排序与批次校验。
+//! 语义索引的纯函数与索引辅助：模型标识、可索引便签、余弦排序、批次校验，
+//! 以及按便签串行化的索引任务闩锁。
+
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, Weak};
 
 use crate::core::{Core, NoteRecord};
 
@@ -25,10 +29,13 @@ pub fn model_key(provider: &str, base_url: &str, model: &str) -> String {
     )
 }
 
-/// 一条待索引便签及其按块切好的正文。
+/// 一条待索引便签、它的正文指纹与按块切好的正文。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChunkCandidate {
     pub rel_path: String,
+    /// 快照时的正文指纹。嵌入要走网络，等回来时正文可能已被编辑；写入前重新
+    /// 读取并比对，指纹变了就不覆盖向量（否则会把旧正文的向量当新正文的）。
+    pub content_hash: String,
     pub chunks: Vec<String>,
 }
 
@@ -115,6 +122,7 @@ pub fn indexable(core: &Core) -> Vec<ChunkCandidate> {
             } else {
                 Some(ChunkCandidate {
                     rel_path: indexed.rel_path,
+                    content_hash: indexed.content_hash,
                     chunks,
                 })
             }
@@ -156,6 +164,65 @@ pub fn hit_visible(record: &NoteRecord) -> bool {
     !record.locked && !record.encrypted && !record.note.secret && record.category != "secret"
 }
 
+/// 按 `rel_path` 的索引任务闩锁表。
+///
+/// 手动重建与自动更新可能同时进行：同一便签的「读快照 → 嵌入 → 校验 → 写入」
+/// 必须排队，否则两次运行交错写入时，先算出的旧向量会盖掉新向量。用 `Weak`
+/// 保存，最后一个引用释放后条目自然消失，不随数据目录切换积累。
+static PATH_LOCKS: OnceLock<std::sync::Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
+
+fn path_lock(rel_path: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let registry = PATH_LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    // 注册表持锁 panic 时照常继续：它只保护一个映射，不涉及数据一致性。
+    let mut locks = registry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(lock) = locks.get(rel_path).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(rel_path.to_string(), Arc::downgrade(&lock));
+    lock
+}
+
+/// 取得一组路径的独占权，按路径排序后逐个获取（固定顺序，两个调用不会互等）。
+///
+/// 返回的 guard 离开作用域即按相反顺序释放，调用方只需持有它覆盖整个
+/// 「快照 → 嵌入 → 写入」过程。
+pub async fn lock_paths(rel_paths: &[String]) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+    let mut unique = rel_paths.to_vec();
+    unique.sort();
+    unique.dedup();
+    let mut guards = Vec::with_capacity(unique.len());
+    for rel in unique {
+        guards.push(path_lock(&rel).lock_owned().await);
+    }
+    guards
+}
+
+/// 写入前的复核：正文没变、仍然可索引，才允许覆盖已有向量。
+///
+/// 嵌入期间用户可能改了正文、把便签标成密钥或删掉它。此时覆盖向量就是把
+/// 旧正文的向量挂到新正文上（或让已删除/加密的正文留下向量），所以宁可这
+/// 一条不更新，留待下一轮按新正文重建。
+pub fn still_current(core: &Core, candidate: &ChunkCandidate) -> bool {
+    let Ok(note) = core.store.load(&candidate.rel_path) else {
+        return false;
+    };
+    if note.encrypted || note.body.trim().is_empty() {
+        return false;
+    }
+    if super::policy::is_secret(
+        note.secret,
+        crate::core::effective_category(&note),
+        &note.body,
+    ) {
+        return false;
+    }
+    crate::dedup::content_hash(&note.body) == candidate.content_hash
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,6 +259,38 @@ mod tests {
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].rel_path, alpha.rel_path);
         assert_eq!(notes[0].chunks, vec!["alpha"]);
+        // 快照带上正文指纹，写入前才能判断正文有没有被改过。
+        assert_eq!(
+            notes[0].content_hash,
+            crate::dedup::content_hash(&alpha.body)
+        );
+    }
+
+    #[test]
+    fn a_changed_or_deleted_body_makes_the_snapshot_stale() {
+        let (_d, mut core) = temp_core();
+        let rec = core.create(Some("原始正文".into()), None).unwrap();
+        let candidate = indexable(&core)
+            .into_iter()
+            .find(|candidate| candidate.rel_path == rec.rel_path)
+            .expect("便签应可索引");
+        assert!(still_current(&core, &candidate));
+
+        core.save(
+            &rec.rel_path,
+            crate::core::NotePatch {
+                body: Some("嵌入期间被改过的正文".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            !still_current(&core, &candidate),
+            "正文变了就不能用旧快照覆盖向量"
+        );
+
+        core.delete(&rec.rel_path).unwrap();
+        assert!(!still_current(&core, &candidate), "便签删了也不能写向量");
     }
 
     #[test]

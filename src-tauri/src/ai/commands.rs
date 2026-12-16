@@ -1677,6 +1677,10 @@ async fn embed_candidates(
 /// 重建当前 embedding 模型的全部向量。所有便签的分块按每批最多 16 块合并
 /// 嵌入；一条便签的任何一块失败都整条计为失败，但**保留其旧向量**——瞬时失败
 /// （限流/超时/5xx）不该把好数据删掉，下次成功重建会覆盖。
+///
+/// 索引任务按 `rel_path` 串行（见 [`semantic::lock_paths`]），且每条便签在写入
+/// 前都会复核正文指纹；嵌入期间被改过的便签这一轮跳过、保留旧向量，等下一次
+/// 按新正文重建，不会把旧正文的向量挂到新正文上。
 #[tauri::command]
 pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResult, String> {
     let (cfg, key, model_key, candidates, all) = {
@@ -1686,27 +1690,36 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
         // `all` counts every indexed note so `skipped` covers encrypted and
         // empty-body notes the candidate filter dropped.
         let all = core.index.list(crate::core::LIST_LIMIT).len();
-        // Switching models used to leave the old model's vectors in the table
-        // forever; they are unreadable by the new model but still on disk.
-        // 只清「其它模型」的向量：当前模型的好向量必须留到写入成功后再由
-        // prune_vectors 收尾，否则嵌入失败一次就把全库向量清空了。
-        core.index.prune_vectors_except(&model_key);
         (cfg, key, model_key, candidates, all)
     };
+
+    // 整个「快照 → 嵌入 → 校验 → 写入」期间独占这些便签：并发的自动更新不能
+    // 在中间插进来写同一批向量。
+    let paths: Vec<String> = candidates
+        .iter()
+        .map(|candidate| candidate.rel_path.clone())
+        .collect();
+    let _serial = semantic::lock_paths(&paths).await;
 
     let api_key = key_secret(&key);
     let updated = crate::core::time::now_rfc3339();
     let (results, first_error) = embed_candidates(&cfg, api_key, &candidates).await;
     let mut indexed = 0usize;
     let mut failed = 0usize;
+    let mut stale = 0usize;
     {
         let core = crate::lock(&state.core);
         for (candidate, result) in candidates.iter().zip(results) {
             match result {
-                Some(vectors) => {
+                Some(vectors) if semantic::still_current(&core, candidate) => {
                     core.index
                         .put_vectors(&candidate.rel_path, &model_key, &vectors, &updated);
                     indexed += 1;
+                }
+                Some(_) => {
+                    // 正文在嵌入期间被改过：写下去就是旧正文的向量，这一条留到
+                    // 下一轮按新正文重建，旧向量原样保留。
+                    stale += 1;
                 }
                 None => {
                     // 嵌入失败（已重试）：保留该便签原有的向量，等下次成功重建覆盖。
@@ -1721,6 +1734,12 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
         // whose notes table no longer holds the old root's paths. 放在写入成功后
         // 才执行，避免嵌入失败时把全库好向量一起清掉。
         core.index.prune_vectors();
+        // 切换模型时旧模型的向量只有在**这一轮全部写成功**后才清理：之前放在
+        // 嵌入前清理，一旦本轮失败就只剩半套向量；先建好新的命名空间、确认没有
+        // 失败与滞留条目，再收掉旧空间。
+        if failed == 0 && stale == 0 {
+            core.index.prune_vectors_except(&model_key);
+        }
     }
 
     if indexed == 0 && failed > 0 {
@@ -1728,7 +1747,7 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
     }
     Ok(SemanticResult {
         indexed,
-        skipped: all.saturating_sub(candidates.len()),
+        skipped: all.saturating_sub(candidates.len()) + stale,
         failed,
     })
 }
@@ -1736,12 +1755,16 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
 /// 更新指定便签的向量。读取用 `store.load`（不解密）：读取失败、加密或空正文
 /// 的便签删除旧向量并计入 `skipped`；分块嵌入失败时**保留**该条旧向量（瞬时
 /// 失败不该清掉好数据），下次成功更新会覆盖。
+///
+/// 同一便签的更新按 `rel_path` 串行，并在写入前复核正文指纹：嵌入期间正文被
+/// 改过的这一条不计入 `indexed`，保留旧向量等下一轮重建。
 #[tauri::command]
 pub async fn semantic_update(
     state: State<'_, AppState>,
     rel_paths: Vec<String>,
 ) -> Result<SemanticResult, String> {
-    let (cfg, key, model_key, prepared, skipped) = {
+    let _serial = semantic::lock_paths(&rel_paths).await;
+    let (cfg, key, model_key, prepared, mut skipped) = {
         let (cfg, key, model_key) = embedding_setup(&state)?;
         let core = crate::lock(&state.core);
         let mut prepared: Vec<semantic::ChunkCandidate> = Vec::new();
@@ -1774,6 +1797,7 @@ pub async fn semantic_update(
             }
             prepared.push(semantic::ChunkCandidate {
                 rel_path: rel.clone(),
+                content_hash: crate::dedup::content_hash(&note.body),
                 chunks,
             });
         }
@@ -1789,10 +1813,14 @@ pub async fn semantic_update(
         let core = crate::lock(&state.core);
         for (candidate, result) in prepared.iter().zip(results) {
             match result {
-                Some(vectors) => {
+                Some(vectors) if semantic::still_current(&core, candidate) => {
                     core.index
                         .put_vectors(&candidate.rel_path, &model_key, &vectors, &updated);
                     indexed += 1;
+                }
+                Some(_) => {
+                    // 正文在嵌入期间变了：保留旧向量，等下一次按新正文更新。
+                    skipped += 1;
                 }
                 None => {
                     // 嵌入失败（已重试）：保留该便签原有的向量，等下次成功更新覆盖。
