@@ -559,8 +559,7 @@ impl NoteStore {
             .history_dir(id)
             .ok_or_else(|| invalid_input(format!("invalid note id: {id}")))?;
         std::fs::create_dir_all(&dir)?;
-        let desired = format!("{}.md", history_stamp());
-        let destination = unique_target(&dir, OsStr::new(&desired));
+        let destination = history_target(&dir, &history_stamp());
         crate::fsutil::atomic_write(&destination, &bytes)?;
         Ok(destination
             .file_name()
@@ -593,8 +592,15 @@ impl NoteStore {
                 })
             })
             .collect();
-        // Names carry a fixed-width UTC stamp, so string order is capture order.
-        versions.sort_by(|a, b| b.name.cmp(&a.name));
+        // Newest first. The stamp alone is not enough: several saves can land in
+        // the same millisecond, and those share a stamp, so the tie has to come
+        // from the `~NNN` counter instead of from raw string order (where `~`
+        // sorts before `.` and the group would come back reversed).
+        versions.sort_by(|a, b| {
+            history_sort_key(&b.name)
+                .cmp(&history_sort_key(&a.name))
+                .then_with(|| b.name.cmp(&a.name))
+        });
         versions
     }
 
@@ -898,6 +904,38 @@ fn history_stamp() -> String {
     crate::core::time::now_rfc3339().replace([':', '.'], "-")
 }
 
+/// Destination for a new snapshot inside `dir`: `{stamp}.md`, then
+/// `{stamp}~001.md`, `{stamp}~002.md`… for further saves within the same
+/// millisecond.
+///
+/// The counter is fixed-width and separated by `~` so that
+/// [`history_sort_key`] can read it back; `unique_target`'s date suffix cannot
+/// be parsed apart from the stamp, which made the two save orders disagree.
+fn history_target(dir: &Path, stamp: &str) -> PathBuf {
+    let first = dir.join(format!("{stamp}.md"));
+    if !first.exists() {
+        return first;
+    }
+    for counter in 1u32.. {
+        let candidate = dir.join(format!("{stamp}~{counter:03}.md"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    unreachable!("the counter space is wide enough for any note's history")
+}
+
+/// Sort key for a snapshot name: `(stamp, counter)`, where the counter is 0 for
+/// a name written in the first millisecond and `1..` for later saves that
+/// collided with it.
+fn history_sort_key(name: &str) -> (&str, u32) {
+    let stem = name.strip_suffix(".md").unwrap_or(name);
+    match stem.rsplit_once('~') {
+        Some((stamp, counter)) => (stamp, counter.parse().unwrap_or(0)),
+        None => (stem, 0),
+    }
+}
+
 /// An `InvalidInput` store error, used where a caller-supplied id or file name
 /// would otherwise escape the directory it belongs to.
 fn invalid_input(message: String) -> io::Error {
@@ -1097,6 +1135,60 @@ mod tests {
         for bad in ["", ".", "..", "../x", r"C:\x", "a/b", "a b", "a.b", "é"] {
             assert!(!is_safe_id(bad), "expected {bad:?} to be rejected");
         }
+    }
+
+    /// Several saves inside one millisecond share a stamp, so the `~NNN` counter
+    /// is what orders them. Sorting the raw names would put the whole group back
+    /// to front-to-back (`~` sorts before `.`), which made retention keep the
+    /// oldest bodies.
+    #[test]
+    fn same_millisecond_snapshots_list_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NoteStore::new(dir.path().to_path_buf());
+        let history = dir.path().join(HISTORY_DIR).join("01J1");
+        std::fs::create_dir_all(&history).unwrap();
+        let stamp = "2026-12-16T10-00-00-000Z";
+        std::fs::write(history.join(format!("{stamp}.md")), "v0").unwrap();
+        for counter in 1..=4 {
+            std::fs::write(history.join(format!("{stamp}~{counter:03}.md")), "v").unwrap();
+        }
+
+        let names: Vec<String> = store
+            .list_history("01J1")
+            .into_iter()
+            .map(|version| version.name)
+            .collect();
+        let expected: Vec<String> = (0..=4)
+            .rev()
+            .map(|counter| match counter {
+                0 => format!("{stamp}.md"),
+                counter => format!("{stamp}~{counter:03}.md"),
+            })
+            .collect();
+        assert_eq!(names, expected);
+    }
+
+    /// A name that collides with an existing snapshot gets a counter that
+    /// [`history_sort_key`] can read back.
+    #[test]
+    fn history_target_counts_collisions_in_a_parsable_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let stamp = "2026-12-16T10-00-00-000Z";
+        let first = history_target(dir.path(), stamp);
+        assert_eq!(
+            first.file_name().unwrap(),
+            OsStr::new("2026-12-16T10-00-00-000Z.md")
+        );
+        std::fs::write(&first, "a").unwrap();
+        let second = history_target(dir.path(), stamp);
+        assert_eq!(
+            second.file_name().unwrap(),
+            OsStr::new("2026-12-16T10-00-00-000Z~001.md")
+        );
+        assert!(
+            history_sort_key("2026-12-16T10-00-00-000Z.md")
+                < history_sort_key("2026-12-16T10-00-00-000Z~001.md")
+        );
     }
 
     #[test]
