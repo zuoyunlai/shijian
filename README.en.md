@@ -7,12 +7,13 @@
 Shijian collects the notes that pile up on the edges of your desktop. It lives in the system
 tray, opens a new note on a global hotkey, and keeps every note as a Markdown file on disk —
 drop the data folder into OneDrive, Nextcloud or any synced directory and your notes follow you.
-Search, timeline, duplicate cleanup, a master-password vault (0.2), a bring-your-own-key AI
-assistant (0.3), and semantic search, capture suggestions and paragraph-by-paragraph translation
-(0.4) are all part of it. The first public release was 0.5, and the current feature set also
-includes trash, web clipping, Windows Sticky Notes import, due-date reminders, the centered work
-window and a daily review.
-The current version is **0.8** — see the [CHANGELOG](CHANGELOG.md) for the version-by-version story.
+Search, tag filtering, timeline, duplicate cleanup, a master-password vault (0.2), a
+bring-your-own-key AI assistant (0.3), and semantic search, capture suggestions and
+paragraph-by-paragraph translation (0.4) are all part of it. The first public release was 0.5, and
+the current feature set also includes trash, web clipping, Windows Sticky Notes import, due-date
+reminders, the centered work window, a daily review and phone capture. Version 0.9 adds tags, plus
+an automatic read of every clipped page that proposes tags for it.
+The current version is **0.9** — see the [CHANGELOG](CHANGELOG.md) for the version-by-version story.
 
 ## Download
 
@@ -98,6 +99,12 @@ questions:
   multi-turn conversation with the current note or a set of search results as context. Answers and
   summaries can be saved as note cards in one click; the tray item "New card from clipboard"
   turns replies from other AI tools into notes.
+- **Streamed answers**: replies render as the provider pushes them, so a long answer appears while
+  it is still being written; sources found by "Ask notes" are listed once the answer lands.
+- **Reading what you capture**: after a clipboard or phone capture is saved, the assistant reads it
+  once and offers a few points, tag candidates and similar notes. The points are shown once and
+  never stored; tags are written only when you accept them, and the candidates come from the tags
+  already in your library.
 - **Images**: when a question carries notes with image attachments, those images travel with the
   last user message to a vision model (encrypted notes must be unlocked and allowed for outbound
   use; images are decrypted in memory). If the model cannot see images, they exceed the limits
@@ -284,6 +291,10 @@ search with the note. Add a date suffix at the end of a task line to give it a d
   reminder is skipped quietly and retried on the next sweep instead of failing or interrupting.
 - With the vault locked, a due task in an encrypted note only says "unlock to see it"; no body text
   goes into the notification.
+- **Finding todos you never wrote down**: the todo view has "Find missing todos", which reads your
+  most recently updated notes for sentences that read like tasks but are not task lines. It only
+  suggests; a todo is written when you accept it, together with an `@date` when the body implies
+  one. Needs the AI assistant enabled.
 
 ## Phone capture (local network)
 
@@ -330,6 +341,20 @@ networks only.
   the right-hand preview of the work window. List views render no HTML, so scrolling stays cheap and
   there is no second rendering path to keep safe.
 
+## Tags
+
+- **Stored in the front matter**: tags are a `tags:` list, which Obsidian reads as tags too. On save
+  a leading `#` is dropped, inner whitespace collapsed and duplicates removed case-insensitively
+  (the first spelling wins). A hand-written `tags: work` single value is accepted, and a malformed
+  type costs the tags rather than the note.
+- **Edited in place**: the sidebar editor keeps an "Add a tag…" field at the bottom — Enter adds,
+  ✕ removes, no mode switching. While the work window owns the note, the panel shows its tags
+  read-only.
+- **Click to filter**: a tag on a card is a filter of its own; click once to show only notes carrying
+  it, click again to clear.
+- **Suggested by the assistant**: capture suggestions draw their candidates from the tags already in
+  your library, and only the ones you accept are written.
+
 ## Index and search
 
 - The index is a rebuildable local cache, kept outside the data folder. Deleting it only triggers a
@@ -356,8 +381,9 @@ vault and both apps can use it:
 
 - Shijian reads only the `.md` files **directly under** `notes/`. Subfolders and Markdown files in
   the vault root are neither read nor written.
-- **Unknown front matter fields are preserved verbatim**: a `rating:`, extra `tags:` or a comment you
-  add elsewhere survives every save. Shijian only maintains the fields it owns.
+- **Unknown front matter fields are preserved verbatim**: a `rating:`, an `aliases:` list or a
+  comment you add elsewhere survives every save. Shijian only maintains the fields it owns; `tags:`
+  is one of them (rules in [Tags](#tags)), so outside writers should use a YAML list.
 - You can rename notes freely: identity comes from `id` in the front matter, so the note and its
   attachment folder still line up after a rename.
 - **New-note filename template**: Settings → Data directory has "New note filename template",
