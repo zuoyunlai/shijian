@@ -149,6 +149,9 @@
 
   /** Toggle the `index`-th task checkbox from the rendered preview. */
   async function togglePreviewTask(index: number): Promise<void> {
+    // The work window owns the note: toggling from the stale panel preview
+    // would write its old body over the work window's edits.
+    if (suspended) return;
     const next = toggleTask(draft.body, index);
     if (next === draft.body) return;
     draft.body = next;
@@ -525,6 +528,7 @@
         class="icon"
         title={t("noteEditor.editSource")}
         aria-label={t("noteEditor.editSource")}
+        disabled={suspended}
         onclick={beginEditSource}>✎</button
       >
       <button
@@ -532,13 +536,14 @@
         class="icon"
         title={t("noteEditor.clearSource")}
         aria-label={t("noteEditor.clearSource")}
+        disabled={suspended}
         onclick={clearSource}>✕</button
       >
     </div>
   {/if}
 
   <div class="tag-wrap">
-    <TagEditor tags={tags} onchange={applyTags} />
+    <TagEditor tags={tags} onchange={applyTags} disabled={suspended} />
   </div>
 
   {#if suspended}
@@ -871,7 +876,7 @@
           <button
             type="button"
             class="ai-action"
-            disabled={translationStale || insertingTranslation}
+            disabled={translationStale || insertingTranslation || suspended}
             onclick={() => void insertTranslation()}
           >
             {t("translation.insert")}

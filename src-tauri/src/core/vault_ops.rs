@@ -76,7 +76,15 @@ impl Core {
             self.decrypt_attachments(&note.id)?;
             return self.record(rel.to_owned(), note);
         }
-        note.body = self.decrypt_note_body(&note)?.to_string();
+        // Decrypt into memory first, then convert attachments BEFORE writing
+        // the plaintext body: mirroring encrypt_note's safe order. If an
+        // attachment fails, the note still has encrypted=true on disk, so
+        // batch_decrypt will pick it up again and the retry resumes with the
+        // remaining .enc files. Writing the body first would flip encrypted to
+        // false and leave .enc attachments with no path that retries them.
+        let plaintext_body = self.decrypt_note_body(&note)?.to_string();
+        self.decrypt_attachments(&note.id)?;
+        note.body = plaintext_body;
         note.encrypted = false;
         note.crypto = None;
         note.updated = now_rfc3339();
@@ -88,9 +96,6 @@ impl Core {
         self.record_write(written);
         self.upsert(rel, &note);
         self.cache_decrypted(rel, &note);
-        // The note is plaintext from here on, so converting attachments now
-        // can only ever fail towards "still encrypted" (the safe side).
-        self.decrypt_attachments(&note.id)?;
         self.record(rel.to_owned(), note)
     }
 
@@ -155,7 +160,11 @@ impl Core {
 
     /// Encrypts every plaintext file in the note's attachment directory in
     /// place: writes `{name}.enc` (nonce line + ciphertext) then removes the
-    /// plaintext file.
+    /// plaintext file. The `.enc` is written atomically, so a crash leaves
+    /// either a complete ciphertext or no `.enc` at all, never a truncated one.
+    /// Retrying is safe: a leftover `{name}.enc` next to its plaintext is only
+    /// trusted after a successful trial decryption, and the plaintext is then
+    /// removed; a corrupt `.enc` is re-encrypted from the surviving plaintext.
     fn encrypt_attachments(&mut self, id: &str) -> Result<()> {
         let Some(dir) = self.store.attachments_dir(id) else {
             return Ok(());
@@ -175,15 +184,37 @@ impl Core {
                 continue;
             }
             let path = entry.path();
+            let enc_path = dir.join(format!("{name}.enc"));
+            let aad = attachment_aad(id, &name);
+            if enc_path.exists() {
+                // A previous run may have written the .enc but crashed before
+                // removing the plaintext. If that ciphertext is complete and
+                // decrypts, only the plaintext removal remains to be done.
+                let existing = std::fs::read(&enc_path)
+                    .with_context(|| format!("read attachment {}", enc_path.display()))?;
+                if let Some((nonce, ciphertext)) = split_encrypted(&existing)
+                    && self
+                        .vault
+                        .decrypt_bytes(aad.as_bytes(), nonce, ciphertext)
+                        .is_ok()
+                {
+                    std::fs::remove_file(&path).with_context(|| {
+                        format!("remove plaintext attachment {}", path.display())
+                    })?;
+                    self.record_write(enc_path);
+                    self.record_write(path);
+                    continue;
+                }
+                // Otherwise the .enc is truncated/corrupt; fall through and
+                // re-encrypt from the plaintext that is still on disk.
+            }
             let bytes = std::fs::read(&path)
                 .with_context(|| format!("read attachment {}", path.display()))?;
-            let aad = attachment_aad(id, &name);
             let (nonce, ciphertext) = self
                 .vault
                 .encrypt_bytes(aad.as_bytes(), &bytes)
                 .map_err(|err| anyhow::anyhow!("加密附件失败：{err}"))?;
-            let enc_path = dir.join(format!("{name}.enc"));
-            std::fs::write(&enc_path, encrypted_payload(&nonce, &ciphertext))
+            crate::fsutil::atomic_write(&enc_path, &encrypted_payload(&nonce, &ciphertext))
                 .with_context(|| format!("write attachment {}", enc_path.display()))?;
             std::fs::remove_file(&path)
                 .with_context(|| format!("remove plaintext attachment {}", path.display()))?;
@@ -224,7 +255,7 @@ impl Core {
                 .decrypt_bytes(aad.as_bytes(), nonce, ciphertext)
                 .map_err(|err| anyhow::anyhow!("解密附件失败：{err}"))?;
             let out_path = dir.join(original);
-            std::fs::write(&out_path, &*plaintext)
+            crate::fsutil::atomic_write(&out_path, &plaintext)
                 .with_context(|| format!("write attachment {}", out_path.display()))?;
             std::fs::remove_file(&path)
                 .with_context(|| format!("remove attachment ciphertext {}", path.display()))?;

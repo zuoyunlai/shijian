@@ -59,6 +59,13 @@
 
   async function setupPassword(): Promise<void> {
     resetMessages();
+    // The recovery key is shown only once. Submitting before the user confirmed
+    // saving it would silently destroy it here (recoveryKey = null), leaving a
+    // vault whose forgotten password can never be recovered.
+    if (recoveryKey !== null && !recoverySaved) {
+      error = t("vault.recoverySaveFirst");
+      return;
+    }
     if (lengthOf(password) < MIN_LENGTH) {
       error = t("vault.tooShort");
       return;

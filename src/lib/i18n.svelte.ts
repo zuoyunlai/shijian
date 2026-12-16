@@ -377,6 +377,7 @@ const dict = {
     recoveryCopy: { zh: "复制恢复密钥", en: "Copy recovery key" },
     recoveryCopied: { zh: "已复制", en: "Copied" },
     recoverySaved: { zh: "我已抄好并保存", en: "I wrote it down and saved it" },
+    recoverySaveFirst: { zh: "恢复密钥只显示这一次：请先复制或抄写并勾选“我已抄好并保存”，再设置主密码。", en: "The recovery key is shown only once. Copy or write it down and tick “I wrote it down and saved it” before setting the master password." },
     recoveryReplace: { zh: "生成/更换恢复密钥", en: "Create or replace a recovery key" },
     recoveryInstalled: { zh: "恢复密钥已更新，请抄下来保存。", en: "The recovery key was updated — write it down now." },
     useRecovery: { zh: "使用恢复密钥", en: "Use a recovery key" },

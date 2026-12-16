@@ -167,6 +167,8 @@ export const store = $state({
     citations: {} as Record<number, Citation[]>,
     /** Source notes of each "ask my notes" reply, keyed by its message index. */
     noteCitations: {} as Record<number, NoteCitation[]>,
+    /** Whether each reply's RAG sources included encrypted notes, by index. */
+    replyEncrypted: {} as Record<number, boolean>,
     busy: false,
     result: null as OrganizeReply | null,
     /** `relPath` of the note `result` was generated from; guards apply. */

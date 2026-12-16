@@ -189,8 +189,14 @@ function aiContextPaths(): string[] {
   return [];
 }
 
-/** Whether any note in the current context is stored encrypted. */
-function aiContextHasEncrypted(): boolean {
+/**
+ * Whether any note feeding this answer is stored encrypted.
+ *
+ * `replyIndex` identifies the assistant reply being saved: for RAG the backend
+ * reports authoritatively whether its sources included encrypted notes (the
+ * list only holds the first page, so a local lookup would miss most of them).
+ */
+function aiContextHasEncrypted(replyIndex?: number): boolean {
   const context = store.ai.context;
   if (context.kind === "note" && context.relPath) {
     return isEncrypted(context.relPath);
@@ -198,10 +204,25 @@ function aiContextHasEncrypted(): boolean {
   if (context.kind === "search") {
     return context.searchPaths.some(isEncrypted);
   }
+  if (context.kind === "notes") {
+    if (replyIndex !== undefined && store.ai.replyEncrypted[replyIndex] === true) {
+      return true;
+    }
+    // Fallback for replies without the flag (e.g. an older client): any
+    // retrieved citation known to be encrypted still forces an encrypted card.
+    const citations =
+      replyIndex !== undefined ? store.ai.noteCitations[replyIndex] : undefined;
+    return (citations ?? []).some((citation) => isEncrypted(citation.relPath));
+  }
   return false;
 }
 
 function isEncrypted(relPath: string): boolean {
+  // The open note may come from a review/todo/work window and be absent from
+  // the first list page, so it must be checked too.
+  if (store.editingRecord?.relPath === relPath) {
+    return store.editingRecord.encrypted;
+  }
   const summary =
     store.notes.find((record) => record.relPath === relPath) ??
     store.searchResults?.find((record) => record.relPath === relPath);
@@ -302,6 +323,7 @@ export async function askAi(text: string): Promise<AskAiOutcome> {
     if (reply.noteCitations?.length) {
       store.ai.noteCitations[replyIndex] = reply.noteCitations;
     }
+    store.ai.replyEncrypted[replyIndex] = reply.usedEncrypted === true;
     store.ai.lastMeta = {
       promptTokens: reply.usage?.promptTokens ?? null,
       completionTokens: reply.usage?.completionTokens ?? null,
@@ -550,11 +572,14 @@ async function purgeNewCard(relPath: string, noteId: string): Promise<void> {
  * Create a note from AI text without leaving the AI screen, tag it as
  * AI-authored, mirror the context's encryption, and refresh the list.
  */
-async function saveAsCard(text: string): Promise<NoteRecord | null> {
+async function saveAsCard(
+  text: string,
+  replyIndex?: number,
+): Promise<NoteRecord | null> {
   const body = text.trim();
   if (!body) return null;
   store.error = null;
-  const mirrorEncryption = aiContextHasEncrypted();
+  const mirrorEncryption = aiContextHasEncrypted(replyIndex);
   // Never write AI output derived from an encrypted note as a plaintext card
   // while the vault is locked: the card could not be encrypted afterwards.
   if (mirrorEncryption && store.ai.status?.vaultLocked) {
@@ -597,9 +622,12 @@ async function saveAsCard(text: string): Promise<NoteRecord | null> {
   }
 }
 
-/** Save one assistant answer as a note card. */
-export function saveAnswerAsCard(text: string): Promise<NoteRecord | null> {
-  return saveAsCard(text);
+/** Save one assistant answer as a note card; `replyIndex` locates its RAG sources. */
+export function saveAnswerAsCard(
+  text: string,
+  replyIndex?: number,
+): Promise<NoteRecord | null> {
+  return saveAsCard(text, replyIndex);
 }
 
 /** Save the current organize/todos result as a note card. */
@@ -1005,6 +1033,7 @@ export function clearAiChat(): void {
   store.ai.lastMeta = null;
   store.ai.citations = {};
   store.ai.noteCitations = {};
+  store.ai.replyEncrypted = {};
 }
 
 /** Drop the transcript, reset the context and re-read status (data-dir switch / vault). */

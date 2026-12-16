@@ -126,7 +126,9 @@ impl Core {
             .collect();
         let mut purged = 0usize;
         for trash_name in expired {
-            if self.store.purge_entry(&trash_name).is_ok() {
+            // Route through Core::purge_entry so a permanent delete also drops
+            // the note's orphaned history, whichever caller triggers it.
+            if self.purge_entry(&trash_name).is_ok() {
                 purged += 1;
             }
         }
@@ -162,9 +164,42 @@ impl Core {
     }
 
     pub fn purge_entry(&self, trash_name: &str) -> Result<()> {
+        // Read the id before the file disappears: it names the note's history
+        // directory, which must be purged together with a permanent delete.
+        let id = self
+            .store
+            .list_trash()
+            .into_iter()
+            .find(|entry| entry.trash_name == trash_name)
+            .and_then(|entry| entry.note)
+            .map(|note| note.id);
         self.store
             .purge_entry(trash_name)
             .with_context(|| format!("purge trash entry {trash_name}"))?;
+        if let Some(id) = id {
+            self.purge_orphaned_history(&id);
+        }
         Ok(())
+    }
+
+    /// Drops `.history/{id}` after a permanent delete, but only when no other
+    /// note still owns that id. A cloud-sync conflict copy (or a note still in
+    /// the trash) shares the id-keyed history directory; purging one copy must
+    /// not destroy the other's versions. Orphaned history of an already gone
+    /// note would otherwise keep its plaintext snapshots for the full
+    /// retention window after the user explicitly deleted the note forever.
+    fn purge_orphaned_history(&self, id: &str) {
+        if !is_safe_id(id) {
+            return;
+        }
+        let alive = self
+            .index
+            .list_all()
+            .iter()
+            .any(|indexed| indexed.note.id == id);
+        if alive || self.store.other_trashed_note_has_id(id, "") {
+            return;
+        }
+        self.store.clear_history(id);
     }
 }

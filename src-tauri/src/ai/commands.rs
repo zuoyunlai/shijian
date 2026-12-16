@@ -92,6 +92,9 @@ pub struct AiReply {
     pub note_citations: Vec<NoteCitation>,
     /// RAG 检索方式：`none` / `semantic` / `keyword` / `hybrid`。
     pub rag_mode: String,
+    /// 本次进入提示词的来源中是否包含加密便签。前端据此决定 AI 结果存卡片
+    /// 时是否沿用加密，避免把加密来源的派生内容写成明文卡片。
+    pub used_encrypted: bool,
 }
 
 /// 整理回复：解析成功给出结构化结果，失败只返回原始文本。
@@ -818,13 +821,16 @@ async fn semantic_lane(state: &AppState, ai: &AiSettings, query: &str) -> Vec<(S
         .collect()
 }
 
+/// 返回候选与“其中是否有加密便签”。后者是保存 AI 结果为卡片时的权威依据：
+/// 前端列表只加载了首屏便签，无法可靠判断 RAG 命中是否含加密正文。
 fn rag_candidates_from_hits(
     core: &crate::core::Core,
     hits: &[rag::FusedHit],
     query: &str,
     allow_encrypted: bool,
-) -> Vec<rag::RagCandidate> {
+) -> (Vec<rag::RagCandidate>, bool) {
     let mut candidates = Vec::new();
+    let mut used_encrypted = false;
     for hit in hits {
         let Ok(record) = core.get(&hit.rel_path) else {
             continue;
@@ -832,6 +838,7 @@ fn rag_candidates_from_hits(
         if !rag_allowed(&record, allow_encrypted) {
             continue;
         }
+        used_encrypted |= record.encrypted;
         let chunk = hit
             .chunk
             .unwrap_or_else(|| rag::best_chunk_for_query(&record.body, query));
@@ -842,7 +849,7 @@ fn rag_candidates_from_hits(
             chunk,
         });
     }
-    candidates
+    (candidates, used_encrypted)
 }
 
 /// 为「问我的笔记」检索相关片段：语义与关键词两路都跑，再按名次融合。
@@ -855,9 +862,9 @@ async fn retrieve_rag(
     state: &AppState,
     ai: &AiSettings,
     query: Option<&str>,
-) -> (Vec<rag::RagSource>, String) {
+) -> (Vec<rag::RagSource>, String, bool) {
     let Some(query) = query.map(str::trim).filter(|query| !query.is_empty()) else {
-        return (Vec::new(), "none".into());
+        return (Vec::new(), "none".into(), false);
     };
 
     let semantic_hits = semantic_lane(state, ai, query).await;
@@ -869,7 +876,7 @@ async fn retrieve_rag(
             .collect()
     };
     let fused = rag::fuse(&semantic_hits, &keyword_paths);
-    let candidates = {
+    let (candidates, used_encrypted) = {
         let core = crate::lock(&state.core);
         rag_candidates_from_hits(&core, &fused, query, ai.allow_encrypted)
     };
@@ -891,7 +898,7 @@ async fn retrieve_rag(
         (false, true) => "keyword",
         (false, false) => "none",
     };
-    (sources, mode.into())
+    (sources, mode.into(), used_encrypted)
 }
 
 /// 基于选中的便签进行多轮对话。客户端传入的 `system` 消息会被丢弃，统一用
@@ -941,10 +948,10 @@ pub async fn ai_chat(
     // recent part that fits the budget.
     let messages = context::trim_history(messages);
     let rag_active = rag.unwrap_or(false);
-    let (rag_sources, rag_mode) = if rag_active {
+    let (rag_sources, rag_mode, rag_used_encrypted) = if rag_active {
         retrieve_rag(&state, &ai, search_query.as_deref()).await
     } else {
-        (Vec::new(), String::new())
+        (Vec::new(), String::new(), false)
     };
     let kind = crate::ai::capability::search_kind(&cfg.provider, &cfg.base_url, &cfg.model);
     let want_search = web.unwrap_or(false) && kind != crate::ai::capability::SearchKind::None;
@@ -1070,6 +1077,7 @@ pub async fn ai_chat(
         images_skipped_reason,
         note_citations,
         rag_mode,
+        used_encrypted: rag_used_encrypted,
     })
 }
 
@@ -1372,7 +1380,9 @@ pub async fn ai_capture_blurb(
     };
     let similar = {
         let core = crate::lock(&state.core);
-        similar_citations(&rel_path, &fused, &query, |path| core.get(path).ok())
+        similar_citations(&rel_path, &fused, &query, ai.allow_encrypted, |path| {
+            core.get(path).ok()
+        })
     };
 
     let reply = send_chat(&cfg, &key, &messages, 0.1, 700).await?;
@@ -1415,6 +1425,7 @@ fn similar_citations(
     rel_path: &str,
     hits: &[rag::FusedHit],
     query: &str,
+    allow_encrypted: bool,
     mut get: impl FnMut(&str) -> Option<NoteRecord>,
 ) -> Vec<NoteCitation> {
     let mut citations = Vec::new();
@@ -1425,8 +1436,13 @@ fn similar_citations(
         let Some(record) = get(&hit.rel_path) else {
             continue;
         };
-        // 密钥便签不该因为“相似”被摆进 AI 面板。
-        if record.locked || super::is_blocked_secret(&record) {
+        // 密钥便签不该因为“相似”被摆进 AI 面板。加密便签也受
+        // allow_encrypted 约束（与 rag_allowed 一致）：is_blocked_secret 对
+        // 加密便签恒为 false，只靠它会漏掉这道闸门。
+        if record.locked
+            || (record.encrypted && !allow_encrypted)
+            || super::is_blocked_secret(&record)
+        {
             continue;
         }
         let chunk = hit
@@ -1885,7 +1901,7 @@ mod tests {
             records.push(record);
         }
 
-        let citations = similar_citations("notes/a.md", &hits, "", |path| {
+        let citations = similar_citations("notes/a.md", &hits, "", false, |path| {
             records
                 .iter()
                 .find(|record| record.rel_path == path)
@@ -1915,7 +1931,7 @@ mod tests {
         // 语义一路命中的是第二块。
         let semantic_hits = vec![("notes/long.md".to_string(), 1)];
         let hits = rag::fuse(&semantic_hits, &[]);
-        let citations = similar_citations("notes/a.md", &hits, "", |_| Some(record.clone()));
+        let citations = similar_citations("notes/a.md", &hits, "", false, |_| Some(record.clone()));
         assert_eq!(citations.len(), 1);
         assert!(
             citations[0].snippet.contains("命中段落关键词"),
@@ -1925,11 +1941,30 @@ mod tests {
 
         // 只有关键词命中（没有分块序号）时，按查询词挑最相关的一块。
         let keyword_hits = rag::fuse(&[], &["notes/long.md".to_string()]);
-        let citations =
-            similar_citations("notes/a.md", &keyword_hits, "命中段落关键词", |_| {
-                Some(record.clone())
-            });
+        let citations = similar_citations(
+            "notes/a.md",
+            &keyword_hits,
+            "命中段落关键词",
+            false,
+            |_| Some(record.clone()),
+        );
         assert!(citations[0].snippet.contains("命中段落关键词"));
+    }
+
+    #[test]
+    fn similar_citations_respect_allow_encrypted() {
+        // 加密便签未上锁（locked=false）且 is_blocked_secret 对它恒为 false：
+        // allow_encrypted=false 时也必须被过滤，与 RAG 的 rag_allowed 一致。
+        let mut record = blurb_record(Some("加密便签"), "加密正文");
+        record.rel_path = "notes/encrypted.md".into();
+        record.encrypted = true;
+        let hits = rag::fuse(&[("notes/encrypted.md".to_string(), 0)], &[]);
+
+        let blocked = similar_citations("notes/a.md", &hits, "", false, |_| Some(record.clone()));
+        assert!(blocked.is_empty(), "未允许时加密便签不应出现在相似便签");
+
+        let allowed = similar_citations("notes/a.md", &hits, "", true, |_| Some(record.clone()));
+        assert_eq!(allowed.len(), 1, "用户允许后加密便签可参与相似便签");
     }
 
     #[test]
@@ -2185,11 +2220,12 @@ mod tests {
             .into_iter()
             .map(|record| record.rel_path)
             .collect();
-        let candidates =
+        let (candidates, used_encrypted) =
             rag_candidates_from_hits(&core, &rag::fuse(&[], &paths), "季度报表", false);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].rel_path, plain.rel_path);
         assert_eq!(candidates[0].chunk, 0);
+        assert!(!used_encrypted);
     }
 
     #[test]
@@ -2203,7 +2239,7 @@ mod tests {
             &[(rec.rel_path.clone(), 1)],
             &["notes/missing.md".to_string()],
         );
-        let candidates = rag_candidates_from_hits(&core, &hits, "段落", false);
+        let (candidates, _) = rag_candidates_from_hits(&core, &hits, "段落", false);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].chunk, 1);
     }

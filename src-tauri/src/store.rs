@@ -804,7 +804,7 @@ impl NoteStore {
     }
 
     /// Whether another file in `.trash` still carries `id`.
-    fn other_trashed_note_has_id(&self, id: &str, excluded: &str) -> bool {
+    pub(crate) fn other_trashed_note_has_id(&self, id: &str, excluded: &str) -> bool {
         let Ok(entries) = std::fs::read_dir(self.trash_dir()) else {
             return false;
         };

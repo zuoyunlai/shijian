@@ -2085,3 +2085,197 @@ fn a_rebuild_while_locked_keeps_the_ciphertext() {
     c.unlock("pw").unwrap();
     assert_eq!(c.search("quokkaorchard").len(), 1);
 }
+
+/// C1: an encrypted note's plaintext must never leak into its filename, even
+/// when the template asks for a slug from the first body line.
+#[test]
+fn encrypted_note_filename_never_contains_plaintext() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("pw").unwrap();
+    c.set_filename_template("{date}-{slug}");
+    let secret = "hunter2 银行卡密码";
+    let rec = c.create_encrypted(Some(secret.into()), None).unwrap();
+    assert!(
+        !rec.rel_path.contains("hunter2") && !rec.rel_path.contains("银行卡密码"),
+        "加密便签文件名不应含明文：{}",
+        rec.rel_path
+    );
+
+    let copy = c.duplicate(&rec.rel_path).unwrap();
+    assert!(
+        !copy.rel_path.contains("hunter2") && !copy.rel_path.contains("银行卡密码"),
+        "复制加密便签的文件名也不应含明文：{}",
+        copy.rel_path
+    );
+
+    // 明文便签不受影响：slug 仍来自首行。
+    let plain = c.create(Some("购物清单 牛奶".into()), None).unwrap();
+    assert!(
+        plain.rel_path.contains("购物清单"),
+        "明文便签保留 slug：{}",
+        plain.rel_path
+    );
+}
+
+/// C4: permanently deleting a note drops its history once no same-id copy
+/// remains anywhere.
+#[test]
+fn purging_a_trashed_note_drops_orphaned_history() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("v1".into()), None).unwrap();
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            body: Some("v2".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let id = rec.note.id.clone();
+    assert_eq!(c.store.list_history(&id).len(), 1);
+
+    c.delete(&rec.rel_path).unwrap();
+    let trash_name = c.list_trash()[0].trash_name.clone();
+    c.purge_entry(&trash_name).unwrap();
+    assert!(
+        c.store.list_history(&id).is_empty(),
+        "孤儿历史必须随永久删除清理"
+    );
+}
+
+/// C4: a surviving same-id conflict copy keeps the shared history directory.
+#[test]
+fn purging_keeps_history_while_a_same_id_copy_survives() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("v1".into()), None).unwrap();
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            body: Some("v2".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let id = rec.note.id.clone();
+
+    // 制造同 id 的冲突副本（网盘同步会产生另一份同 id 的文件）。
+    let copy_rel = "notes/conflict-copy.md";
+    std::fs::copy(d.path().join(&rec.rel_path), d.path().join(copy_rel)).unwrap();
+    c.rebuild_index();
+    assert_eq!(c.list().len(), 2);
+
+    c.delete(&rec.rel_path).unwrap();
+    let trash_name = c.list_trash()[0].trash_name.clone();
+    c.purge_entry(&trash_name).unwrap();
+    assert_eq!(
+        c.store.list_history(&id).len(),
+        1,
+        "仍有同 id 存活便签，历史必须保留"
+    );
+}
+
+/// A5: marking a note secret drops its vector immediately, and prune_vectors
+/// also covers leftover vectors of secret notes (not only encrypted ones).
+#[test]
+fn marking_a_note_secret_drops_its_vector() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("ordinary body".into()), None).unwrap();
+    c.index.put_vector(&rec.rel_path, "m", &[1.0, 0.0], "t");
+    assert_eq!(c.index.vector_count("m"), 1);
+
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            secret: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        c.index.vector_count("m"),
+        0,
+        "标记 secret 后向量必须立即清除"
+    );
+
+    // 旧版本残留的密钥便签向量也能被 prune_vectors 清掉。
+    c.index.put_vector(&rec.rel_path, "m", &[1.0, 0.0], "t");
+    c.index.prune_vectors();
+    assert_eq!(
+        c.index.vector_count("m"),
+        0,
+        "prune_vectors 必须覆盖未加密密钥便签"
+    );
+}
+
+/// C3: a leftover complete .enc next to its plaintext means a crash happened
+/// between writing the ciphertext and removing the plaintext; the retry must
+/// remove that plaintext, not skip the file by its extension.
+#[test]
+fn attachment_encryption_retries_after_interruption() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    c.save_image(&rec.rel_path, b"image-bytes".to_vec(), "png")
+        .unwrap();
+    let dir = d.path().join("attachments").join(&rec.note.id);
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+    assert!(dir.join("img-1.png.enc").exists());
+
+    // 模拟崩溃：明文文件又出现（完整 .enc 已在）。
+    std::fs::copy(dir.join("img-1.png.enc"), dir.join("img-1.png")).unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+    assert!(!dir.join("img-1.png").exists(), "重试必须清理残留明文");
+    assert_eq!(
+        c.read_attachment(&rec.rel_path, "img-1.png").unwrap(),
+        b"image-bytes"
+    );
+}
+
+/// C3: a truncated/corrupt .enc whose plaintext is still present is re-encrypted
+/// from that plaintext instead of being trusted by its extension alone.
+#[test]
+fn corrupt_attachment_ciphertext_is_reencrypted_from_plaintext() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    c.save_image(&rec.rel_path, b"image-bytes".to_vec(), "png")
+        .unwrap();
+    let dir = d.path().join("attachments").join(&rec.note.id);
+    // 明文还在，但存在损坏的 .enc（例如上次写入被截断）。
+    std::fs::write(dir.join("img-1.png.enc"), b"truncated").unwrap();
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+    assert!(!dir.join("img-1.png").exists());
+    assert_eq!(
+        c.read_attachment(&rec.rel_path, "img-1.png").unwrap(),
+        b"image-bytes"
+    );
+}
+
+/// V1: when an attachment cannot be decrypted, the note body must stay
+/// encrypted on disk so batch_decrypt can retry; writing the plaintext body
+/// first would flip encrypted=false and strand the .enc attachments.
+#[test]
+fn decrypt_note_keeps_note_encrypted_when_an_attachment_fails() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("secret body".into()), None).unwrap();
+    c.save_image(&rec.rel_path, b"image-bytes".to_vec(), "png")
+        .unwrap();
+    let dir = d.path().join("attachments").join(&rec.note.id);
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+
+    // 损坏附件密文，解密附件必然失败。
+    std::fs::write(dir.join("img-1.png.enc"), b"corrupt").unwrap();
+    assert!(c.decrypt_note(&rec.rel_path).is_err());
+    assert!(
+        c.store.load(&rec.rel_path).unwrap().encrypted,
+        "附件失败时便签必须保持加密"
+    );
+}

@@ -342,9 +342,17 @@ impl Core {
             ),
             None => (None, None),
         };
+        // An encrypted note's plaintext must never reach the filesystem, even
+        // through the filename: with a {slug}/{title} template the first body
+        // line would otherwise be written in cleartext into notes/. The source
+        // title (web page title) is still usable, matching import_note.
         let rel_path = self.allocate_note_path(
             &id,
-            body.as_deref().unwrap_or(""),
+            if encrypted {
+                ""
+            } else {
+                body.as_deref().unwrap_or("")
+            },
             source_title.as_deref(),
             stamp,
         );
@@ -401,10 +409,10 @@ impl Core {
         let id = ulid::Ulid::generate().to_string();
         let stamp = Timestamp::now();
         let now = time::rfc3339(stamp);
+        // The copy of an encrypted note must not leak its plaintext into the
+        // filename via a {slug}/{title} template (same boundary as create).
         let name_body: String = if source.encrypted {
-            self.decrypt_note_body(&source)
-                .unwrap_or_default()
-                .to_string()
+            String::new()
         } else {
             source.body.clone()
         };

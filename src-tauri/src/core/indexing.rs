@@ -276,6 +276,14 @@ impl Core {
     pub(super) fn upsert(&mut self, rel: &str, note: &Note) {
         let category = effective_category(note).to_owned();
         let withheld = body_withheld(note, &category);
+        // The moment a note becomes encrypted or is filed as a secret, the
+        // vectors its plaintext produced are no longer allowed to exist. Do it
+        // here instead of relying on a caller to remember: prune_vectors alone
+        // cannot reach secret notes on the old condition, and the frontend
+        // deliberately skips semantic updates for secret notes.
+        if note.encrypted || withheld {
+            self.index.remove_vector(rel);
+        }
         // A row that still holds this note's plaintext leaves the text in the
         // WAL after the masking write; flush it once the note became a secret.
         let had_body = withheld && self.index.row_has_body(rel);

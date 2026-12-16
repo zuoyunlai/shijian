@@ -188,7 +188,7 @@
     if (savingReplyIndex === index) return;
     savingReplyIndex = index;
     try {
-      const record = await saveAnswerAsCard(content);
+      const record = await saveAnswerAsCard(content, index);
       flashReply(index, record ? t("ai.savedCard") : t("ai.saveFailed"));
     } finally {
       savingReplyIndex = null;

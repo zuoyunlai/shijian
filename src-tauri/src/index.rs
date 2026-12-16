@@ -820,11 +820,16 @@ impl Index {
         Ok(rows.filter_map(Result::ok).collect())
     }
 
-    /// Drops vectors whose note vanished or is now encrypted.
+    /// Drops vectors whose note vanished, is now encrypted, or is now filed as
+    /// a secret. The last clause matters: a note indexed while plaintext keeps
+    /// its vectors after being marked secret unless they are removed here,
+    /// because `encrypted = 0` alone still matches that note. The condition
+    /// mirrors WITHHELD_ROWS, so the vector table follows the same visibility
+    /// promise as the note bodies.
     pub fn prune_vectors(&self) {
         if let Err(e) = self.conn.execute(
             "DELETE FROM note_vectors WHERE path NOT IN \
-             (SELECT path FROM notes WHERE encrypted = 0)",
+             (SELECT path FROM notes WHERE encrypted = 0 AND secret = 0 AND category <> 'secret')",
             [],
         ) {
             eprintln!("向量清理失败: {e}");

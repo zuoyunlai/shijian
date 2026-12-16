@@ -190,11 +190,11 @@ export class NoteDraft {
       // `record.body` while `saved` still holds the previous value and raise a
       // false conflict on every autosave.
       this.saved = pendingBody;
+      // Send the body only when this buffer changed it (or a conflict choice
+      // must force it): a tag/source-only save must not carry the stale body.
+      const { patch, includeBody } = planFlushPatch(pendingBody, previousSaved, force, extra);
       try {
-        const result = await saveNote(record.relPath, {
-          body: pendingBody,
-          ...extra,
-        });
+        const result = await saveNote(record.relPath, patch);
         if (!result) {
           this.saved = previousSaved;
           this.saveFailed = true;
@@ -202,6 +202,7 @@ export class NoteDraft {
         }
         this.saveFailed = false;
         this.saved = result.record.body;
+        this.body = resolveBodyAfterSave(this.body, previousSaved, includeBody, result.record.body);
         this.#onSaved(result, extra);
         return true;
       } finally {

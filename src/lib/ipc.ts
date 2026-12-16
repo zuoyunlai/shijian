@@ -402,6 +402,9 @@ export interface AiReply {
   noteCitations: NoteCitation[];
   /** Retrieval mode: "" when off, else hybrid / semantic / keyword / none. */
   ragMode: string;
+  /** Whether the retrieved sources included encrypted notes; saving such a
+   * reply as a card must mirror that encryption. */
+  usedEncrypted?: boolean;
 }
 
 export interface OrganizeResult {

@@ -4,14 +4,18 @@
   let {
     tags,
     onchange,
+    disabled = false,
   }: {
     tags: string[];
     onchange: (next: string[]) => void;
+    /** Work window owns the note: tags are read-only in the panel. */
+    disabled?: boolean;
   } = $props();
 
   let draft = $state("");
 
   function add(): void {
+    if (disabled) return;
     const value = draft.trim();
     if (!value) return;
     draft = "";
@@ -22,6 +26,7 @@
   }
 
   function remove(tag: string): void {
+    if (disabled) return;
     onchange(tags.filter((each) => each !== tag));
   }
 
@@ -51,6 +56,7 @@
         class="tag-remove"
         title={t("noteEditor.removeTag")}
         aria-label={t("noteEditor.removeTagWith", tag)}
+        disabled={disabled}
         onclick={() => remove(tag)}
       >
         ✕
@@ -66,6 +72,7 @@
       placeholder={t("noteEditor.addTag")}
       aria-label={t("noteEditor.addTag")}
       spellcheck="false"
+      disabled={disabled}
       onkeydown={onKey}
       onblur={add}
     />
