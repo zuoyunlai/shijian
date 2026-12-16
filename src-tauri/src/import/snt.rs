@@ -76,6 +76,8 @@ pub struct SntImportReport {
 
 /// One row read from the source database.
 struct SourceNote {
+    /// 源行唯一 Id；时间戳无效时用它生成稳定的导入去重键（V10）。
+    id: String,
     text: String,
     theme: Option<String>,
     created_ticks: i64,
@@ -144,14 +146,15 @@ fn read_notes(db: &Path) -> Result<Vec<SourceNote>> {
     let conn = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .context("打开便笺数据库失败")?;
     let mut stmt = conn
-        .prepare("SELECT Text, Theme, CreatedAt, UpdatedAt FROM Note WHERE DeletedAt IS NULL")
+        .prepare("SELECT Id, Text, Theme, CreatedAt, UpdatedAt FROM Note WHERE DeletedAt IS NULL")
         .context("便笺数据库的表结构不是预期的那种（版本可能变了）")?;
     let rows = stmt.query_map([], |row| {
         Ok(SourceNote {
-            text: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
-            theme: row.get::<_, Option<String>>(1)?,
-            created_ticks: row.get::<_, Option<i64>>(2)?.unwrap_or(0),
-            updated_ticks: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+            id: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+            text: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            theme: row.get::<_, Option<String>>(2)?,
+            created_ticks: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+            updated_ticks: row.get::<_, Option<i64>>(4)?.unwrap_or(0),
         })
     })?;
 
@@ -201,6 +204,47 @@ fn theme_color(theme: Option<&str>) -> Option<String> {
 /// reliable pair — as long as the time is the source's, not the local clock's.
 fn note_key(ticks: i64, body: &str) -> String {
     format!("{}|{}", ticks, content_hash(body))
+}
+
+/// 源行时间戳是否有效（可参与稳定去重键）。无效（0/负值/越界）→ 用 Id 兜底。
+fn valid_ticks(ticks: i64) -> bool {
+    ticks_to_rfc3339(ticks).is_some()
+}
+
+/// 当前时刻的 .NET ticks，仅在既无有效时间戳又无 Id 时兜底，保证键非 0。
+fn now_ticks() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    (secs + TICKS_EPOCH_OFFSET_SECS) * TICKS_PER_SEC
+}
+
+/// 导入去重键（V10）：
+/// - 时间戳有效 → `"{ticks}|{hash}"`，与历史导入键一致，保证幂等；
+/// - 时间戳无效但有源行 Id → `"id:{id}"`，跨次重导入稳定；
+/// - 都没有 → 用导入时刻，至少不与旧库回退键冲突。
+///
+/// 关键点：无效时间戳绝不再用 `note_key(0, body)`——那会和旧库无 import_key 便笺
+/// 的回退键落在同一空间，导致同正文便签被误判重复而漏导入。
+fn import_key(source: &SourceNote, body: &str) -> String {
+    if valid_ticks(source.created_ticks) {
+        return note_key(source.created_ticks, body);
+    }
+    if !source.id.is_empty() {
+        return format!("id:{}", source.id);
+    }
+    note_key(now_ticks(), body)
+}
+
+/// 是否已导入过：匹配新键，也兼容旧代码用 `note_key(0, body)` 存储的无效时间戳
+/// 便签（旧库无 import_key 的便签已不再进入 seen，不会误判）。
+fn already_seen(seen: &HashSet<String>, source: &SourceNote, body: &str) -> bool {
+    if seen.contains(&import_key(source, body)) {
+        return true;
+    }
+    !valid_ticks(source.created_ticks) && seen.contains(&note_key(0, body))
 }
 
 /// The body as it will be stored: trailing whitespace trimmed, nothing else.
@@ -263,19 +307,19 @@ fn is_guid_bytes(bytes: &[u8]) -> bool {
     true
 }
 
-/// Keys of everything already in the library.
+/// Import keys of everything already in the library.
 ///
 /// Imported notes carry their key in the front matter, so they are still
-/// recognised after the body was encrypted. Notes that predate the key fall
-/// back to the legacy content hash.
+/// recognised after the body was encrypted. Notes that predate the key have no
+/// `import_key` and are intentionally **not** included: a hand-written library
+/// note must never block an SNT import of a same-body note (V10 — that
+/// collision is exactly what the old `note_key(0, body)` fallback caused).
 fn existing_keys(core: &Core) -> HashSet<String> {
     let (loaded, _) = core.store.load_all();
     let mut keys: HashSet<String> = HashSet::new();
     for item in loaded {
         if let Some(key) = &item.note.import_key {
             keys.insert(key.clone());
-        } else {
-            keys.insert(note_key(0, &item.note.body));
         }
     }
     keys
@@ -301,7 +345,7 @@ pub fn probe(core: &Core, db: Option<&Path>) -> Result<SntProbe> {
             if body.trim().is_empty() {
                 return false;
             }
-            seen.contains(&note_key(note.created_ticks, &body))
+            already_seen(&seen, note, &body)
         })
         .count();
 
@@ -331,14 +375,15 @@ pub fn import(core: &mut Core, db: Option<&Path>) -> Result<SntImportReport> {
             continue;
         }
 
-        // A missing timestamp still imports; it just cannot take part in the
-        // idempotency check, so it is keyed by the moment of import instead.
+        // 缺失时间戳仍导入；去重键由 import_key 生成（有效时间戳 / 源行 Id /
+        // 导入时刻兜底），不再用 note_key(0, body)，避免与旧库回退键冲突（V10）。
         let created = created_of(source).unwrap_or_else(now_rfc3339);
-        let key = note_key(source.created_ticks, &body);
-        if !seen.insert(key.clone()) {
+        let key = import_key(source, &body);
+        if already_seen(&seen, source, &body) {
             report.skipped_duplicate += 1;
             continue;
         }
+        seen.insert(key.clone());
 
         let updated = ticks_to_rfc3339(source.updated_ticks).unwrap_or_else(|| created.clone());
         let note = Note {
@@ -520,6 +565,37 @@ mod tests {
         assert_eq!(again.imported, 0);
         assert_eq!(again.skipped_duplicate, 1);
         assert_eq!(core.list().len(), 1);
+    }
+
+    #[test]
+    fn invalid_timestamp_notes_do_not_collide_with_legacy_library_notes() {
+        // V10 回归：时间戳无效的源便签改用源行 Id 作键，不再落入旧库
+        // note_key(0, body) 的回退键空间，因此不会被同正文的旧库便笺（无
+        // import_key）误判为重复，也不会彼此误判。
+        let src = tempfile::tempdir().unwrap();
+        let db = src.path().join("plum.sqlite");
+        make_db(&db, &[("dup body", None, 0, 0), ("dup body", None, 0, 0)]);
+
+        let dst = tempfile::tempdir().unwrap();
+        let mut core = core_with(dst.path());
+        // 预先写入一条无 import_key 的同正文库便签，模拟旧库回退键空间。
+        let legacy = Note {
+            body: "dup body".to_string(),
+            ..Default::default()
+        };
+        core.store.save("notes/legacy.md", &legacy).unwrap();
+
+        let report = import(&mut core, Some(&db)).unwrap();
+        assert_eq!(
+            report.imported, 2,
+            "both invalid-timestamp notes should import: {report:?}"
+        );
+        assert_eq!(report.skipped_duplicate, 0);
+
+        // 再次导入应全部判重（幂等），不产生重复。
+        let again = import(&mut core, Some(&db)).unwrap();
+        assert_eq!(again.imported, 0);
+        assert_eq!(again.skipped_duplicate, 2);
     }
 
     #[test]

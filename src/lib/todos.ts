@@ -40,6 +40,31 @@ function dueDateOf(text: string): string | null {
 }
 
 /**
+ * Length of the leading blockquote-marker run on a line: `> ` → 2, `> > ` → 4.
+ *
+ * Stripping it before matching the task regex lets `scanTasks` recognise tasks
+ * nested in quotes (`> - [ ] …`), so their indexes stay aligned with the
+ * checkboxes `marked` renders (F8). The returned length counts only the prefix
+ * consumed, so `markerOffset` still points at the checkbox char in the original
+ * body and `toggleTask` flips the right byte.
+ */
+function blockquotePrefixLen(line: string): number {
+  let i = 0;
+  while (i < line.length) {
+    let j = i;
+    while (j < line.length && (line[j] === " " || line[j] === "\t")) j++;
+    if (j < line.length && line[j] === ">") {
+      j++;
+      if (j < line.length && (line[j] === " " || line[j] === "\t")) j++;
+      i = j;
+    } else {
+      break;
+    }
+  }
+  return i;
+}
+
+/**
  * Scans `body` line-by-line, skipping fenced (``` / ~~~) and 4-space indented
  * code blocks so task indexes stay aligned with what `marked` renders as
  * `<input type="checkbox">`.
@@ -101,10 +126,14 @@ function scanTasks(body: string): MatchedTask[] {
         offset += line.length + 1;
         continue;
       }
-      const m = clean.match(TASK_LINE_RE);
+      // F8：先剥行首块引用前缀，让 "> - [ ]" 与 "> > - [ ]" 也被识别，索引
+      // 与 marked 渲染的复选框一致。markerOffset/textStart 都把前缀长度加回去，
+      // 仍指向原文中的复选框字符与正文起点。
+      const bq = blockquotePrefixLen(clean);
+      const m = clean.slice(bq).match(TASK_LINE_RE);
       if (m) {
-        const markerOffset = offset + m[1].length;
-        const textStart = m[1].length + 2;
+        const markerOffset = offset + bq + m[1].length;
+        const textStart = bq + m[1].length + 2;
         const text = clean.slice(textStart).trim();
         matches.push({
           markerOffset,

@@ -55,6 +55,12 @@ pub struct RecoveryWrap {
     pub wrap_nonce: String,
     /// base64(48B = 32B VMK + 16B tag)
     pub wrapped_key: String,
+    /// 派生恢复密钥 KEK 所用的 KDF 参数，独立于主密码的参数（V6）。
+    ///
+    /// 旧文件没有该字段（`None`），解开时回退到 `file.kdf_params`；修改主密码会
+    /// 把旧文件的当前参数补记进来，使恢复密钥在主密码参数被重置后仍可用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf_params: Option<KdfParams>,
 }
 
 /// 生成随机 salt 与 VMK，用密码派生的 KEK 包裹后原子写入 `path`。
@@ -78,6 +84,24 @@ pub fn create_with_recovery(
     seal(path, password, &vmk, params, Some(recovery))
 }
 
+/// 恢复密钥归一化后的最短长度（生成的密钥恰好 24 位）。
+const MIN_RECOVERY_KEY_LEN: usize = 24;
+/// 恢复密钥生成字母表（排除易混淆的 0/O/1/I/L）。
+const RECOVERY_ALPHABET: &str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+/// 校验恢复密钥强度：归一化后必须非空、达到最短长度，且全部字符出自生成字母表。
+///
+/// 只在包裹（创建/添加）时校验：解锁时不校验，避免旧库或历史密钥被锁在库外。
+fn validate_recovery_key(normalized: &str) -> Result<(), VaultError> {
+    if normalized.is_empty()
+        || normalized.chars().count() < MIN_RECOVERY_KEY_LEN
+        || !normalized.chars().all(|c| RECOVERY_ALPHABET.contains(c))
+    {
+        return Err(VaultError::WeakRecoveryKey);
+    }
+    Ok(())
+}
+
 /// Wraps the VMK under a recovery key of its own.
 fn wrap_with_recovery_key(
     recovery_key: &str,
@@ -86,12 +110,16 @@ fn wrap_with_recovery_key(
 ) -> Result<RecoveryWrap, VaultError> {
     let salt = random_salt();
     let normalized = normalize_recovery_key(recovery_key);
+    // 全符号输入（"-----"）normalize 后为空，短弱密钥熵不足：都在派生前拒绝（V4）。
+    validate_recovery_key(&normalized)?;
     let kek = derive_kek(&normalized, &salt, params)?;
     let (nonce, wrapped) = wrap_key(&kek, vmk)?;
     Ok(RecoveryWrap {
         salt: STANDARD.encode(salt),
         wrap_nonce: STANDARD.encode(nonce),
         wrapped_key: STANDARD.encode(wrapped),
+        // 恢复密钥自带参数：主密码改密重置 KDF 后仍能解开（V6）。
+        kdf_params: Some(*params),
     })
 }
 
@@ -150,7 +178,9 @@ pub fn unwrap_vmk_with_recovery(
             if wrapped.len() != WRAPPED_KEY_LEN {
                 return Err(VaultError::Corrupt);
             }
-            let kek = derive_kek(&normalize_recovery_key(candidate), &salt, &file.kdf_params)?;
+            // 恢复密钥用自己记录的 KDF 参数派生，缺省（旧文件）回退到文件当前参数（V6）。
+            let params = recovery.kdf_params.unwrap_or(file.kdf_params);
+            let kek = derive_kek(&normalize_recovery_key(candidate), &salt, &params)?;
             unwrap_key(&kek, &nonce, &wrapped)
         }
         Err(err) => Err(err),
@@ -165,8 +195,17 @@ pub fn change_password(path: &Path, old: &str, new: &str) -> Result<(), VaultErr
     let file = load(path)?;
     let vmk = unwrap_vmk_with_recovery(&file, old)?;
     // The recovery key wraps the VMK independently of the master password, so
-    // changing the password must carry it over untouched.
-    seal(path, new, &vmk, KdfParams::default(), file.recovery)
+    // changing the password must carry it over untouched. 旧文件的 recovery 没有
+    // 自带 kdf_params（V6 之前），它是按改密前的 file.kdf_params 派生的：在主
+    // 密码参数被重置为默认值之前，把原参数补记到 recovery 上，改密后恢复密钥才
+    // 能继续解开。
+    let recovery = file.recovery.map(|mut recovery| {
+        if recovery.kdf_params.is_none() {
+            recovery.kdf_params = Some(file.kdf_params);
+        }
+        recovery
+    });
+    seal(path, new, &vmk, KdfParams::default(), recovery)
 }
 
 /// Wraps the currently unlocked VMK under a new recovery key.

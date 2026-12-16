@@ -125,16 +125,16 @@ pub fn is_open(app: &AppHandle) -> bool {
 /// editing surface" rule is decided at this single entry point.
 fn open(panel: &WebviewWindow, rel_path: &str) -> Result<(), String> {
     let app = panel.app_handle();
-    {
-        let state = app.state::<AppState>();
-        *crate::lock(&state.work_note) = Some(rel_path.to_owned());
-    }
-    // A topmost panel would sit on top of the window the user just opened.
-    let _ = panel.set_always_on_top(false);
 
     if let Some(existing) = app.get_webview_window(LABEL) {
         // Same singleton, another note: the window flushes its own buffer
-        // before it swaps, so nothing typed there is dropped.
+        // before it swaps, so nothing typed there is dropped. 这条路径没有后续
+        // 可失败步骤，提交 work_note 与取消置顶是安全的。
+        {
+            let state = app.state::<AppState>();
+            *crate::lock(&state.work_note) = Some(rel_path.to_owned());
+        }
+        let _ = panel.set_always_on_top(false);
         let _ = existing.emit("work-note-changed", rel_path);
         let _ = existing.show();
         let _ = existing.unminimize();
@@ -180,16 +180,34 @@ fn open(panel: &WebviewWindow, rel_path: &str) -> Result<(), String> {
         .build()
         .map_err(|err| err.to_string())?;
 
-    // Physical pixel geometry is applied once, after the webview exists, so a
-    // fractional DPI never rounds twice (the same rule as the panel).
-    window
-        .set_position(PhysicalPosition::new(rect.x, rect.y))
-        .map_err(|err| err.to_string())?;
-    window
-        .set_size(PhysicalSize::new(rect.w, rect.h))
-        .map_err(|err| err.to_string())?;
-    window.show().map_err(|err| err.to_string())?;
+    // 建窗成功后再做定位/显示。任一步失败都销毁已建的窗口并返回错误——此时
+    // work_note 尚未提交、侧板置顶也未取消，无需恢复，不会留下不一致状态。
+    let placed = (|| -> Result<(), String> {
+        window
+            .set_position(PhysicalPosition::new(rect.x, rect.y))
+            .map_err(|err| err.to_string())?;
+        window
+            .set_size(PhysicalSize::new(rect.w, rect.h))
+            .map_err(|err| err.to_string())?;
+        window.show().map_err(|err| err.to_string())?;
+        Ok(())
+    })();
+    if let Err(err) = placed {
+        let _ = window.destroy();
+        return Err(err);
+    }
     let _ = window.set_focus();
+
+    // 所有可失败步骤都成功了：现在才提交 work_note 与取消侧板置顶。这样显示器
+    // 查询 / 建窗 / 定位 / 显示任一失败都不会留下「work_note 已置位但窗没开、
+    // 侧板不再置顶」的状态（on_destroyed 也不会触发）。
+    {
+        let state = app.state::<AppState>();
+        *crate::lock(&state.work_note) = Some(rel_path.to_owned());
+    }
+    // A topmost panel would sit on top of the window the user just opened.
+    let _ = panel.set_always_on_top(false);
+
     // The window is built at a provisional place and then moved into position;
     // the move/resize events from that first placement are not a size the user
     // chose, so the remembered rectangle is reset to what was actually applied.

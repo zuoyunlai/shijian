@@ -22,20 +22,29 @@
 
   let record = $state<NoteRecord | null>(null);
   let error = $state<string | null>(null);
+  /** Monotonic load generation: only the latest in-flight request may write. */
+  let loadSeq = 0;
 
   /** A note that can actually be edited here; otherwise only a notice shows. */
   const editable = $derived(record !== null && !record.locked && !error);
 
   async function load(relPath: string | null): Promise<void> {
+    const seq = ++loadSeq;
     if (!relPath) {
+      if (seq !== loadSeq) return;
       record = null;
       error = t("workWindow.noNote");
       return;
     }
     try {
-      record = await getNote(relPath);
+      const fresh = await getNote(relPath);
+      // 慢响应回来时，retarget 可能已经切到另一条便签：只有最新一次请求
+      // 才能写 record/error，否则旧内容会覆盖当前显示（U3）。
+      if (seq !== loadSeq) return;
+      record = fresh;
       error = null;
     } catch (err) {
+      if (seq !== loadSeq) return;
       record = null;
       error = err instanceof Error ? err.message : String(err);
     }

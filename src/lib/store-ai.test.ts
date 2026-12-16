@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => {
   }
   return {
     aiChat: vi.fn(),
+    aiCancelStream: vi.fn(),
     aiCaptureBlurb: vi.fn(),
     noteTagVocabulary: vi.fn(),
     getNote: vi.fn(),
@@ -41,6 +42,7 @@ type FakeChannel = InstanceType<typeof mocks.FakeChannel>;
 vi.mock("#lib/ipc.ts", () => ({
   Channel: mocks.FakeChannel,
   aiChat: mocks.aiChat,
+  aiCancelStream: mocks.aiCancelStream,
   aiCaptureBlurb: mocks.aiCaptureBlurb,
   noteTagVocabulary: mocks.noteTagVocabulary,
   getNote: mocks.getNote,

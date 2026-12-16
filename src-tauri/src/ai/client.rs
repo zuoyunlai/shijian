@@ -1,5 +1,8 @@
 //! OpenAI 兼容的 `/chat/completions` 客户端：请求构造、回复解析与 HTTP 调用。
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use serde::de::{self, Deserializer};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
@@ -231,6 +234,25 @@ pub enum AiError {
     Io(String),
 }
 
+impl AiError {
+    /// 是否属于「值得重试」的瞬时失败：限流（429）、服务端错误（5xx）、超时、
+    /// 以及网络层 IO 异常。用于决定失败时是否保留已有向量 / 退避重试，而不是
+    /// 直接删掉好数据。
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            AiError::Http(status, _) => *status == 429 || (500..600).contains(status),
+            AiError::Timeout => true,
+            AiError::Io(_) => true,
+            AiError::ServerError(_) => true,
+            AiError::EmptyStream
+            | AiError::Parse(_)
+            | AiError::NoKey
+            | AiError::ProviderMismatch
+            | AiError::Locked => false,
+        }
+    }
+}
+
 /// 联网请求要给服务端留出搜索的时间。
 const TIMEOUT_SECS: u64 = 60;
 /// 声明了服务端工具的请求要更久：搜索本身也要时间。
@@ -238,6 +260,13 @@ const WEB_TIMEOUT_SECS: u64 = 150;
 /// 错误正文只保留开头这么多字符，避免把整页 HTML 塞进提示。
 const ERROR_BODY_CHARS: usize = 300;
 const INVALID_REPLY: &str = "模型返回格式无效";
+/// 流式「分块空闲超时」：两块之间超过这么久没新数据就认为服务端卡死。
+/// 长回复只要持续有块就不会超时；卡死时返回已收到的部分而不是一直挂起。
+const STREAM_IDLE_SECS: u64 = 30;
+/// 联网/工具调用时第一块可能要等搜索，空闲阈值放宽。
+const STREAM_WEB_IDLE_SECS: u64 = 90;
+/// 取消标志的轮询间隔：前端取消后最多这么久中止读取。
+const STREAM_CANCEL_POLL_MS: u64 = 200;
 
 /// `{base}/chat/completions`；`base` 忽略首尾空白与结尾 `/`。
 pub fn endpoint(base_url: &str) -> String {
@@ -456,8 +485,12 @@ pub async fn chat(params: ChatParams<'_>) -> Result<ChatReply, AiError> {
 ///
 /// 返回 [`AiError::EmptyStream`] 时表示流结束但正文为空——端点多半忽略了
 /// `stream` 字段回了非 SSE 内容，调用方应据此降级回一次性 [`chat`]。
+///
+/// `cancel` 被置位时立即停止读取并返回已收到的部分（哪怕为空），**不**返回
+/// `EmptyStream`，从而避免调用方把「用户主动取消」误判成降级、继续发一次性请求计费。
 pub async fn chat_stream(
     params: ChatParams<'_>,
+    cancel: &AtomicBool,
     mut on_delta: impl FnMut(&str),
 ) -> Result<ChatReply, AiError> {
     let mut response = prepare_request(&params, true)?
@@ -481,12 +514,48 @@ pub async fn chat_stream(
     let mut buffer: Vec<u8> = Vec::new();
     let mut received: usize = 0;
     let mut done = false;
+    let mut cancelled = false;
+    // 流式用「分块空闲超时」替代整请求超时：长回复只要持续有块就不超时；
+    // 服务端卡死（不再发块）时返回已收到的部分，而不是一直挂起等总超时。
+    let searching = params.tools.is_some() || !params.extra_body.is_empty();
+    let idle = Duration::from_secs(if searching {
+        STREAM_WEB_IDLE_SECS
+    } else {
+        STREAM_IDLE_SECS
+    });
 
     loop {
-        let chunk = match response.chunk().await {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => break,
-            Err(err) => return Err(AiError::Io(err.to_string())),
+        if cancel.load(Ordering::SeqCst) {
+            cancelled = true;
+            break;
+        }
+        // 三路 select：下一块、空闲超时、取消轮询。取消轮询让前端取消能在
+        // 数百毫秒内中止读取，而不必等下一块（可能永远不来）才发现。
+        let chunk = tokio::select! {
+            chunk = response.chunk() => {
+                match chunk {
+                    Ok(Some(bytes)) => Some(bytes),
+                    Ok(None) => None,
+                    Err(err) => return Err(AiError::Io(err.to_string())),
+                }
+            }
+            _ = tokio::time::sleep(idle) => {
+                if content.is_empty() {
+                    return Err(AiError::Timeout);
+                }
+                return Ok(ChatReply { content, usage, citations, searches });
+            }
+            _ = async {
+                while !cancel.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(STREAM_CANCEL_POLL_MS)).await;
+                }
+            } => {
+                cancelled = true;
+                break;
+            }
+        };
+        let Some(chunk) = chunk else {
+            break;
         };
         received += chunk.len();
         if received > super::http::MAX_BODY_BYTES {
@@ -496,13 +565,14 @@ pub async fn chat_stream(
             )));
         }
         buffer.extend_from_slice(&chunk);
+        // 兼容 CRLF / CR 换行：统一成 LF 后再找 \n\n 事件分隔。
+        normalize_line_endings(&mut buffer);
         // 消费所有完整事件（以 \n\n 结尾）。
         while let Some(sep) = buffer.windows(2).position(|w| w == b"\n\n") {
-            let event = match std::str::from_utf8(&buffer[..sep]) {
-                Ok(s) => s.to_string(),
-                // 跨 chunk 被截断的多字节字符：保留到下一轮凑齐，不消费。
-                Err(_) => break,
-            };
+            // sep 之前的字节已全部到达（分隔符都到了，前面不可能缺字节），
+            // 所以 from_utf8 失败只可能是真·非法字节：用 lossy 替换而不是 break，
+            // 否则非法字节会让 `position` 永远命中同一位置、循环永久卡死。
+            let event = String::from_utf8_lossy(&buffer[..sep]).into_owned();
             buffer.drain(..sep + 2);
             if process_sse_event(
                 &event,
@@ -521,7 +591,25 @@ pub async fn chat_stream(
         }
     }
 
-    if content.is_empty() {
+    // 流正常结束但缓冲区还残留一个没有尾部空行的事件：部分实现不发最后的
+    // \n\n，补解析一次避免丢正文（仅限未取消、未收到 [DONE] 的情况）。
+    if !done && !cancelled && !buffer.is_empty() {
+        let tail = String::from_utf8_lossy(&buffer).into_owned();
+        let event = tail.trim_end_matches(&['\n', '\r'][..]);
+        if !event.trim().is_empty() {
+            let _ = process_sse_event(
+                event,
+                &mut content,
+                &mut citations,
+                &mut usage,
+                &mut searches,
+                &mut on_delta,
+            );
+        }
+    }
+
+    // 取消时直接返回已收到的部分（哪怕为空），绝不降级回一次性请求继续计费。
+    if !cancelled && content.is_empty() {
         // 没有正文：端点多半忽略了 stream 回了非 SSE 内容，或生成在第一个字
         // 之前就断了。让调用方降级回一次性请求。
         return Err(AiError::EmptyStream);
@@ -532,6 +620,33 @@ pub async fn chat_stream(
         citations,
         searches,
     })
+}
+
+/// 把缓冲区里的 CRLF（`\r\n`）和裸 CR（`\r`）都归一成 LF（`\n`），这样后续只需
+/// 按 `\n\n` 切事件。某些 provider / 代理会用 CRLF 甚至老 Mac 风格的 CR 换行。
+fn normalize_line_endings(buffer: &mut Vec<u8>) {
+    if !buffer.contains(&b'\r') {
+        return;
+    }
+    let mut out = Vec::with_capacity(buffer.len());
+    let mut i = 0;
+    while i < buffer.len() {
+        match buffer[i] {
+            b'\r' => {
+                out.push(b'\n');
+                if i + 1 < buffer.len() && buffer[i + 1] == b'\n' {
+                    i += 2; // \r\n → 单个 \n
+                } else {
+                    i += 1; // 裸 \r → \n
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    *buffer = out;
 }
 
 /// 解析一个 SSE 事件（空行分隔的一块，不含尾部空行）。返回 `true` 表示遇到了
@@ -620,16 +735,48 @@ fn process_sse_event(
 
 /// 从 200 响应体里的 `{"error": {"message": ...}}` 取出错误文案；没有则 None。
 /// 非流式（parse_reply）与流式共用同一判定，避免一边认一边不认。
+///
+/// 只有「真的有错误」才返回 Some：`error: null`、`error: ""`、`error: {}` 或
+/// `error: {"message": ""}` 这些占位字段都忽略——否则某些 provider 在正常回复里
+/// 带个空 `error` 字段会被误判成生成失败，把已有正文丢弃。
 fn server_error_message(value: &serde_json::Value) -> Option<String> {
-    // 有 `error` 字段就一定返回 Some：message 缺失时回退「未知错误」，与
-    // parse_reply 原逻辑一致。
-    value.get("error").map(|error| {
-        error
+    let error = value.get("error")?;
+    // null / 空字符串 / 空数组 / 空对象都不算错误。
+    if error.is_null() {
+        return None;
+    }
+    if let Some(s) = error.as_str() {
+        let s = s.trim();
+        return if s.is_empty() {
+            None
+        } else {
+            Some(s.to_string())
+        };
+    }
+    if let Some(obj) = error.as_object() {
+        if obj.is_empty() {
+            return None;
+        }
+        let message = obj
             .get("message")
-            .and_then(|message| message.as_str())
-            .unwrap_or("未知错误")
-            .to_string()
-    })
+            .and_then(|m| m.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        if let Some(m) = message {
+            return Some(m.to_string());
+        }
+        // message 缺失但对象里有别的非空字段（type/code 等）：算错误，给个兜底文案。
+        if obj.iter().any(|(_, v)| {
+            v.as_str()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(!v.is_null())
+        }) {
+            return Some("未知错误".to_string());
+        }
+        return None;
+    }
+    // 数字 / 布尔等其它非空标量：也当作错误信号，兜底文案。
+    Some("未知错误".to_string())
 }
 
 /// 从一条 annotations 数组解析 url_citation 列表。非流式 message.annotations
@@ -941,11 +1088,14 @@ mod tests {
         let msgs = vec![ChatMessage::text("user", "ping")];
         let base = format!("http://{}/v1", addr);
         let deltas = std::sync::Mutex::new(Vec::new());
-        let reply =
-            tauri::async_runtime::block_on(chat_stream(stream_params(&base, &msgs), |text| {
+        let reply = tauri::async_runtime::block_on(chat_stream(
+            stream_params(&base, &msgs),
+            &std::sync::atomic::AtomicBool::new(false),
+            |text| {
                 deltas.lock().unwrap().push(text.to_string());
-            }))
-            .unwrap();
+            },
+        ))
+        .unwrap();
         let deltas = deltas.into_inner().unwrap();
         assert_eq!(deltas, vec!["Hel", "lo ", "world"]);
         assert_eq!(reply.content, "Hello world");
@@ -974,11 +1124,14 @@ mod tests {
         let msgs = vec![ChatMessage::text("user", "ping")];
         let base = format!("http://{}/v1", addr);
         let deltas = std::sync::Mutex::new(Vec::new());
-        let reply =
-            tauri::async_runtime::block_on(chat_stream(stream_params(&base, &msgs), |text| {
+        let reply = tauri::async_runtime::block_on(chat_stream(
+            stream_params(&base, &msgs),
+            &std::sync::atomic::AtomicBool::new(false),
+            |text| {
                 deltas.lock().unwrap().push(text.to_string());
-            }))
-            .unwrap();
+            },
+        ))
+        .unwrap();
         assert_eq!(deltas.into_inner().unwrap(), vec!["OK"]);
         assert_eq!(reply.content, "OK");
     }
@@ -1001,9 +1154,12 @@ mod tests {
         });
         let msgs = vec![ChatMessage::text("user", "ping")];
         let base = format!("http://{}/v1", addr);
-        let reply =
-            tauri::async_runtime::block_on(chat_stream(stream_params(&base, &msgs), |_| {}))
-                .unwrap();
+        let reply = tauri::async_runtime::block_on(chat_stream(
+            stream_params(&base, &msgs),
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| {},
+        ))
+        .unwrap();
         assert_eq!(reply.content, "中");
     }
 
@@ -1027,11 +1183,14 @@ mod tests {
         let msgs = vec![ChatMessage::text("user", "ping")];
         let base = format!("http://{}/v1", addr);
         let deltas = std::sync::Mutex::new(Vec::new());
-        let reply =
-            tauri::async_runtime::block_on(chat_stream(stream_params(&base, &msgs), |text| {
+        let reply = tauri::async_runtime::block_on(chat_stream(
+            stream_params(&base, &msgs),
+            &std::sync::atomic::AtomicBool::new(false),
+            |text| {
                 deltas.lock().unwrap().push(text.to_string());
-            }))
-            .unwrap();
+            },
+        ))
+        .unwrap();
         assert_eq!(deltas.into_inner().unwrap(), vec!["a"]);
         assert_eq!(reply.content, "a");
     }
@@ -1051,8 +1210,12 @@ mod tests {
         });
         let msgs = vec![ChatMessage::text("user", "ping")];
         let base = format!("http://{}/v1", addr);
-        let err = tauri::async_runtime::block_on(chat_stream(stream_params(&base, &msgs), |_| {}))
-            .unwrap_err();
+        let err = tauri::async_runtime::block_on(chat_stream(
+            stream_params(&base, &msgs),
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| {},
+        ))
+        .unwrap_err();
         assert_eq!(err.to_string(), "服务端出错：model overloaded");
     }
 
@@ -1074,8 +1237,12 @@ mod tests {
         });
         let msgs = vec![ChatMessage::text("user", "ping")];
         let base = format!("http://{}/v1", addr);
-        let err = tauri::async_runtime::block_on(chat_stream(stream_params(&base, &msgs), |_| {}))
-            .unwrap_err();
+        let err = tauri::async_runtime::block_on(chat_stream(
+            stream_params(&base, &msgs),
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| {},
+        ))
+        .unwrap_err();
         assert!(matches!(err, AiError::EmptyStream), "got {err:?}");
     }
 
@@ -1095,8 +1262,165 @@ mod tests {
         });
         let msgs = vec![ChatMessage::text("user", "ping")];
         let base = format!("http://{}/v1", addr);
-        let err = tauri::async_runtime::block_on(chat_stream(stream_params(&base, &msgs), |_| {}))
-            .unwrap_err();
+        let err = tauri::async_runtime::block_on(chat_stream(
+            stream_params(&base, &msgs),
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| {},
+        ))
+        .unwrap_err();
         assert!(err.to_string().contains("响应过大"), "got {err:?}");
+    }
+
+    #[test]
+    fn server_error_ignores_null_and_empty_placeholders() {
+        // A10：正常回复里带个空 error 字段不该被误判成生成失败。
+        assert!(server_error_message(&serde_json::json!({"error": null})).is_none());
+        assert!(server_error_message(&serde_json::json!({"error": ""})).is_none());
+        assert!(server_error_message(&serde_json::json!({"error": {}})).is_none());
+        assert!(server_error_message(&serde_json::json!({"error": {"message": ""}})).is_none());
+        // 没有 error 字段也不算错。
+        assert!(server_error_message(&serde_json::json!({"choices": []})).is_none());
+        // 真有错误信息才算。
+        assert_eq!(
+            server_error_message(&serde_json::json!({"error": {"message": "overloaded"}})),
+            Some("overloaded".to_string())
+        );
+        // 非空 error 字符串也认。
+        assert_eq!(
+            server_error_message(&serde_json::json!({"error": "rate limited"})),
+            Some("rate limited".to_string())
+        );
+    }
+
+    #[test]
+    fn chat_stream_accepts_crlf_frame_separator() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // 有些 provider / 代理用 CRLF 换行：事件之间是 \r\n\r\n。
+        let _server = spawn_mock_server(listener, |mut stream| {
+            stream.write_all(SSE_OK.as_bytes()).unwrap();
+            stream
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\r\n\r\n")
+                .unwrap();
+            stream
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\r\n\r\n")
+                .unwrap();
+            stream.write_all(b"data: [DONE]\r\n\r\n").unwrap();
+        });
+        let msgs = vec![ChatMessage::text("user", "ping")];
+        let base = format!("http://{}/v1", addr);
+        let reply = tauri::async_runtime::block_on(chat_stream(
+            stream_params(&base, &msgs),
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| {},
+        ))
+        .unwrap();
+        assert_eq!(reply.content, "ab");
+    }
+
+    #[test]
+    fn chat_stream_parses_event_without_trailing_blank_line() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // 部分实现不发最后结尾的空行：EOF 时缓冲区残留一个完整事件要补解析。
+        let _server = spawn_mock_server(listener, |mut stream| {
+            stream.write_all(SSE_OK.as_bytes()).unwrap();
+            stream
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"tail\"}}]}")
+                .unwrap();
+            // 注意：没有结尾的 \n\n，直接关连接。
+        });
+        let msgs = vec![ChatMessage::text("user", "ping")];
+        let base = format!("http://{}/v1", addr);
+        let reply = tauri::async_runtime::block_on(chat_stream(
+            stream_params(&base, &msgs),
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| {},
+        ))
+        .unwrap();
+        assert_eq!(reply.content, "tail");
+    }
+
+    #[test]
+    fn chat_stream_skips_invalid_utf8_without_stalling() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // 第一个事件里夹带非法 UTF-8 字节：旧实现 from_utf8 失败会 break 内循环，
+        // 导致 position 永远命中同一位置、永久卡死；新实现 lossy 替换后继续。
+        let _server = spawn_mock_server(listener, |mut stream| {
+            stream.write_all(SSE_OK.as_bytes()).unwrap();
+            stream
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"\xFF\xFE\"}}]}\n\n")
+                .unwrap();
+            stream
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
+                .unwrap();
+            stream.write_all(b"data: [DONE]\n\n").unwrap();
+        });
+        let msgs = vec![ChatMessage::text("user", "ping")];
+        let base = format!("http://{}/v1", addr);
+        let reply = tauri::async_runtime::block_on(chat_stream(
+            stream_params(&base, &msgs),
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| {},
+        ))
+        .unwrap();
+        assert!(reply.content.ends_with("ok"), "got {:?}", reply.content);
+    }
+
+    #[test]
+    fn chat_stream_stops_early_when_cancel_flag_is_set() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        use std::sync::atomic::Ordering;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = spawn_mock_server(listener, |mut stream| {
+            stream.write_all(SSE_OK.as_bytes()).unwrap();
+            for _ in 0..20 {
+                stream
+                    .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n")
+                    .unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            stream.write_all(b"data: [DONE]\n\n").unwrap();
+        });
+        let msgs = vec![ChatMessage::text("user", "ping")];
+        let base = format!("http://{}/v1", addr);
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_for_cb = cancel.clone();
+        let deltas = std::sync::Mutex::new(Vec::new());
+        // A2：收到第一个 delta 后置位取消，流应立即中止、返回已收到的部分（Ok，
+        // 不降级回一次性请求）。
+        let reply = tauri::async_runtime::block_on(chat_stream(
+            stream_params(&base, &msgs),
+            cancel.as_ref(),
+            |text| {
+                deltas.lock().unwrap().push(text.to_string());
+                cancel_for_cb.store(true, Ordering::SeqCst);
+            },
+        ))
+        .unwrap();
+        let deltas = deltas.into_inner().unwrap();
+        assert!(
+            !deltas.is_empty(),
+            "should have received at least one delta"
+        );
+        assert!(
+            deltas.len() < 20,
+            "stream should have stopped early, got {} deltas",
+            deltas.len()
+        );
+        assert!(
+            reply.content.chars().count() < 20,
+            "reply should be partial, got {:?}",
+            reply.content
+        );
     }
 }

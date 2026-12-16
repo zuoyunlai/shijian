@@ -1023,6 +1023,12 @@ pub async fn init_data_dir(
     // A new data root brings a fresh, locked Vault; every role's key belonged
     // to the previous root (and vault), so none may survive the switch.
     crate::lock(&state.ai_session).clear();
+    // 与 vault_lock 一致地收尾：关闭仍显示旧库明文的工作窗、重置活动计时，并通知
+    // 前端已锁定。不能依赖前端 switchDataDir 返回后再 closeWorkWindow 的顺序——
+    // 后续步骤异常或新增调用入口都会留下旧库明文窗口（C2）。
+    *crate::lock(&state.last_activity) = None;
+    crate::work::close(&app);
+    let _ = app.emit("vault-locked", ());
 
     // `attachments/...` under the new root must be readable by the asset
     // protocol, and nothing outside `attachments/` should be exposed.

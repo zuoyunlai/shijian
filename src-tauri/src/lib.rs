@@ -120,6 +120,9 @@ pub struct AppState {
     /// The phone capture listener, when it is switched on. `None` means the port
     /// is closed — the server is stopped and dropped, not merely flagged.
     pub lan: Mutex<Option<lan::LanServer>>,
+    /// 前端点「停止」时置位，让正在读取的 AI 流在数百毫秒内中止，避免取消后
+    /// 后端仍把整段流读完、继续计费。单次对话模型，全局标志足够。
+    pub ai_stream_cancel: std::sync::atomic::AtomicBool,
 }
 
 /// Handle to the tray's checkable autostart item so settings changes made from
@@ -826,6 +829,7 @@ pub fn run() {
                 toast_targets: Mutex::new(Vec::new()),
                 toast_seq: std::sync::atomic::AtomicI32::new(1),
                 lan: Mutex::new(None),
+                ai_stream_cancel: AtomicBool::new(false),
             });
 
             // External edits (another device syncing the folder, an outside
@@ -963,6 +967,7 @@ pub fn run() {
             ai::commands::ai_clear_key,
             ai::commands::ai_test,
             ai::commands::ai_chat,
+            ai::commands::ai_cancel_stream,
             ai::commands::ai_organize,
             ai::commands::ai_extract_todos,
             ai::commands::ai_scan_todos,

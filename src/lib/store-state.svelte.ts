@@ -135,6 +135,12 @@ export const store = $state({
    */
   review: null as ReviewDigest | null,
   reviewLoading: false,
+  /**
+   * U5：最近一次针对"当前本地日"的加载是否失败。失败后置 true 作为终态，
+   * 阻止 NoteList 的 $effect 在 review===null 时立即再次发起 IPC 形成自
+   * 旋；仅 invalidateReview（换日 / 加解锁）会清除它，由显式触发重试。
+   */
+  reviewError: false,
   /** Local day the card was dismissed with "稍后再看"; `""` when never. */
   reviewDismissedDay: dismissedReviewDay(),
   /**

@@ -11,7 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::addr::LanInterface;
-use super::server::{LanServer, NoteSink, TOKEN_IDLE_TTL, age_tokens_for_tests, start_for_tests};
+use super::server::{
+    LanServer, NoteSink, PAIRING_TTL, TOKEN_IDLE_TTL, age_pairing_for_tests, age_tokens_for_tests,
+    start_for_tests,
+};
 use crate::core::LanCapture;
 
 /// `127.0.0.0/8`: the test peer is "inside" the subnet the server claims.
@@ -72,12 +75,26 @@ fn request(
     headers: &[(&str, &str)],
     body: &str,
 ) -> (u16, String) {
+    let host = addr.to_string();
+    request_with_host(addr, &host, method, path, headers, body)
+}
+
+/// Like [`request`] but lets the caller override the `Host` header — used to
+/// exercise the DNS-rebinding guard (V3).
+fn request_with_host(
+    addr: SocketAddr,
+    host: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (u16, String) {
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).expect("connect");
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .expect("read timeout");
     let mut head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: lan\r\nContent-Length: {}\r\nConnection: close\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\nConnection: close\r\n",
         body.len()
     );
     for (name, value) in headers {
@@ -108,11 +125,16 @@ fn request(
 }
 
 fn pair(addr: SocketAddr, code: &str) -> (u16, String) {
+    // 模拟手机页面的同源 fetch：Content-Type 为 application/json，Origin 指向监听地址。
+    let origin = format!("http://{addr}");
     request(
         addr,
         "POST",
         "/api/pair",
-        &[],
+        &[
+            ("Content-Type", "application/json"),
+            ("Origin", origin.as_str()),
+        ],
         &format!("{{\"code\":\"{code}\"}}"),
     )
 }
@@ -134,11 +156,16 @@ fn token_of(response: &str) -> String {
 }
 
 fn send(addr: SocketAddr, token: &str, text: &str) -> (u16, String) {
+    let origin = format!("http://{addr}");
     request(
         addr,
         "POST",
         "/api/notes",
-        &[("Authorization", &format!("Bearer {token}"))],
+        &[
+            ("Authorization", &format!("Bearer {token}")),
+            ("Content-Type", "application/json"),
+            ("Origin", origin.as_str()),
+        ],
         &format!(
             "{{\"text\":{}}}",
             serde_json::Value::String(text.to_owned())
@@ -227,7 +254,17 @@ fn a_missing_or_unknown_token_is_refused() {
     let (_, body) = pair(addr, &code);
     let token = token_of(&body);
 
-    let (status, body) = request(addr, "POST", "/api/notes", &[], "{\"text\":\"x\"}");
+    let origin = format!("http://{addr}");
+    let (status, body) = request(
+        addr,
+        "POST",
+        "/api/notes",
+        &[
+            ("Content-Type", "application/json"),
+            ("Origin", origin.as_str()),
+        ],
+        "{\"text\":\"x\"}",
+    );
     assert_eq!(status, 401, "{body}");
     assert!(body.contains("配对") || body.contains("pair"), "{body}");
 
@@ -333,6 +370,69 @@ fn an_unknown_path_is_a_404() {
     let (mut server, _) = start(LOOPBACK_SUBNET);
     let (status, body) = request(address(&server), "GET", "/nope", &[], "");
     assert_eq!(status, 404, "{body}");
+    server.stop();
+}
+
+#[test]
+fn cross_origin_write_is_rejected_before_rate_limit() {
+    // V3：同网段恶意网页用 text/plain + 跨源 Origin POST /api/pair 必须 403，
+    // 且不计入限流——随后正确的同源配对仍应成功（配额未被消耗）。
+    let (mut server, _) = start(LOOPBACK_SUBNET);
+    let addr = address(&server);
+    let code = current_code(&server);
+    let (status, _) = request(
+        addr,
+        "POST",
+        "/api/pair",
+        &[
+            ("Content-Type", "text/plain"),
+            ("Origin", "http://evil.example"),
+        ],
+        &format!("{{\"code\":\"{code}\"}}"),
+    );
+    assert_eq!(status, 403);
+    let (status, _) = pair(addr, &code);
+    assert_eq!(status, 200, "跨源尝试不应消耗限流配额");
+    server.stop();
+}
+
+#[test]
+fn wrong_host_write_is_rejected() {
+    // V3：Host 不等于监听地址（DNS rebinding）即使 Origin 同源也拒绝。
+    let (mut server, _) = start(LOOPBACK_SUBNET);
+    let addr = address(&server);
+    let code = current_code(&server);
+    let origin = format!("http://{addr}");
+    let (status, _) = request_with_host(
+        addr,
+        "rebound.example",
+        "POST",
+        "/api/pair",
+        &[
+            ("Content-Type", "application/json"),
+            ("Origin", origin.as_str()),
+        ],
+        &format!("{{\"code\":\"{code}\"}}"),
+    );
+    assert_eq!(status, 403);
+    let (status, _) = pair(addr, &code);
+    assert_eq!(status, 200, "换回正确 Host 后应正常配对");
+    server.stop();
+}
+
+#[test]
+fn pairing_code_expires_after_ttl_and_rotates() {
+    // V8：过期配对码被拒，设置页自动轮换出的新码可用。
+    let (mut server, _) = start(LOOPBACK_SUBNET);
+    let addr = address(&server);
+    let code = current_code(&server);
+    age_pairing_for_tests(&server, PAIRING_TTL + Duration::from_secs(1));
+    let (status, body) = pair(addr, &code);
+    assert_eq!(status, 403, "{body}");
+    let rotated = current_code(&server);
+    assert_ne!(rotated, code, "status 应自动轮换出新码");
+    let (status, _) = pair(addr, &rotated);
+    assert_eq!(status, 200);
     server.stop();
 }
 

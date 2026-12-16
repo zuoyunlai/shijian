@@ -39,6 +39,8 @@ pub enum VaultError {
     Locked,
     #[error("尚未设置保险箱密码")]
     NotConfigured,
+    #[error("恢复密钥强度不足：请使用应用生成的恢复密钥")]
+    WeakRecoveryKey,
     #[error("读写失败：{0}")]
     Io(#[from] std::io::Error),
 }

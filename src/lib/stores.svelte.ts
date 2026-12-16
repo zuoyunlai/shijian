@@ -126,6 +126,10 @@ export async function search(query: string): Promise<void> {
 }
 
 let notesSeq = 0;
+/// Monotonic generation for `openNote`: only the newest request may adopt the
+/// editor, so a slow `getNote` for a note the user already moved away from
+/// cannot overwrite the current selection (F5).
+let openNoteSeq = 0;
 
 export async function loadNotes(): Promise<void> {
   const seq = ++notesSeq;
@@ -172,7 +176,10 @@ export async function loadMoreNotes(): Promise<void> {
   } catch (error) {
     if (seq === notesSeq) store.error = describeError(error);
   } finally {
-    if (seq === notesSeq) store.loadingMore = false;
+    // F3：loadingMore 是 UI 加载标志，无论这次请求是否被并发的 loadNotes
+    // 作废（seq 变化），都必须复位——否则 finally 的 seq 守卫会让它永远 true，
+    // 无限滚动就此卡死。
+    store.loadingMore = false;
   }
 }
 
@@ -232,11 +239,18 @@ export async function loadReviewDigest(): Promise<void> {
     const digest = await ipc.reviewDigest();
     // A lock/unlock while this was in flight invalidates the previews it may
     // carry; only the newest request may publish.
-    if (seq === reviewSeq) store.review = digest;
+    if (seq === reviewSeq) {
+      store.review = digest;
+      store.reviewError = false;
+    }
   } catch {
     // Advisory: a review that cannot be built must not surface as a note
-    // error. The card simply does not appear.
-    if (seq === reviewSeq) store.review = null;
+    // error. Mark the terminal failure so the auto-load effect does not spin
+    // retrying a persistent backend error (U5); invalidateReview clears it.
+    if (seq === reviewSeq) {
+      store.review = null;
+      store.reviewError = true;
+    }
   } finally {
     store.reviewLoading = false;
   }
@@ -252,6 +266,8 @@ export async function loadReviewDigest(): Promise<void> {
 export function invalidateReview(): void {
   reviewSeq++;
   store.review = null;
+  // Clear the terminal failure so the next explicit load can actually run (U5).
+  store.reviewError = false;
 }
 
 /** "稍后再看": hide the card for the rest of the local day. */
@@ -893,6 +909,7 @@ let settingsSaveChain: Promise<boolean> = Promise.resolve(true);
 /** Persist the settings form; the backend validates the hotkey and applies it. */
 export async function saveSettings(settings: AppSettings): Promise<boolean> {
   store.error = null;
+  const previous = store.settings;
   // Publish immediately so a second caller's `{ ...store.settings, … }` sees
   // the fields this call is about to persist.
   store.settings = settings;
@@ -902,6 +919,11 @@ export async function saveSettings(settings: AppSettings): Promise<boolean> {
       await ipc.saveSettings(store.settings);
       return true;
     } catch (error) {
+      // 后端写入失败：回滚到写入前的设置，避免 UI 显示“已保存”但磁盘未变（U4）。
+      // 仅当没有更新的 saveSettings 覆盖过 store.settings 时才回滚。
+      if (store.settings === settings && previous) {
+        store.settings = previous;
+      }
       store.error = describeError(error);
       return false;
     }
@@ -912,6 +934,7 @@ export async function saveSettings(settings: AppSettings): Promise<boolean> {
 
 export async function openNote(relPath: string): Promise<void> {
   store.error = null;
+  const seq = ++openNoteSeq;
   // Opening the note a phone-capture notice pointed at counts as seeing it.
   if (store.lanNotice?.relPath === relPath) store.lanNotice = null;
   // The work window already holds this note: focus that window instead of
@@ -926,11 +949,14 @@ export async function openNote(relPath: string): Promise<void> {
   }
   try {
     const record = await ipc.getNote(relPath);
+    // F5：用户可能在 getNote 返回前已切到另一条便签；只有最新一次请求能
+    // 接管编辑器，慢响应不能覆盖当前选中。
+    if (seq !== openNoteSeq) return;
     store.screen = "notes";
     store.editingRecord = record;
     store.editingPath = relPath;
   } catch (error) {
-    store.error = describeError(error);
+    if (seq === openNoteSeq) store.error = describeError(error);
   }
 }
 

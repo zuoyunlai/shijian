@@ -25,6 +25,11 @@ const SEMANTIC_NOTICE_HINT: &str = "请先确认语义索引的外发提示";
 const NOTICE_HINT: &str = "请先确认内容外发提示";
 /// 单次 `/embeddings` 请求最多带这么多条正文/分块。
 const EMBED_BATCH: usize = 16;
+/// 单批嵌入失败后的最多重试次数（含首次）：限流 / 5xx / 超时等瞬时失败重试，
+/// 4xx（鉴权、参数）不重试。
+const EMBED_MAX_ATTEMPTS: u32 = 3;
+/// 退避基数：第 1 次重试等 500ms，第 2 次等 1s（指数退避，有上限）。
+const EMBED_BACKOFF_BASE_MS: u64 = 500;
 /// RAG 检索先取这么多分块候选，再按便签去重、限额整理成来源。
 const RAG_CANDIDATE_CHUNKS: usize = 24;
 
@@ -699,6 +704,8 @@ pub(super) async fn send_chat(
     temperature: f32,
     max_tokens: u32,
 ) -> Result<client::ChatReply, String> {
+    // 非流式（翻译 / 分类 / 摘要）不支持中途取消，传一个永不置位的标志。
+    let cancel = std::sync::atomic::AtomicBool::new(false);
     send_chat_with_tools(
         role,
         key,
@@ -708,13 +715,14 @@ pub(super) async fn send_chat(
         None,
         &[],
         None,
+        &cancel,
     )
     .await
 }
 
 /// 同上，但可以声明服务端工具（联网搜索 / 读链接）。`stream` 为 `Some` 时走 SSE
 /// 流式：每个正文增量推到 channel；失败且尚未推过任何 delta 时降级回一次性，
-/// 保证不支持 stream 的端点用户无感知。
+/// 保证不支持 stream 的端点用户无感知。`cancel` 被前端置位时流式读取立即中止。
 #[allow(clippy::too_many_arguments)]
 async fn send_chat_with_tools(
     role: &AiRoleConfig,
@@ -725,6 +733,7 @@ async fn send_chat_with_tools(
     tools: Option<&[serde_json::Value]>,
     extra_body: &[(&str, serde_json::Value)],
     stream: Option<&tauri::ipc::Channel<String>>,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<client::ChatReply, String> {
     let api_key = key
         .as_ref()
@@ -752,6 +761,8 @@ async fn send_chat_with_tools(
     let Some(tx) = stream else {
         return client::chat(params).await.map_err(|err| err.to_string());
     };
+    // 清掉上一轮可能残留的取消标志，再开始读这一轮流。
+    cancel.store(false, std::sync::atomic::Ordering::SeqCst);
     // 有 channel：流式推送；失败且尚未推过任何 delta 时降级回一次性。
     // 用 AtomicBool 而非 Cell：闭包要跨 await，Future 必须 Send。
     let emitted = std::sync::atomic::AtomicBool::new(false);
@@ -760,14 +771,25 @@ async fn send_chat_with_tools(
         // 前端取消时 channel 已关闭，send 失败忽略——不影响后端聚合。
         let _ = tx.send(text.to_string());
     };
-    match client::chat_stream(params, on_delta).await {
+    match client::chat_stream(params, cancel, on_delta).await {
         Ok(reply) => Ok(reply),
         // 还没推过 delta：多半是端点不支持 stream（或回了非 SSE 内容），降级。
+        // 注意：用户主动取消时 chat_stream 返回 Ok（即使正文为空），不会走到这里，
+        // 所以不会把取消误判成「端点不支持 stream」而再发一次一次性请求继续计费。
         Err(_) if !emitted.load(std::sync::atomic::Ordering::SeqCst) => {
             client::chat(params).await.map_err(|err| err.to_string())
         }
         Err(err) => Err(err.to_string()),
     }
+}
+
+/// 前端点「停止」时调用：置位流式取消标志，`chat_stream` 的 select 轮询会在
+/// 数百毫秒内中止读取。单次对话模型（同时间只有一条流），全局标志足够。
+#[tauri::command]
+pub fn ai_cancel_stream(state: State<'_, AppState>) {
+    state
+        .ai_stream_cancel
+        .store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// 一条便签是否允许进入 RAG 检索结果（与普通上下文同一道安全闸门）。
@@ -1047,6 +1069,7 @@ pub async fn ai_chat(
         send_tools,
         &declaration.body,
         Some(&channel),
+        &state.ai_stream_cancel,
     )
     .await?;
     // 自己搜来的来源优先；服务商自己报的（DeepSeek）在没有时才用。
@@ -1301,10 +1324,11 @@ pub async fn ai_classify(
             core.get(&rel_path).map_err(|err| err.to_string())?
         };
         note_send_gate(&record, ai.allow_encrypted)?;
+        let body = crate::ai::context::truncate_for_prompt(&record.body);
         let messages = prompt::classify_messages(
             record.note.source_title.as_deref(),
             record.note.source_url.as_deref(),
-            &record.body,
+            &body,
         );
         (cfg, key, messages)
     };
@@ -1355,10 +1379,11 @@ pub async fn ai_capture_blurb(
             core.get(&rel_path).map_err(|err| err.to_string())?
         };
         note_send_gate(&record, ai.allow_encrypted)?;
+        let body = crate::ai::context::truncate_for_prompt(&record.body);
         let messages = prompt::capture_messages(
             record.note.source_title.as_deref(),
             record.note.source_url.as_deref(),
-            &record.body,
+            &body,
             &known_tags,
         );
         let query = similar_query(&record);
@@ -1514,7 +1539,11 @@ pub async fn ai_translate(
     };
 
     let messages = translate::translate_messages(&target, &inputs);
-    let reply = send_chat(&cfg, &key, &messages, 0.2, 4000).await?;
+    // max_tokens 按输入规模动态估算：译文长度与输入相当，长文本固定 4000 会截断
+    // 译文丢字；短文本给个下限，整体封顶避免请求过大。约 2 token/字符留余量。
+    let input_chars: usize = inputs.iter().map(|s| s.chars().count()).sum();
+    let max_tokens: u32 = ((input_chars.saturating_mul(2) + 256) as u32).clamp(256, 8000);
+    let reply = send_chat(&cfg, &key, &messages, 0.2, max_tokens).await?;
     let translations = translate::parse_translations(&reply.content, inputs.len())
         .ok_or_else(|| "翻译结果段落数不一致，请重试".to_string())?;
     let body = translate::merge_translations(&segments, &translations)
@@ -1594,22 +1623,45 @@ async fn embed_candidates(
     let mut first_error: Option<String> = None;
     for batch in flat.chunks(EMBED_BATCH) {
         let inputs: Vec<String> = batch.iter().map(|(_, text)| text.clone()).collect();
-        match embedding::embed(&cfg.base_url, &cfg.model, api_key, &inputs).await {
-            Ok(vectors) if semantic::validate_batch(&vectors, batch.len()) => {
+        // 瞬时失败（429/5xx/超时/网络）按指数退避重试；维度不一致与 4xx 直接失败。
+        let mut attempt = 0u32;
+        let mut last_err: Option<String> = None;
+        let outcome: Option<Vec<Vec<f32>>> = loop {
+            attempt += 1;
+            match embedding::embed(&cfg.base_url, &cfg.model, api_key, &inputs).await {
+                Ok(vectors) if semantic::validate_batch(&vectors, batch.len()) => {
+                    break Some(vectors);
+                }
+                Ok(_) => {
+                    last_err = None;
+                    break None;
+                }
+                Err(err) => {
+                    let retryable = err.is_retryable();
+                    last_err = Some(err.to_string());
+                    if !retryable || attempt >= EMBED_MAX_ATTEMPTS {
+                        break None;
+                    }
+                    let shift = (attempt - 1).min(8);
+                    let backoff = EMBED_BACKOFF_BASE_MS.saturating_mul(1u64 << shift);
+                    tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
+                }
+            }
+        };
+        match outcome {
+            Some(vectors) => {
                 for ((note_index, _), vector) in batch.iter().zip(vectors) {
                     if !failed[*note_index] {
                         per_note[*note_index].push(vector);
                     }
                 }
             }
-            Ok(_) => {
-                first_error.get_or_insert_with(|| "模型返回的向量数量或维度不一致".into());
-                for (note_index, _) in batch {
-                    failed[*note_index] = true;
+            None => {
+                if let Some(msg) = last_err {
+                    first_error.get_or_insert(msg);
+                } else {
+                    first_error.get_or_insert_with(|| "模型返回的向量数量或维度不一致".into());
                 }
-            }
-            Err(err) => {
-                first_error.get_or_insert_with(|| err.to_string());
                 for (note_index, _) in batch {
                     failed[*note_index] = true;
                 }
@@ -1631,7 +1683,8 @@ async fn embed_candidates(
 }
 
 /// 重建当前 embedding 模型的全部向量。所有便签的分块按每批最多 16 块合并
-/// 嵌入；一条便签的任何一块失败都整条计为失败并清掉旧向量。
+/// 嵌入；一条便签的任何一块失败都整条计为失败，但**保留其旧向量**——瞬时失败
+/// （限流/超时/5xx）不该把好数据删掉，下次成功重建会覆盖。
 #[tauri::command]
 pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResult, String> {
     let (cfg, key, model_key, candidates, all) = {
@@ -1643,8 +1696,9 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
         let all = core.index.list(crate::core::LIST_LIMIT).len();
         // Switching models used to leave the old model's vectors in the table
         // forever; they are unreadable by the new model but still on disk.
+        // 只清「其它模型」的向量：当前模型的好向量必须留到写入成功后再由
+        // prune_vectors 收尾，否则嵌入失败一次就把全库向量清空了。
         core.index.prune_vectors_except(&model_key);
-        core.index.prune_vectors();
         (cfg, key, model_key, candidates, all)
     };
 
@@ -1663,15 +1717,17 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
                     indexed += 1;
                 }
                 None => {
+                    // 嵌入失败（已重试）：保留该便签原有的向量，等下次成功重建覆盖。
+                    // 只有「便签不再可索引」（加密/删除/空正文）才在 prune_vectors 里清掉。
                     failed += 1;
-                    core.index.remove_vector(&candidate.rel_path);
                 }
             }
         }
         // A note may have been encrypted or deleted while we waited on the
         // network; the notes table already reflects that, so drop any vector the
         // batch writes just resurrected. Also covers a mid-run `switch_root`,
-        // whose notes table no longer holds the old root's paths.
+        // whose notes table no longer holds the old root's paths. 放在写入成功后
+        // 才执行，避免嵌入失败时把全库好向量一起清掉。
         core.index.prune_vectors();
     }
 
@@ -1686,7 +1742,8 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
 }
 
 /// 更新指定便签的向量。读取用 `store.load`（不解密）：读取失败、加密或空正文
-/// 的便签删除旧向量并计入 `skipped`；分块嵌入失败时删除该条旧向量。
+/// 的便签删除旧向量并计入 `skipped`；分块嵌入失败时**保留**该条旧向量（瞬时
+/// 失败不该清掉好数据），下次成功更新会覆盖。
 #[tauri::command]
 pub async fn semantic_update(
     state: State<'_, AppState>,
@@ -1745,9 +1802,9 @@ pub async fn semantic_update(
                     indexed += 1;
                 }
                 None => {
+                    // 嵌入失败（已重试）：保留该便签原有的向量，等下次成功更新覆盖。
+                    // 「不再可索引」（加密/删除/空正文/私密）已在上面的准备阶段 remove_vector。
                     failed += 1;
-                    // A failed note must not leave stale or half-new vectors behind.
-                    core.index.remove_vector(&candidate.rel_path);
                 }
             }
         }

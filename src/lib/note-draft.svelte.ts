@@ -81,6 +81,10 @@ export class NoteDraft {
   #timer: ReturnType<typeof setTimeout> | null = null;
   // Serialize saves so a slow earlier request can never overwrite a newer body.
   #queue: Promise<boolean> = Promise.resolve(true);
+  // The body value of the most recent save attempt. Non-reactive on purpose:
+  // after a failed save we stop re-arming autosave until the user makes a newer
+  // edit, detected by `body !== #lastAttemptedBody` (F9).
+  #lastAttemptedBody: string | null = null;
   #onHide = (): void => {
     // The window hides (panel collapse, work window hidden): flush first.
     if (document.visibilityState === "hidden") void this.flush();
@@ -149,6 +153,16 @@ export class NoteDraft {
 
   #scheduleAutosave(): (() => void) | void {
     if (this.body === this.saved || this.externalBody !== null) return;
+    // F9：上一次保存失败、且用户此后没有新的编辑（body 仍是上次尝试写入的值）
+    // 时，不再重排 autosave。否则磁盘满 / 库锁定等持续性失败会每 AUTOSAVE_DELAY
+    // 重试一次，空转发热。用户再次输入改变 body 后才会重新尝试。
+    if (
+      this.saveFailed &&
+      this.#lastAttemptedBody !== null &&
+      this.body === this.#lastAttemptedBody
+    ) {
+      return;
+    }
     this.#clearTimer();
     this.#timer = setTimeout(() => {
       this.#timer = null;
@@ -185,6 +199,9 @@ export class NoteDraft {
     const run = this.#queue.then(async () => {
       this.saving = true;
       const previousSaved = this.saved;
+      // Remember what we attempted so a failure can suppress the autosave
+      // hot-loop until a newer edit arrives (F9).
+      this.#lastAttemptedBody = pendingBody;
       // Claim this snapshot before the store receives the same body back:
       // otherwise the external-change watcher can see our own save land as
       // `record.body` while `saved` still holds the previous value and raise a
@@ -201,6 +218,7 @@ export class NoteDraft {
           return false;
         }
         this.saveFailed = false;
+        this.#lastAttemptedBody = null;
         this.saved = result.record.body;
         this.body = resolveBodyAfterSave(this.body, previousSaved, includeBody, result.record.body);
         this.#onSaved(result, extra);
@@ -219,6 +237,7 @@ export class NoteDraft {
     const run = this.#queue.then(async () => {
       this.saving = true;
       const previousSaved = this.saved;
+      this.#lastAttemptedBody = next;
       this.saved = next;
       try {
         const result = await saveNote(record.relPath, { body: next });
@@ -228,6 +247,7 @@ export class NoteDraft {
           return false;
         }
         this.saveFailed = false;
+        this.#lastAttemptedBody = null;
         this.body = result.record.body;
         this.saved = result.record.body;
         this.#onBodyReplaced();

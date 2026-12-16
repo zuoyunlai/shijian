@@ -377,10 +377,12 @@ impl NoteStore {
             io::Error::new(io::ErrorKind::InvalidInput, format!("invalid path: {rel}"))
         })?;
         let destination = unique_target(&trash_dir, file_name);
-        std::fs::rename(&source, &destination)?;
+        crate::fsutil::rename_with_retry(&source, &destination)?;
         // `rename` preserves the note's last-write mtime; stamp the deletion time
         // so the purge window measures time spent in the trash, not note age.
-        stamp_now(&destination)?;
+        // 盖时间戳失败不影响「文件已在回收站」这个事实，best-effort 即可——否则
+        // stamp 失败会让 delete_to_trash 返回 Err，Core 跳过索引更新，索引与磁盘不一致。
+        let _ = stamp_now(&destination);
 
         if let Some(note) = &note
             && let Some(attachments) = self.attachments_dir(&note.id)
@@ -389,9 +391,14 @@ impl NoteStore {
             && attachments.is_dir()
             && !self.has_note_with_id(&note.id, &source)
         {
-            let desired = format!("{}-{}", note.id, timestamp_suffix());
+            // 用 '.' 分隔 id 与时间戳：is_safe_id 允许 '-'，旧的 "{id}-{ts}" 前缀
+            // 匹配会让 id "AB" 误命中 "AB-1" 的附件目录。id 不含 '.'，按 '.' 切分
+            // 可精确归属；unique_target 追加的 "-1" 不影响归属判定。
+            let desired = format!("{}.{}", note.id, timestamp_suffix());
             let destination = unique_target(&trash_dir, OsStr::new(&desired));
-            std::fs::rename(&attachments, destination)?;
+            // 附件迁移 best-effort：失败时便签已安全在回收站，附件留在原处，恢复时
+            // 会合并；不让附件失败阻断便签删除与索引更新。
+            let _ = crate::fsutil::rename_with_retry(&attachments, &destination);
         }
 
         Ok(())
@@ -466,15 +473,27 @@ impl NoteStore {
             )
         })?;
         let destination = unique_target(&notes_dir, file_name);
-        std::fs::rename(&trashed, &destination)?;
+        crate::fsutil::rename_with_retry(&trashed, &destination)?;
 
+        // 附件迁回 best-effort：便签已成功恢复，附件失败不应让整个 restore 返回 Err
+        // 从而跳过索引重建。目标目录已存在时合并内容（同名用 unique_target 改名）。
         if let Some(note) = &note
             && let Some(target) = self.attachments_dir(&note.id)
-            && !target.exists()
             && let Some(trashed_attachments) = self.find_trashed_attachments(&note.id)
         {
-            std::fs::create_dir_all(self.attachments_root())?;
-            std::fs::rename(&trashed_attachments, &target)?;
+            let _ = std::fs::create_dir_all(self.attachments_root());
+            if !target.exists() {
+                let _ = crate::fsutil::rename_with_retry(&trashed_attachments, &target);
+            } else if let Ok(read) = std::fs::read_dir(&trashed_attachments) {
+                for entry in read.flatten() {
+                    let from = entry.path();
+                    if let Some(name) = from.file_name() {
+                        let dest = unique_target(&target, name);
+                        let _ = crate::fsutil::rename_with_retry(&from, &dest);
+                    }
+                }
+                let _ = std::fs::remove_dir(&trashed_attachments);
+            }
         }
 
         let restored_name = destination
@@ -828,7 +847,7 @@ impl NoteStore {
     }
 
     fn trashed_attachment_dirs(&self, id: &str) -> Vec<PathBuf> {
-        let prefix = format!("{id}-");
+        let legacy_prefix = format!("{id}-");
         let Ok(read) = std::fs::read_dir(self.trash_dir()) else {
             return Vec::new();
         };
@@ -836,9 +855,25 @@ impl NoteStore {
             .map(|entry| entry.path())
             .filter(|path| {
                 path.is_dir()
-                    && path
-                        .file_name()
-                        .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+                    .then(|| {
+                        let name = path.file_name()?.to_string_lossy();
+                        // 新命名 "{id}.{timestamp}"：id 不含 '.'，按首个 '.' 切分精确匹配，
+                        // 避免 id "AB" 误命中 "AB-1.2026..."（is_safe_id 允许 '-'）。
+                        if let Some((prefix, _)) = name.split_once('.')
+                            && prefix == id
+                        {
+                            return Some(());
+                        }
+                        // 兼容旧命名 "{id}-{timestamp}"：要求 '-' 后是数字（时间戳），
+                        // 进一步收窄前缀误命中。仅历史数据会走到这里。
+                        if let Some(rest) = name.strip_prefix(&legacy_prefix)
+                            && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+                        {
+                            return Some(());
+                        }
+                        None
+                    })
+                    .is_some()
             })
             .collect()
     }

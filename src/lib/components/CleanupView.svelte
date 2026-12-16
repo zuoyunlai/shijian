@@ -15,6 +15,8 @@
   let loading = $state(true);
   let busy = $state(false);
   let fetchError = $state<string | null>(null);
+  /** 最近一次批量删除中失败的文件名，逗号分隔；null 表示无失败。 */
+  let deleteError = $state<string | null>(null);
   /** `relPath`s ticked for manual deletion; reactive `Set` for the checkbox UI. */
   const selected = new SvelteSet<string>();
 
@@ -88,15 +90,22 @@
   async function remove(paths: string[]): Promise<void> {
     if (busy || paths.length === 0) return;
     busy = true;
+    deleteError = null;
+    // U7：单条失败不阻断其余删除，也不跳过列表刷新——旧实现遇首个失败就
+    // return，导致成功的条目没从选中态清掉、列表也不刷新，用户以为没删掉。
+    const failed: string[] = [];
     try {
       for (const path of paths) {
         const ok = await deleteNote(path);
-        if (!ok) return;
+        if (ok) selected.delete(path);
+        else failed.push(path);
       }
-      for (const path of paths) selected.delete(path);
-      await refresh();
+      if (failed.length > 0) {
+        deleteError = `${failed.length} 条删除失败：${failed.map(fileName).join("、")}，其余已删除`;
+      }
     } finally {
       busy = false;
+      await refresh();
     }
   }
 
@@ -208,6 +217,10 @@
 
   {#if fetchError}
     <p class="error" role="alert">{fetchError}</p>
+  {/if}
+
+  {#if deleteError}
+    <p class="error" role="alert">{deleteError}</p>
   {/if}
 
   {#if loading}

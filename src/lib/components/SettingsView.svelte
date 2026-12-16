@@ -87,6 +87,12 @@
 
   /** Trash retention in days; 0 keeps trashed notes forever. */
   let trashPurgeDays = $state(0);
+  /**
+   * U6：用户改过 trashPurgeDays 后，store.settings 的异步刷新（保存成功回写 /
+   * 其它设置变更推送）不得覆盖尚未保存的本地编辑。脏时 effect 跳过回写，保存
+   * 成功后清零。
+   */
+  let trashPurgeDaysDirty = $state(false);
   /** Template for new note file names; `{id}` keeps the default ULID names. */
   let noteFilenameTemplate = $state("{id}");
 
@@ -278,7 +284,10 @@
   // The settings arrive asynchronously after this screen mounts.
   $effect(() => {
     const loaded = store.settings?.trashPurgeDays;
-    if (typeof loaded === "number") trashPurgeDays = loaded;
+    // U6：用户有未保存的本地编辑时，不允许后端推送把它覆盖掉。
+    if (!trashPurgeDaysDirty && typeof loaded === "number") {
+      trashPurgeDays = loaded;
+    }
   });
 
   async function save(): Promise<void> {
@@ -300,6 +309,8 @@
     });
     saving = false;
     saved = ok;
+    // U6：保存成功后允许后端回写再次同步本地值；失败则保留脏态。
+    if (ok) trashPurgeDaysDirty = false;
   }
 
   // Appearance applies and persists immediately, independently of 保存.
@@ -676,7 +687,10 @@
       id="trash-purge"
       class="input"
       value={String(trashPurgeDays)}
-      onchange={(event) => (trashPurgeDays = Number(event.currentTarget.value))}
+      onchange={(event) => {
+        trashPurgeDays = Number(event.currentTarget.value);
+        trashPurgeDaysDirty = true;
+      }}
     >
       {#each [0, 7, 30, 90, 365] as days (days)}
         <option value={String(days)}>

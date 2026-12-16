@@ -56,6 +56,24 @@ describe("toggleTask", () => {
     );
   });
 
+  it("recognises tasks inside blockquotes and aligns indexes with marked", () => {
+    // F8：marked 把 "> - [ ]" 渲染成复选框，scanTasks 也必须识别，否则
+    // collectOpenTodos 漏掉、toggleTask 按 DOM 索引会翻错行。
+    const body = "- [ ] normal\n> - [ ] quoted\n> > - [ ] nested";
+    const todos = collectOpenTodos([note("bq.md", body)]);
+    expect(todos.map((t) => ({ index: t.index, text: t.text }))).toEqual([
+      { index: 0, text: "normal" },
+      { index: 1, text: "quoted" },
+      { index: 2, text: "nested" },
+    ]);
+    expect(toggleTask(body, 1)).toBe(
+      "- [ ] normal\n> - [x] quoted\n> > - [ ] nested",
+    );
+    expect(toggleTask(body, 2)).toBe(
+      "- [ ] normal\n> - [ ] quoted\n> > - [x] nested",
+    );
+  });
+
   it("ignores checkboxes inside 4-space indented code blocks", () => {
     const body = [
       "intro",

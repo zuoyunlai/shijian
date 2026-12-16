@@ -274,9 +274,16 @@ impl Core {
     /// Moves a handled file out of `inbox/`. A failure is reported but does not
     /// undo the note: the next sweep sees the import key and archives it then.
     fn archive_inbox_file(&mut self, path: &Path, report: &mut InboxImportReport) {
-        self.record_write(path.to_path_buf());
         match self.store.archive_inbox_file(path) {
-            Ok(archived) => self.record_write(archived),
+            Ok(archived) => {
+                // 先改名再记录原路径：改名后原路径已不存在，canonical_or_self 保留
+                // 原始形式（C:\...），与 watcher 删除事件对同一不存在路径的归一化结果
+                // 一致。若在改名前（文件仍存在时）记录，会得到 \\?\C:\...，与删除事件
+                // 的 C:\... 不相等，is_self_write 判 false，Windows 上每次导入都触发
+                // 全量 rebuild_index。
+                self.record_write(path.to_path_buf());
+                self.record_write(archived);
+            }
             Err(err) => report.issues.push(InboxIssue {
                 file: file_label(path),
                 reason: format!("便签已导入，但原文件归档失败：{err}"),

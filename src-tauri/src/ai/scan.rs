@@ -92,7 +92,10 @@ pub async fn run<T>(
             continue;
         };
         outcome.scanned += 1;
-        let messages = (task.prompt)(title.as_deref(), &body);
+        // 超长正文只把前 MAX_NOTE_CHARS 喂给模型，避免撑爆上下文或被服务端截断；
+        // 本地 keep 判定仍用完整 body。
+        let prompt_body = crate::ai::context::truncate_for_prompt(&body);
+        let messages = (task.prompt)(title.as_deref(), &prompt_body);
         let items = match send_chat(cfg, key, &messages, task.temperature, task.max_tokens).await {
             Ok(chat) => (task.parse)(&chat.content).unwrap_or_default(),
             // 单条失败不中断整轮：其余便签照常巡检。
@@ -121,7 +124,9 @@ fn pick_targets(core: &crate::core::Core, limit: usize, include_secret: bool) ->
     core.index
         .list_all()
         .into_iter()
-        .filter(|note| include_secret || note.category != "Secret")
+        // category 由 effective_category 归一化成小写（"secret"），这里必须用小写
+        // 比较，否则大写 "Secret" 永远不等于 "secret"，私密便签会漏进巡检结果。
+        .filter(|note| include_secret || note.category != "secret")
         .filter(|note| !note.rel_path.is_empty())
         .take(limit)
         .map(|note| note.rel_path)

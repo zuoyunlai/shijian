@@ -274,27 +274,66 @@ pub fn capture_messages(
 /// 采纳时会存下一个和已有标签只差一个 `#` 的重复项。
 pub fn parse_capture(reply: &str) -> Option<CaptureResult> {
     let json = extract_json_object(reply)?;
-    let raw: CaptureResult = serde_json::from_str(&json).ok()?;
-    let kind = raw
-        .kind
+    // 先解成宽松的 Value，再按字段提取：模型偶尔把 summary/tags 输出成字符串、
+    // 把 excerpt 输出成 "false"，严格 serde 会整条失败，连合法的 kind 一起丢。
+    // 单字段类型漂移只丢弃该字段，不影响其它字段（A11）。
+    let value: serde_json::Value = serde_json::from_str(&json).ok()?;
+    let obj = value.as_object()?;
+
+    let kind = obj
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
         .filter(|kind| matches!(kind.as_str(), "secret" | "link" | "note"));
-    let summary = raw
-        .summary
+
+    let excerpt = match obj.get("excerpt") {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::String(s)) => {
+            matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")
+        }
+        _ => false,
+    };
+
+    let reason = obj
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let raw_summary: Vec<String> = match obj.get("summary") {
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => vec![s.clone()],
+        _ => Vec::new(),
+    };
+    let summary = raw_summary
         .iter()
         .map(|line| line.trim())
         .filter(|line| !line.is_empty())
         .map(|line| line.chars().take(BLURB_LINE_CHARS).collect::<String>())
         .take(BLURB_LINES)
         .collect();
-    let tags = crate::note::normalize_tags(raw.tags)
+
+    let raw_tags: Vec<String> = match obj.get("tags") {
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => vec![s.clone()],
+        _ => Vec::new(),
+    };
+    let tags = crate::note::normalize_tags(raw_tags)
         .into_iter()
         .map(|tag| tag.chars().take(BLURB_TAG_CHARS).collect::<String>())
         .take(BLURB_TAGS)
         .collect();
+
     Some(CaptureResult {
         kind,
-        excerpt: raw.excerpt,
-        reason: raw.reason,
+        excerpt,
+        reason,
         summary,
         tags,
     })
@@ -327,6 +366,34 @@ mod tests {
         assert_eq!(r.keywords, vec!["a"]);
         assert_eq!(r.todos, vec!["t1"]);
         assert!(parse_organize("not json").is_none());
+    }
+
+    #[test]
+    fn parse_capture_survives_field_type_drift() {
+        // 模型把 summary/tags 输出成字符串、excerpt 输出成 "false"：严格 serde 会
+        // 整条失败，宽松解析应只丢弃类型不对的字段，保留 kind/reason（A11）。
+        let r = parse_capture(
+            r#"{"kind":"secret","excerpt":"false","reason":"含密钥","summary":"单条摘要","tags":"工作"}"#,
+        )
+        .unwrap();
+        assert_eq!(r.kind.as_deref(), Some("secret"));
+        assert!(!r.excerpt);
+        assert_eq!(r.reason, "含密钥");
+        assert_eq!(r.summary, vec!["单条摘要"]);
+        assert_eq!(r.tags, vec!["工作"]);
+    }
+
+    #[test]
+    fn parse_capture_keeps_other_fields_when_kind_invalid() {
+        // kind 不在白名单只置空 kind，不影响摘要/标签。
+        let r = parse_capture(
+            r#"{"kind":"weird","excerpt":true,"reason":"r","summary":["a","b"],"tags":["t1","t2"]}"#,
+        )
+        .unwrap();
+        assert_eq!(r.kind, None);
+        assert!(r.excerpt);
+        assert_eq!(r.summary, vec!["a", "b"]);
+        assert_eq!(r.tags, vec!["t1", "t2"]);
     }
 
     #[test]

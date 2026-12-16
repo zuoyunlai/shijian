@@ -121,8 +121,14 @@ export async function openAi(): Promise<void> {
 export function closeAi(): void {
   store.screen = "notes";
   aiResultSeq++;
+  // F6：关闭面板时作废进行中的待办扫描，否则它返回后会用候选覆盖用户已经
+  // 关闭/忽略的状态。扫描属于 result 流，一并清理。
+  aiTodoScanSeq++;
   store.ai.result = null;
   store.ai.resultSource = null;
+  store.ai.todoCandidates = [];
+  store.ai.todoScan = null;
+  store.ai.todoScanning = false;
   // Only the result flow is cancelled here; an in-flight chat keeps the
   // composer disabled until its reply arrives.
   if (aiBusyOwner === "result") {
@@ -238,6 +244,9 @@ function dropChatMessage(message: ChatMessage): void {
 /** Cancel the in-flight chat request without clearing the existing transcript. */
 export function cancelAiChat(): void {
   aiSeq++;
+  // 让后端停止读取正在进行的流：仅 aiSeq++ 只会丢弃后续 delta，后端仍会把
+  // 整段流读完、继续计费。调用取消命令后 chat_stream 会在数百毫秒内中止。
+  void ipc.aiCancelStream();
   if (aiBusyOwner === "chat") {
     store.ai.busy = false;
     aiBusyOwner = null;
@@ -763,8 +772,11 @@ export async function applySuggestedCategory(kind: string): Promise<void> {
 
 /** Close the suggestion bar and the manual prompt. */
 export function dismissClassSuggestion(): void {
+  // F10：作废进行中的分类请求，否则它返回后会把刚关闭的建议条重新弹出来。
+  classSeq++;
   store.ai.classSuggestion = null;
   store.ai.classPrompt = null;
+  store.ai.classBusy = false;
 }
 
 // ---------------------------------------------------------------------------

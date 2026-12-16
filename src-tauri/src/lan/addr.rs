@@ -39,9 +39,28 @@ fn prefix_mask(prefix_len: u8) -> u32 {
 /// This is the only thing standing between "a device on this Wi-Fi" and "any
 /// device whose packets reach this port", so both sides are masked and compared
 /// as integers; a mismatched prefix simply never matches.
+///
+/// A `/0` prefix would mask both sides to zero and make every peer match, so it
+/// is rejected outright — even if a hand-built [`LanInterface`] or a corrupt
+/// adapter mask ever produced one, the boundary stays closed.
 pub fn same_subnet(peer: Ipv4Addr, base: Ipv4Addr, prefix_len: u8) -> bool {
+    if prefix_len == 0 {
+        return false;
+    }
     let mask = prefix_mask(prefix_len);
     u32::from(peer) & mask == u32::from(base) & mask
+}
+
+/// True when `mask` is a valid contiguous IPv4 netmask (e.g. `255.255.255.0`).
+///
+/// Rejects the zero mask (`0.0.0.0` → a `/0` that would match the internet) and
+/// non-contiguous masks (e.g. `255.255.0.255`), whose `count_ones()` would
+/// silently produce a *different* contiguous prefix and misroute the subnet
+/// check. A valid mask has exactly one run of leading ones, i.e. `mask + 1` is
+/// a power of two.
+fn is_valid_netmask(mask: Ipv4Addr) -> bool {
+    let bits = u32::from(mask);
+    bits != 0 && (bits & bits.wrapping_add(1)) == 0
 }
 
 /// Whether `ip` may host the page at all.
@@ -157,6 +176,7 @@ fn pick_adapter(
                 c_string(&entry.IpAddress.String).parse::<Ipv4Addr>(),
                 c_string(&entry.IpMask.String).parse::<Ipv4Addr>(),
             ) && is_lan_ipv4(ip)
+                && is_valid_netmask(mask)
             {
                 let candidate = LanInterface {
                     ip,

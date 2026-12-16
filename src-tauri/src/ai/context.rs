@@ -13,6 +13,13 @@ pub const MAX_NOTE_CHARS: usize = 6000;
 /// 一次请求所有便签正文合计最多带入的字符数。
 pub const MAX_TOTAL_CHARS: usize = 12000;
 
+/// 把单条便签正文截到 [`MAX_NOTE_CHARS`] 再喂给模型。巡检 / 分类 / 摘要等单条
+/// 请求直接把整段 `&body` 塞进提示，超长便签会撑爆上下文或被服务端截断；统一走
+/// 这里，与 `build_context` 的截断规则保持一致。
+pub fn truncate_for_prompt(body: &str) -> String {
+    body.chars().take(MAX_NOTE_CHARS).collect()
+}
+
 /// 单次请求最多保留的历史消息数（不含系统提示）。
 const MAX_HISTORY_MESSAGES: usize = 40;
 /// 单次请求历史消息正文合计最多保留的字符数。

@@ -1083,6 +1083,11 @@ export function aiChat(
   return invoke<AiReply>("ai_chat", { messages, relPaths, extend, web, rag, channel });
 }
 
+/** Ask the backend to stop reading the in-flight AI chat stream (cancel button). */
+export function aiCancelStream(): Promise<void> {
+  return invoke<void>("ai_cancel_stream");
+}
+
 /** Summarize and extract keywords/todos from one note. */
 export function aiOrganize(relPath: string): Promise<OrganizeReply> {
   return invoke<OrganizeReply>("ai_organize", { relPath });

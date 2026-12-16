@@ -48,6 +48,11 @@ pub const MAX_NOTE_BYTES: usize = 8 * 1024;
 /// How long a session token survives without being used.
 pub(super) const TOKEN_IDLE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// An unused pairing code expires after this long; the settings screen auto-
+/// rotates to a fresh one, so a shoulder-surfed or leaked code cannot be tried
+/// indefinitely by a slow brute-force (V8).
+pub(super) const PAIRING_TTL: Duration = Duration::from_secs(5 * 60);
+
 /// Pairing attempts allowed per source address, and in total.
 const PAIR_WINDOW: Duration = Duration::from_secs(10 * 60);
 const PAIR_MAX_PER_PEER: u32 = 5;
@@ -77,12 +82,18 @@ pub struct LanServer {
 struct Shared {
     interface: LanInterface,
     sink: NoteSink,
+    /// The address the listener actually bound (port may differ from the
+    /// preferred one). Set once after `bind`, read by the origin guard to
+    /// reject DNS-rebinding and cross-origin writes (V3).
+    local: std::sync::OnceLock<SocketAddr>,
     inner: Mutex<Inner>,
 }
 
 struct Inner {
     /// The one-time code; `None` once a device used it.
     pairing: Option<String>,
+    /// When the current pairing code expires; `None` mirrors `pairing`.
+    pairing_expires: Option<Instant>,
     tokens: Vec<SessionToken>,
     last_write: Option<SystemTime>,
     pair_attempts: HashMap<Ipv4Addr, Window>,
@@ -95,6 +106,7 @@ impl Inner {
         let now = Instant::now();
         Self {
             pairing: Some(pairing),
+            pairing_expires: Some(now + PAIRING_TTL),
             tokens: Vec::new(),
             last_write: None,
             pair_attempts: HashMap::new(),
@@ -108,6 +120,23 @@ impl Inner {
         self.tokens
             .retain(|token| now.saturating_duration_since(token.last_used) <= TOKEN_IDLE_TTL);
     }
+
+    /// Refresh the pairing code when the current one has expired, so the code
+    /// the settings screen shows is always fresh — auto-rotation (V8). A code
+    /// that was already spent (`pairing == None`) is left alone.
+    fn ensure_pairing_fresh(&mut self, now: Instant) {
+        let expired = self
+            .pairing_expires
+            .map(|t| now.saturating_duration_since(t) > Duration::ZERO)
+            .unwrap_or(false);
+        if self.pairing.is_some()
+            && expired
+            && let Ok(code) = random_code()
+        {
+            self.pairing = Some(code);
+            self.pairing_expires = Some(now + PAIRING_TTL);
+        }
+    }
 }
 
 struct SessionToken {
@@ -115,29 +144,27 @@ struct SessionToken {
     last_used: Instant,
 }
 
-/// Fixed-window counter.
-#[derive(Clone, Copy)]
+/// Sliding-window counter: records the timestamps of recent attempts and only
+/// counts those still inside the window. Unlike a fixed window it cannot be
+/// burst at the boundary, so a slow brute-force cannot dump a full quota the
+/// instant a window rolls over (V8).
+#[derive(Clone)]
 struct Window {
-    start: Instant,
-    count: u32,
+    events: Vec<Instant>,
 }
 
 impl Window {
-    fn fresh(now: Instant) -> Self {
-        Self {
-            start: now,
-            count: 0,
-        }
+    fn fresh(_now: Instant) -> Self {
+        Self { events: Vec::new() }
     }
 
     fn allow(&mut self, now: Instant, span: Duration, max: u32) -> bool {
-        if now.saturating_duration_since(self.start) > span {
-            *self = Self::fresh(now);
-        }
-        if self.count >= max {
+        self.events
+            .retain(|t| now.saturating_duration_since(*t) <= span);
+        if self.events.len() as u32 >= max {
             return false;
         }
-        self.count += 1;
+        self.events.push(now);
         true
     }
 }
@@ -167,6 +194,7 @@ impl LanServer {
         let shared = Arc::new(Shared {
             interface,
             sink,
+            local: std::sync::OnceLock::new(),
             inner: Mutex::new(Inner::new(pairing)),
         });
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<SocketAddr, String>>();
@@ -204,8 +232,11 @@ impl LanServer {
 
     /// Current address, one-time code and counters for the settings screen.
     pub fn status(&self) -> LanStatus {
+        let now = Instant::now();
         let mut inner = crate::lock(&self.shared.inner);
-        inner.prune(Instant::now());
+        inner.prune(now);
+        // 展示前刷新过期配对码：用户在设置页看到的始终是一个可用的新码（V8 自动轮换）。
+        inner.ensure_pairing_fresh(now);
         LanStatus {
             enabled: true,
             address: self.local.to_string(),
@@ -220,7 +251,12 @@ impl LanServer {
     /// how a second phone is paired, not how the first one is kicked out.
     pub fn new_pairing_code(&self) -> Result<LanStatus, String> {
         let code = random_code()?;
-        crate::lock(&self.shared.inner).pairing = Some(code);
+        let now = Instant::now();
+        {
+            let mut inner = crate::lock(&self.shared.inner);
+            inner.pairing = Some(code);
+            inner.pairing_expires = Some(now + PAIRING_TTL);
+        }
         Ok(self.status())
     }
 
@@ -295,6 +331,8 @@ fn serve(
                 return;
             }
         };
+        // 记录实际监听地址，供 V3 的 Host/Origin 校验使用（端口可能因回退而异）。
+        let _ = shared.local.set(local);
         let app = router(shared).into_make_service_with_connect_info::<SocketAddr>();
         let _ = ready.send(Ok(local));
         let server = axum::serve(listener, app).into_future();
@@ -343,6 +381,51 @@ async fn same_network(
     next.run(request).await
 }
 
+/// V3：写请求（pair / capture）必须满足三条，否则 403：
+/// 1. `Host` 等于实际监听地址（含端口）——阻止 DNS rebinding 读取响应；
+/// 2. `Origin` 缺失或与监听地址同源——阻止同网段恶意网页跨源 POST；
+/// 3. `Content-Type` 为 `application/json`——`text/plain` 跨源简单请求不会触发
+///    预检，借此挡掉不发预检的跨源写入。
+fn same_origin_write(shared: &Shared, headers: &HeaderMap) -> bool {
+    let Some(local) = shared.local.get() else {
+        return false;
+    };
+    let host_ok = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(|h| h == local.to_string())
+        .unwrap_or(false);
+    if !host_ok {
+        return false;
+    }
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())
+        && !origin_equals(origin, *local)
+    {
+        return false;
+    }
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| {
+            ct.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        })
+        .unwrap_or(false)
+}
+
+/// True when `origin`'s authority (host[:port]) matches the listening address.
+fn origin_equals(origin: &str, local: SocketAddr) -> bool {
+    let authority = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+        .unwrap_or(origin);
+    let authority = authority.split('/').next().unwrap_or(authority);
+    authority == local.to_string()
+}
+
 async fn page() -> Response {
     let mut response = Html(MOBILE_PAGE).into_response();
     let headers = response.headers_mut();
@@ -371,8 +454,17 @@ struct PairBody {
 async fn pair(
     State(shared): State<Arc<Shared>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    // V3：跨源 / Host 不匹配 / 非 JSON 的写请求一律拒绝，且不计入限流（不让
+    // 同网段恶意网页消耗合法手机的尝试次数）。
+    if !same_origin_write(&shared, &headers) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "请求来源不被允许 / request origin not allowed",
+        );
+    }
     let Ok(payload) = serde_json::from_slice::<PairBody>(&body) else {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -403,6 +495,19 @@ async fn pair(
             "配对码已被使用，请在桌面端生成新的 / This code was already used; generate a new one on the desktop",
         );
     };
+    // V8：过期配对码直接拒绝。这次尝试已计入上面的限流，慢速爆破无法靠等 TTL
+    // 续命；随后刷新展示码，让设置页给出一个可用的新码。
+    let expired = inner
+        .pairing_expires
+        .map(|t| now.saturating_duration_since(t) > Duration::ZERO)
+        .unwrap_or(false);
+    if expired {
+        inner.ensure_pairing_fresh(now);
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "配对码已过期，请在桌面端生成新的 / pairing code expired; generate a new one on the desktop",
+        );
+    }
     if !constant_time_eq(payload.code.trim(), &expected) {
         return error_response(StatusCode::FORBIDDEN, "配对码不正确 / Wrong pairing code");
     }
@@ -431,6 +536,13 @@ async fn capture(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    // V3：与 pair 同一道同源闸门，阻止跨源网页写入便签。
+    if !same_origin_write(&shared, &headers) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "请求来源不被允许 / request origin not allowed",
+        );
+    }
     let IpAddr::V4(peer) = peer.ip() else {
         return error_response(StatusCode::FORBIDDEN, "来源地址无法识别 / Unknown client");
     };
@@ -511,9 +623,14 @@ fn allow(
     max: u32,
 ) -> bool {
     // Bound the map: a subnet full of short-lived addresses must not grow it
-    // without limit.
+    // without limit. Drop windows whose every event already left the span.
     if map.len() > 256 {
-        map.retain(|_, window| now.saturating_duration_since(window.start) <= span);
+        map.retain(|_, window| {
+            window
+                .events
+                .iter()
+                .any(|t| now.saturating_duration_since(*t) <= span)
+        });
     }
     map.entry(peer)
         .or_insert_with(|| Window::fresh(now))
@@ -620,5 +737,16 @@ pub(super) fn age_tokens_for_tests(server: &LanServer, age: Duration) {
     let mut inner = crate::lock(&server.shared.inner);
     for token in &mut inner.tokens {
         token.last_used = now.checked_sub(age).unwrap_or(now);
+    }
+}
+
+/// Backdates the pairing code's expiry, so the TTL rule can be tested without
+/// waiting five minutes (V8).
+#[cfg(test)]
+pub(super) fn age_pairing_for_tests(server: &LanServer, age: Duration) {
+    let now = Instant::now();
+    let mut inner = crate::lock(&server.shared.inner);
+    if let Some(t) = inner.pairing_expires.as_mut() {
+        *t = now.checked_sub(age).unwrap_or(now);
     }
 }

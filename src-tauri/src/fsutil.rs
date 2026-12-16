@@ -9,14 +9,24 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Number of rename attempts before giving up.
 const RENAME_ATTEMPTS: u32 = 6;
 
+/// 进程内原子计数器，保证同进程并发写入各自拿到不同的临时文件名；跨进程再靠 pid 区分。
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 /// A sibling temp path next to `path`, so the rename stays on one volume.
+///
+/// 文件名带 `pid` 与原子计数器后缀：`settings.json` 固定用 `.tmp` 时，
+/// `init_data_dir` 与主线程 `save_settings` 并发会 `File::create`/重命名同一个
+/// 临时文件，互相写坏。每次调用生成唯一名，避免并发写入冲突。
 pub fn sibling_tmp(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".tmp");
+    let pid = std::process::id();
+    let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    name.push(format!(".tmp.{pid}.{n}"));
     path.with_file_name(name)
 }
 

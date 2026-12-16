@@ -98,7 +98,7 @@
       void loadReviewDigest();
       return;
     }
-    if (store.review !== null || store.reviewLoading) return;
+    if (store.review !== null || store.reviewLoading || store.reviewError) return;
     if (store.reviewDismissedDay === reviewDay) return;
     void loadReviewDigest();
   });
