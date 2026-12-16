@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import NoteCard from "./NoteCard.svelte";
   import ReviewCard from "./ReviewCard.svelte";
   import Timeline from "./Timeline.svelte";
@@ -105,7 +106,10 @@
 
   /** Collapsing or acting on the review card changes the list's offset. */
   function syncListTop(): void {
-    requestAnimationFrame(() => {
+    if (listTopFrame !== null) cancelAnimationFrame(listTopFrame);
+    listTopFrame = requestAnimationFrame(() => {
+      listTopFrame = null;
+      if (destroyed) return;
       listTop = listEl?.offsetTop ?? 0;
     });
   }
@@ -122,6 +126,17 @@
   /** Extra offset above the list (health banner, hints) inside the scroller. */
   let listTop = $state(0);
   let frame: number | null = null;
+  /** rAF 句柄与卸载标志：组件销毁后回调不再写 $state，也不再排新帧。 */
+  let listTopFrame: number | null = null;
+  let destroyed = false;
+
+  onDestroy(() => {
+    destroyed = true;
+    if (frame !== null) cancelAnimationFrame(frame);
+    if (listTopFrame !== null) cancelAnimationFrame(listTopFrame);
+    frame = null;
+    listTopFrame = null;
+  });
 
   const virtualized = $derived(visible.length > VIRTUAL_THRESHOLD);
   const heights = $derived.by(() => {
@@ -185,6 +200,20 @@
     viewportHeight = scrollEl.clientHeight;
     scrollTop = scrollEl.scrollTop;
     listTop = listEl?.offsetTop ?? 0;
+  });
+
+  // 便签被删除或被筛选掉后，高度缓存里的旧路径不再有人引用；不剪掉的话，
+  // 长期使用的库会让这张表一直涨，每次虚拟化计算都要多遍历一遍（#8）。
+  $effect(() => {
+    const alive = new Set(visible.map((record) => record.relPath));
+    let pruned = false;
+    for (const key of measured.keys()) {
+      if (!alive.has(key)) {
+        measured.delete(key);
+        pruned = true;
+      }
+    }
+    if (pruned) measuredVersion++;
   });
 
   // A category filter needs every summary to be accurate; summaries are cheap,

@@ -8,8 +8,10 @@
 //!
 //! Two rules shape the implementation:
 //!
-//! - **Never touch the live database.** All three files (`.sqlite`, `-wal`,
-//!   `-shm`) are copied to a temporary directory first. The WAL usually holds
+//! - **Never touch the live database.** A snapshot is taken into a temporary
+//!   directory first: `VACUUM INTO` when SQLite can open the source, otherwise
+//!   the `.sqlite` and `-wal` files are copied (never `-shm`, which is volatile)
+//!   and the copy must pass `PRAGMA integrity_check`. The WAL usually holds
 //!   everything written since the last checkpoint, and opening the live file
 //!   would contend with the running app.
 //! - **Never lose a note silently.** Empty entries are counted, unreadable rows
@@ -40,6 +42,9 @@ pub const SOURCE_APP: &str = "Windows 便笺";
 /// .NET ticks are 100 ns units counted from 0001-01-01.
 const TICKS_PER_SEC: i64 = 10_000_000;
 const TICKS_EPOCH_OFFSET_SECS: i64 = 62_135_596_800;
+
+/// 逐文件复制的重试次数：对方正在检查点时，同一时刻的三份文件可能是撕裂的。
+const SNAPSHOT_ATTEMPTS: u8 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,18 +135,82 @@ impl Drop for TempDir {
     }
 }
 
-/// Copies the database and its companions, then reads every live note.
-fn read_notes(db: &Path) -> Result<Vec<SourceNote>> {
-    let dir = TempDir::new()?;
+/// Builds a consistent snapshot of the live database under `dir`.
+///
+/// 逐文件复制 `plum.sqlite` + `-wal` + `-shm` 有一个真实的一致性缺口：便笺应用
+/// 可能正在提交，三份文件不是同一时刻的，拼在一起可能得到撕裂的库；`-shm` 更是
+/// 纯易失的 WAL 索引，复制过来内容对不上时反而误导打开过程（#6）。
+///
+/// 因此优先让 SQLite 自己产出快照（`VACUUM INTO`，它在读事务里完成，跨进程写入
+/// 下也是一致的）；只有源库打不开（例如无写权限时无法建立 WAL 的 `-shm`）才退回
+/// 逐文件复制，并且复制后必须通过 `PRAGMA integrity_check` 才接受——不通过就重
+/// 试，最终仍不通过则报错，而不是拿一个可能缺行的库继续导入。
+fn snapshot(db: &Path, dir: &TempDir) -> Result<PathBuf> {
     let copy = dir.path().join("plum.sqlite");
-    std::fs::copy(db, &copy).with_context(|| format!("复制 {} 失败", db.display()))?;
-    for suffix in ["-wal", "-shm"] {
-        let from = PathBuf::from(format!("{}{suffix}", db.display()));
-        if from.is_file() {
-            let to = PathBuf::from(format!("{}{suffix}", copy.display()));
-            std::fs::copy(&from, &to).with_context(|| format!("复制 {} 失败", from.display()))?;
+    if vacuum_into(db, &copy) {
+        if integrity_ok(&copy) {
+            return Ok(copy);
+        }
+        let _ = std::fs::remove_file(&copy);
+    }
+
+    // 退路：只复制主库与 `-wal`（`-shm` 由 SQLite 打开时自行重建）。
+    let mut last_error: Option<anyhow::Error> = None;
+    for attempt in 0..SNAPSHOT_ATTEMPTS {
+        match copy_with_wal(db, &copy) {
+            Ok(()) if integrity_ok(&copy) => return Ok(copy),
+            Ok(()) => last_error = Some(anyhow::anyhow!("完整性校验未通过")),
+            Err(err) => last_error = Some(err),
+        }
+        // 复制期间对方可能正好在检查点，稍等再取一次，避免读到半份 WAL。
+        if attempt + 1 < SNAPSHOT_ATTEMPTS {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let _ = std::fs::remove_file(&copy);
+            let _ = std::fs::remove_file(PathBuf::from(format!("{}-wal", copy.display())));
         }
     }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("复制便笺数据库失败")))
+        .with_context(|| format!("无法取得 {:?} 的一致性快照", db.display()))
+}
+
+/// Asks SQLite for a snapshot; `false` when the source cannot be opened at all.
+fn vacuum_into(db: &Path, target: &Path) -> bool {
+    let open = Connection::open_with_flags(
+        db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    );
+    let Ok(conn) = open else {
+        return false;
+    };
+    // 目标路径走参数绑定：文件名里可能有单引号，拼接 SQL 会把它变成注入点。
+    let target = target.to_string_lossy().to_string();
+    conn.execute("VACUUM INTO ?1", [target]).is_ok()
+}
+
+/// Copies the main file and its write-ahead log, leaving `-shm` behind.
+fn copy_with_wal(db: &Path, copy: &Path) -> Result<()> {
+    std::fs::copy(db, copy).with_context(|| format!("复制 {} 失败", db.display()))?;
+    let wal = PathBuf::from(format!("{}-wal", db.display()));
+    if wal.is_file() {
+        let target = PathBuf::from(format!("{}-wal", copy.display()));
+        std::fs::copy(&wal, &target).with_context(|| format!("复制 {} 失败", wal.display()))?;
+    }
+    Ok(())
+}
+
+/// `PRAGMA integrity_check` returning `ok`, i.e. the snapshot is not torn.
+fn integrity_ok(copy: &Path) -> bool {
+    let Ok(conn) = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return false;
+    };
+    conn.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
+        .is_ok_and(|verdict| verdict == "ok")
+}
+
+/// Copies the database into a consistent snapshot, then reads every live note.
+fn read_notes(db: &Path) -> Result<Vec<SourceNote>> {
+    let dir = TempDir::new()?;
+    let copy = snapshot(db, &dir)?;
 
     let conn = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .context("打开便笺数据库失败")?;
@@ -509,6 +578,58 @@ mod tests {
         assert!(value.starts_with("2019-"), "{value}");
         assert_eq!(ticks_to_rfc3339(0), None);
         assert_eq!(ticks_to_rfc3339(-5), None);
+    }
+
+    #[test]
+    fn the_snapshot_never_copies_the_shm_file() {
+        // `-shm` 是易失的 WAL 索引；复制它会让 SQLite 拿与主库不匹配的内存页
+        // 打开快照。这里直接钉住「只复制主库 + `-wal`」的契约（#6）。
+        let src = tempfile::tempdir().unwrap();
+        let db = src.path().join("plum.sqlite");
+        std::fs::write(&db, b"db").unwrap();
+        std::fs::write(format!("{}-wal", db.display()), b"wal").unwrap();
+        std::fs::write(format!("{}-shm", db.display()), b"shm").unwrap();
+
+        let dst = tempfile::tempdir().unwrap();
+        let copy = dst.path().join("plum.sqlite");
+        copy_with_wal(&db, &copy).unwrap();
+
+        assert!(copy.is_file());
+        assert!(PathBuf::from(format!("{}-wal", copy.display())).is_file());
+        assert!(
+            !PathBuf::from(format!("{}-shm", copy.display())).exists(),
+            "the volatile shm must not be copied"
+        );
+    }
+
+    #[test]
+    fn rows_that_only_live_in_the_wal_still_import() {
+        // 便笺应用把最近的写入留在 `-wal` 里、尚未 checkpoint；快照必须看到它们，
+        // 否则用户最新写的便签会静默漏导（#6）。
+        let src = tempfile::tempdir().unwrap();
+        let db = src.path().join("plum.sqlite");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE Note (
+                 Text TEXT, Theme TEXT, CreatedAt INTEGER, UpdatedAt INTEGER,
+                 DeletedAt INTEGER, Id TEXT PRIMARY KEY
+             );
+             INSERT INTO Note (Text, Theme, CreatedAt, UpdatedAt, DeletedAt, Id)
+             VALUES ('only in wal', NULL, 0, 0, NULL, 'wal-id');",
+        )
+        .unwrap();
+        // 连接保持打开：模拟便笺应用正在使用，且不做 checkpoint。
+        let wal = PathBuf::from(format!("{}-wal", db.display()));
+        assert!(
+            std::fs::metadata(&wal).is_ok_and(|meta| meta.len() > 0),
+            "the write must still be in the wal"
+        );
+
+        let notes = read_notes(&db).unwrap();
+        assert_eq!(notes.len(), 1, "{} read", notes.len());
+        assert_eq!(notes[0].text, "only in wal");
+        drop(conn);
     }
 
     #[test]

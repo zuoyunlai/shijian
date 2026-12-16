@@ -224,9 +224,11 @@ pub(crate) fn watch_root(app: &AppHandle, root: PathBuf) {
             // reacting to them would rebuild and reload on every keystroke burst.
             let mut self_write = false;
             let mut deferred = 0usize;
-            if let Some(state) = handle.try_state::<AppState>()
-                && let Ok(mut core) = state.core.lock()
-            {
+            if let Some(state) = handle.try_state::<AppState>() {
+                // crate::lock 而非裸 lock()：任一持锁 panic 会污染互斥锁，裸
+                // lock() 随后永久返回 Err，watcher 从此静默失效（不再重建索引、
+                // 不再导入 inbox），直到重启（#7）。
+                let mut core = crate::lock(&state.core);
                 if core.is_self_write(&paths) {
                     self_write = true;
                 } else {
@@ -271,16 +273,17 @@ pub(crate) fn schedule_inbox_retry(app: AppHandle, attempt: u8) {
         let Some(state) = app.try_state::<AppState>() else {
             return;
         };
-        let (imported, deferred) = match state.core.lock() {
-            Ok(mut core) => {
-                let report = core.import_inbox(crate::core::INBOX_STABLE_AGE);
-                for issue in &report.issues {
-                    eprintln!("inbox 未导入 {}：{}", issue.file, issue.reason);
-                }
-                (report.imported, report.deferred)
+        // 同 watcher：用 crate::lock 恢复被 panic 污染的锁，避免导入重试
+        // 在第一次持锁 panic 之后永久静默（#7）。
+        let report = {
+            let mut core = crate::lock(&state.core);
+            let report = core.import_inbox(crate::core::INBOX_STABLE_AGE);
+            for issue in &report.issues {
+                eprintln!("inbox 未导入 {}：{}", issue.file, issue.reason);
             }
-            Err(_) => return,
+            report
         };
+        let (imported, deferred) = (report.imported, report.deferred);
         if imported > 0 {
             let _ = app.emit("notes-changed", ());
         }

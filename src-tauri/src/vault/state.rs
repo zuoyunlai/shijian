@@ -155,7 +155,9 @@ impl Vault {
     /// to a different vault, and wrapping the current VMK into one of those
     /// would make its notes unreachable.
     pub fn add_recovery_key(&mut self, recovery_key: &str) -> Result<(), VaultError> {
-        let vmk = *self.key()?;
+        // `*self.key()?` 会在栈上复制一份裸 `[u8; 32]`，离开作用域时不会被擦除；
+        // 用 `Zeroizing` 包裹，崩溃转储与换页里都不会留下第二份 VMK（#4）。
+        let vmk = zeroize::Zeroizing::new(*self.key()?);
         let path = self
             .active_config
             .clone()

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import type { NoteSummary } from "#lib/ipc.ts";
   import { colorFor } from "#lib/colors.ts";
   import {
@@ -53,6 +54,9 @@
       hoverCloseTimer = null;
     }
   }
+
+  // 菜单随卡片卸载时，排队中的 hover 开关会继续触发并写 $state；卸载时清掉（#8）。
+  onDestroy(clearHoverTimers);
 
   function updatePosition(): void {
     if (!triggerEl) return;

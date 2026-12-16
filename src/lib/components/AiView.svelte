@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { canApplyResult, noticeFingerprint } from "#lib/ai.ts";
   import { renderAssistantMarkdown } from "#lib/editor.ts";
@@ -165,13 +166,21 @@
   }
 
   /** Shows a short result under one reply, then clears itself. */
-  function flashReply(index: number, text: string): void {    replyToast = { index, text };
+  function flashReply(index: number, text: string): void {
+    replyToast = { index, text };
     if (replyToastTimer !== null) clearTimeout(replyToastTimer);
     replyToastTimer = setTimeout(() => {
       replyToast = null;
       replyToastTimer = null;
     }, 1800);
   }
+
+  // 组件销毁后定时器仍会触发并写 $state（Svelte 5 下是无效更新告警+内存滞留）；
+  // 卸载时清掉（#8）。
+  onDestroy(() => {
+    if (replyToastTimer !== null) clearTimeout(replyToastTimer);
+    replyToastTimer = null;
+  });
 
   async function copyReply(index: number, content: string): Promise<void> {
     try {

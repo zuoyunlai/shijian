@@ -395,15 +395,19 @@
   }
 
   async function saveKey(): Promise<void> {
+    // 连按回车会重复提交：第二次调用在第一次成功清空 `key` 之前排队，若不加
+    // 守卫就会用同一个值再存一次，或在清空后提交空串。入口早退即可（#10）。
+    if (savingKey) return;
     keyMessage = null;
     keyError = null;
+    const draft = key.trim();
     savingKey = true;
     try {
       // The endpoint fields are persisted by a queued save; bind the key to
       // the endpoint the user is actually looking at.
       await persistChain;
       // Remembering needs an unlocked vault; the switch is disabled otherwise.
-      const status = await aiSetKey("chat", key.trim(), remember && vaultUnlocked);
+      const status = await aiSetKey("chat", draft, remember && vaultUnlocked);
       store.ai.status = status;
       key = "";
       keyMessage = t("aiSettings.saved");
@@ -434,6 +438,8 @@
 
   async function saveRoleKey(role: "embedding" | "fast"): Promise<void> {
     const ui = role === "embedding" ? embedding : fast;
+    // 同 saveKey：回车连按不得重复提交（#10）。
+    if (ui.keyBusy) return;
     const draft = ui.key;
     ui.keyBusy = true;
     ui.keyMessage = null;

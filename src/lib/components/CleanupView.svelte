@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { duplicateGroups, getNote } from "#lib/ipc.ts";
   import type { DuplicateGroup, IndexedNote, Note } from "#lib/ipc.ts";
@@ -142,6 +142,8 @@
   // The copies share a front-matter id but have no common ancestor, so the view
   // is a plain two-way diff: it answers "what text differs" and never merges.
   let comparing = $state<DuplicateGroup | null>(null);
+  /** 对话框节点；打开时把焦点移进来，键盘用户才能用 Tab/Esc 操作。 */
+  let dialogEl = $state<HTMLDivElement>();
   let leftPath = $state("");
   let rightPath = $state("");
   /** Bodies fetched on demand, keyed by `relPath`. */
@@ -169,6 +171,9 @@
     comparing = group;
     leftPath = group.notes[0].relPath;
     rightPath = group.notes[1].relPath;
+    // 等对话框渲染出来再聚焦，否则 Esc 监听生效时焦点仍在背后页面上。
+    await tick();
+    dialogEl?.focus();
     await Promise.all([loadBody(leftPath), loadBody(rightPath)]);
   }
 
@@ -200,6 +205,15 @@
       : { state: "ready" as const, rows, tooLarge: false };
   });
 </script>
+
+<!-- 对比弹层是模态的：Escape 必须能在键盘用户任何时候关闭，而遮罩 div 本身不可
+     聚焦、收不到按键，所以监听挂在 window 上（`<svelte:window>` 只能放在顶层），
+     打开弹层时再把焦点移进对话框。 -->
+<svelte:window
+  onkeydown={(event) => {
+    if (comparing && event.key === "Escape") closeCompare();
+  }}
+/>
 
 <div class="cleanup">
   <div class="bar">
@@ -310,12 +324,10 @@
     onclick={(event) => {
       if (event.target === event.currentTarget) closeCompare();
     }}
-    onkeydown={(event) => {
-      if (event.key === "Escape") closeCompare();
-    }}
   >
     <div
       class="diff-panel"
+      bind:this={dialogEl}
       role="dialog"
       aria-modal="true"
       tabindex="-1"

@@ -41,9 +41,19 @@ export function firstAttachmentImage(body: string): string | null {
 
 /** Strip a full record down to the summary shape the list works with. */
 export function summarizeRecord(record: NoteRecord): NoteSummary {
-  const preview = Array.from(record.body)
-    .slice(0, SUMMARY_PREVIEW_LIMIT)
-    .join("");
+  // 逐码点累计到上限即止：`Array.from(body)` 会先为每条便签复制整篇码点数组，
+  // 大正文 × 满屏卡片时是纯浪费；`for…of` 按码点迭代，超长正文只走前 512 个。
+  let preview = "";
+  if (record.body.length > SUMMARY_PREVIEW_LIMIT) {
+    let taken = 0;
+    for (const ch of record.body) {
+      if (taken === SUMMARY_PREVIEW_LIMIT) break;
+      preview += ch;
+      taken += 1;
+    }
+  } else {
+    preview = record.body;
+  }
   return {
     relPath: record.relPath,
     note: record.note,

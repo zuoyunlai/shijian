@@ -109,10 +109,12 @@ fn wrap_with_recovery_key(
     params: &KdfParams,
 ) -> Result<RecoveryWrap, VaultError> {
     let salt = random_salt();
-    let normalized = normalize_recovery_key(recovery_key);
+    // 规范化后的恢复密钥本身就是派生 KEK 的密钥材料，用 `Zeroizing` 持有，
+    // 函数返回时自动擦除，不在堆上留下明文副本（#4）。
+    let normalized = Zeroizing::new(normalize_recovery_key(recovery_key));
     // 全符号输入（"-----"）normalize 后为空，短弱密钥熵不足：都在派生前拒绝（V4）。
-    validate_recovery_key(&normalized)?;
-    let kek = derive_kek(&normalized, &salt, params)?;
+    validate_recovery_key(normalized.as_str())?;
+    let kek = derive_kek(normalized.as_str(), &salt, params)?;
     let (nonce, wrapped) = wrap_key(&kek, vmk)?;
     Ok(RecoveryWrap {
         salt: STANDARD.encode(salt),
@@ -180,7 +182,9 @@ pub fn unwrap_vmk_with_recovery(
             }
             // 恢复密钥用自己记录的 KDF 参数派生，缺省（旧文件）回退到文件当前参数（V6）。
             let params = recovery.kdf_params.unwrap_or(file.kdf_params);
-            let kek = derive_kek(&normalize_recovery_key(candidate), &salt, &params)?;
+            // 同 wrap_with_recovery_key：规范化结果是密钥材料，用 `Zeroizing` 擦除（#4）。
+            let normalized = Zeroizing::new(normalize_recovery_key(candidate));
+            let kek = derive_kek(normalized.as_str(), &salt, &params)?;
             unwrap_key(&kek, &nonce, &wrapped)
         }
         Err(err) => Err(err),
