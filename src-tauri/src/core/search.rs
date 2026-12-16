@@ -22,6 +22,9 @@ impl Core {
             // plaintext from the unlocked cache (`record` returns a locked,
             // empty body while the vault is locked). The file is only a
             // fallback for a cold cache, e.g. a body that failed to decrypt.
+            // An undecryptable note stays out of list/search on purpose: the
+            // health banner (undecryptable count) reports it instead of a card
+            // that would pretend to be an ordinary locked note.
             self.record(indexed.rel_path.clone(), indexed.note.clone())
                 .or_else(|_| self.record_from_disk(&indexed.rel_path))
                 .ok()?

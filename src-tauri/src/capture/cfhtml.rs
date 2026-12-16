@@ -355,9 +355,15 @@ fn tidy(text: &str) -> String {
                 .lines()
                 .map(|line| line.trim_end_matches('\r').to_owned())
                 .collect();
-            while kept.first().is_some_and(|line| line.trim().is_empty()) {
-                kept.remove(0);
-            }
+            // Drop leading blank lines in one pass: the previous
+            // `while ... { kept.remove(0) }` was O(n²) — every remove(0) shifts
+            // the whole vector — so a 1 MiB <pre> of blank lines could freeze
+            // the synchronous clipboard command on the UI thread.
+            let skip = kept
+                .iter()
+                .position(|line| !line.trim().is_empty())
+                .unwrap_or(kept.len());
+            kept.drain(..skip);
             while kept.last().is_some_and(|line| line.trim().is_empty()) {
                 kept.pop();
             }

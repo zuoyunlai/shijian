@@ -13,6 +13,42 @@ import { createNote, discardEmptyNote, saveNote } from "./stores.svelte";
 /** Idle time after the last keystroke before the body is written. */
 const AUTOSAVE_DELAY = 800;
 
+/**
+ * Build the save patch for a flush. The body is included only when this buffer
+ * changed it (or a conflict choice forces it). A tag/source-only save must not
+ * carry the stale body the panel still holds while the work window owns the
+ * note — that old body would overwrite the work window's already-saved edits.
+ * Pure so the rule is unit-testable without a component tree.
+ */
+export function planFlushPatch(
+  pendingBody: string,
+  saved: string,
+  force: boolean,
+  extra: NotePatch,
+): { patch: NotePatch; includeBody: boolean } {
+  const includeBody = force || pendingBody !== saved;
+  return {
+    patch: { ...(includeBody ? { body: pendingBody } : {}), ...extra },
+    includeBody,
+  };
+}
+
+/**
+ * After a save that carried no body, the note's text on disk may be newer than
+ * our buffer (work window / external edit). Adopt it when the buffer itself is
+ * untouched; otherwise saved would advance while body stays stale, and the next
+ * autosave would write the stale body back over that newer text.
+ */
+export function resolveBodyAfterSave(
+  currentBody: string,
+  previousSaved: string,
+  includeBody: boolean,
+  diskBody: string,
+): string {
+  if (!includeBody && currentBody === previousSaved) return diskBody;
+  return currentBody;
+}
+
 export interface NoteDraftOptions {
   /** Reads the record reactively: the store replaces it after every save. */
   record: () => NoteRecord;
