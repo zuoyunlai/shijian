@@ -418,6 +418,29 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_or_short_recovery_key_is_rejected_before_deriving() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(VAULT_FILE);
+        create(&p, "master").unwrap();
+        let vmk = unwrap_vmk(&load(&p).unwrap(), "master").unwrap();
+
+        // 只有分隔符：归一化后为空串，不能当成一把恢复密钥。
+        for weak in ["", "-----", "   ", "abc", "abcde"] {
+            assert!(
+                matches!(
+                    add_recovery_key(&p, &vmk, weak),
+                    Err(VaultError::WeakRecoveryKey)
+                ),
+                "弱恢复密钥必须先被拒绝：{weak:?}"
+            );
+        }
+        // 拒绝发生在写入前：保险箱仍是原来的样子，主密码照常可用。
+        let after = load(&p).unwrap();
+        assert!(after.recovery.is_none());
+        assert!(unwrap_vmk(&after, "master").is_ok());
+    }
+
+    #[test]
     fn missing_and_corrupt_files() {
         let dir = tempfile::tempdir().unwrap();
         assert!(matches!(

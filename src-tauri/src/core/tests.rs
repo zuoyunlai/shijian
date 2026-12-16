@@ -2301,6 +2301,38 @@ fn corrupt_attachment_ciphertext_is_reencrypted_from_plaintext() {
     );
 }
 
+/// C3（解密方向）：解密时写出明文后、删除 `.enc` 之前崩溃，会留下「明文 + 完整密文」
+/// 并存。重试解密必须覆盖明文并清掉密文；之后再加密也不能因为两份都在而卡住。
+#[test]
+fn attachment_decryption_retries_after_interruption() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("secret body".into()), None).unwrap();
+    c.save_image(&rec.rel_path, b"image-bytes".to_vec(), "png")
+        .unwrap();
+    let dir = d.path().join("attachments").join(&rec.note.id);
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+
+    // 模拟解密崩溃：明文已写出，`.enc` 还留着。
+    let plaintext = c.read_attachment(&rec.rel_path, "img-1.png").unwrap();
+    std::fs::write(dir.join("img-1.png"), &plaintext).unwrap();
+    assert!(dir.join("img-1.png.enc").exists());
+
+    c.decrypt_note(&rec.rel_path).unwrap();
+    assert!(!dir.join("img-1.png.enc").exists(), "重试解密必须清掉密文");
+    assert_eq!(
+        std::fs::read(dir.join("img-1.png")).unwrap(),
+        plaintext,
+        "明文内容必须与密文解出的一致"
+    );
+
+    // 再加密一次：此时只剩明文，不应残留任何 .enc。
+    c.encrypt_note(&rec.rel_path).unwrap();
+    assert!(dir.join("img-1.png.enc").exists());
+    assert!(!dir.join("img-1.png").exists());
+}
+
 /// V1: when an attachment cannot be decrypted, the note body must stay
 /// encrypted on disk so batch_decrypt can retry; writing the plaintext body
 /// first would flip encrypted=false and strand the .enc attachments.

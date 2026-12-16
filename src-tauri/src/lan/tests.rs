@@ -421,6 +421,27 @@ fn wrong_host_write_is_rejected() {
 }
 
 #[test]
+fn a_same_origin_write_without_json_content_type_is_rejected() {
+    // V3：同源 + 正确 Host，但 Content-Type 是 text/plain——这是跨源页面无需预检
+    // 就能发出的「简单请求」，必须 403，且不消耗限流配额。
+    let (mut server, _) = start(LOOPBACK_SUBNET);
+    let addr = address(&server);
+    let code = current_code(&server);
+    let origin = format!("http://{addr}");
+    let (status, _) = request(
+        addr,
+        "POST",
+        "/api/pair",
+        &[("Content-Type", "text/plain"), ("Origin", origin.as_str())],
+        &format!("{{\"code\":\"{code}\"}}"),
+    );
+    assert_eq!(status, 403);
+    let (status, body) = pair(addr, &code);
+    assert_eq!(status, 200, "被拒的简单请求不应消耗限流配额：{body}");
+    server.stop();
+}
+
+#[test]
 fn pairing_code_expires_after_ttl_and_rotates() {
     // V8：过期配对码被拒，设置页自动轮换出的新码可用。
     let (mut server, _) = start(LOOPBACK_SUBNET);
