@@ -8,6 +8,13 @@ interface SeedNote {
   body: string;
 }
 
+/** Local `YYYY-MM-DD`, the same key `localDayKey()` gives the panel. */
+function today(): string {
+  const now = new Date();
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
 function seedNotes(count: number): SeedNote[] {
   return Array.from({ length: count }, (_, index) => {
     const stamp = new Date(Date.UTC(2026, 11, 14, 12, 0, 0) - index * 60_000)
@@ -39,8 +46,23 @@ function installTauriMock(config: {
   workNote?: string | null;
   review?: Record<string, unknown>;
   aiReady?: boolean;
+  /** Vault state the settings screen reads; configured + unlocked shows the
+   * batch actions. */
+  vault?: { configured: boolean; unlocked: boolean; multiple: boolean };
+  /** Batch encrypt/decrypt behaviour: the first `failTimes` runs reject. */
+  batch?: {
+    failTimes: number;
+    result: { encrypted: number; skipped: number };
+  };
 }) {
   const { notes, label = "main", aiReady = false } = config;
+  const vaultState = config.vault ?? {
+    configured: false,
+    unlocked: false,
+    multiple: false,
+  };
+  const batch = config.batch ?? null;
+  let batchRuns = 0;
   const workNote =
     config.workNote === undefined
       ? label === "work"
@@ -171,7 +193,18 @@ function installTauriMock(config: {
         case "save_settings":
           return null;
         case "vault_status":
-          return { configured: false, unlocked: false, multiple: false };
+          // `configured` + `unlocked` is what reveals the batch actions.
+          return JSON.parse(JSON.stringify(vaultState));
+        case "batch_encrypt":
+        case "batch_decrypt": {
+          // The configured first runs "interrupt" (write error mid-batch): the
+          // screen has to report it and stay usable for a retry.
+          batchRuns += 1;
+          if (batch && batchRuns <= batch.failTimes) {
+            throw new Error("保险箱批量操作中断");
+          }
+          return batch?.result ?? { encrypted: 0, skipped: 0 };
+        }
         case "ai_status":
           return aiStatus;
         case "semantic_status":
@@ -299,6 +332,14 @@ function installTauriMock(config: {
               body: found.record.body,
             });
             found.record.body = patch.body;
+          }
+          // Tags are what the panel writes on their own: the backend stores them
+          // on the note's front matter and hands them back on the record, which
+          // is what the editor mirrors after a save.
+          if (Array.isArray(patch.tags)) {
+            const tags = patch.tags as string[];
+            Object.assign(found.record.note, { tags });
+            Object.assign(found.summary.note, { tags });
           }
           const now = new Date().toISOString();
           found.record.note.updated = now;
@@ -743,7 +784,7 @@ test("the daily review card starts collapsed and can be put off", async ({
 
   const stamp = "2026-12-15T02:00:00.000Z";
   const review = {
-    day: "2026-12-15",
+    day: today(),
     captured: [
       {
         relPath: "notes/note-000.md",
@@ -877,7 +918,7 @@ test("weekly review shows its stats and snoozes a dormant note for seven days", 
   await page.setViewportSize({ width: 360, height: 760 });
   const stamp = "2026-12-15T02:00:00.000Z";
   const review = {
-    day: "2026-12-15",
+    day: today(),
     captured: [],
     todos: [],
     older: [
@@ -902,7 +943,7 @@ test("weekly review shows its stats and snoozes a dormant note for seven days", 
       ],
       completedTodos: 2,
       awakened: 1,
-      history: [{ day: "2026-12-15", captured: 1, todos: 0 }],
+      history: [{ day: today(), captured: 1, todos: 0 }],
     },
   };
   await boot(page, seedNotes(2), "main", undefined, review);
@@ -921,7 +962,7 @@ test("weekly review shows its stats and snoozes a dormant note for seven days", 
   await expect(weekly.locator(".weekly-metrics")).toContainText("完成待办");
   await expect(weekly).toContainText("Chrome 2");
   await expect(weekly).toContainText("直接创建 1");
-  await expect(weekly).toContainText("2026-12-15");
+  await expect(weekly).toContainText(today());
   await expect(weekly).toContainText("1 捕获 · 0 待办");
   // No horizontal overflow at the 360px panel width.
   const box = await weekly.evaluate((node) => ({
@@ -970,4 +1011,111 @@ test("ask my notes retrieves passages and links the source notes", async ({
   await expect(page.locator("textarea").first()).toHaveValue(
     "# 季度报表\n\n季度报表在周五前完成。",
   );
+});
+
+test("a tag added in the panel does not carry the body the work window replaced", async ({
+  page,
+  context,
+}) => {
+  const notes = seedNotes(1);
+
+  // Window A: the centered work window owns the note and writes a new body.
+  const work = await context.newPage();
+  await work.setViewportSize({ width: 1100, height: 720 });
+  await boot(work, notes, "work");
+  const workEditor = work.locator("textarea");
+  await expect(workEditor).toHaveValue("# Note 0\n\nFull body of note 0.");
+  await workEditor.fill("# Note 0\n\n大窗改过的正文。");
+  await expect
+    .poll(
+      async () =>
+        (await invoked(work)).filter((call) => call.cmd === "save_note").length,
+      { timeout: 5000 },
+    )
+    .toBe(1);
+  const workSave = (await invoked(work)).find(
+    (call) => call.cmd === "save_note",
+  );
+  expect((workSave?.args.patch as { body?: string })?.body).toBe(
+    "# Note 0\n\n大窗改过的正文。",
+  );
+
+  // Window B: the panel still holds the body it read before that save, which is
+  // exactly the stale buffer a tag edit must not write back.
+  await page.setViewportSize({ width: 360, height: 760 });
+  await boot(page, notes, "main");
+  await page.locator(".card .open").first().click();
+  await expect(page.locator("textarea").first()).toHaveValue(
+    "# Note 0\n\nFull body of note 0.",
+  );
+
+  const tagInput = page.locator(".tag-input");
+  await tagInput.fill("回归");
+  await tagInput.press("Enter");
+
+  await expect
+    .poll(
+      async () =>
+        (await invoked(page)).filter((call) => call.cmd === "save_note").length,
+      { timeout: 5000 },
+    )
+    .toBe(1);
+  const tagSave = (await invoked(page)).find(
+    (call) => call.cmd === "save_note",
+  );
+  const patch = tagSave?.args.patch as Record<string, unknown>;
+  // The tag goes alone: no stale body and no body-hash baseline to overwrite
+  // the work window's newer text with.
+  expect(patch).not.toHaveProperty("body");
+  expect(patch).not.toHaveProperty("baseBodyHash");
+  expect(Object.keys(patch).sort()).toEqual(["tags"]);
+  expect(patch.tags).toEqual(["回归"]);
+  // The editor mirrors what the backend stored.
+  await expect(page.locator(".tag-chip")).toContainText("回归");
+  // No conflict bar: a metadata-only save is not mistaken for an external edit.
+  await expect(page.locator(".conflict-bar")).toHaveCount(0);
+});
+
+test("an interrupted batch encrypt reports it and a retry finishes the run", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 420, height: 900 });
+  await page.addInitScript(installTauriMock, {
+    notes: seedNotes(2),
+    // A configured, unlocked vault is what reveals the batch actions.
+    vault: { configured: true, unlocked: true, multiple: false },
+    // The first run breaks off; the retry gets through with one skipped note.
+    batch: { failTimes: 1, result: { encrypted: 2, skipped: 1 } },
+  });
+  await page.goto("/");
+  await expect(page.getByText("Summary preview 0")).toBeVisible();
+
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "设置" })).toBeVisible();
+
+  const batchButton = page.getByRole("button", { name: "加密密钥类便签" });
+  const vaultField = page.locator(".settings > .field").filter({
+    has: batchButton,
+  });
+  await expect(batchButton).toBeVisible();
+
+  // First run: the failure is shown, and the action stays available.
+  await batchButton.click();
+  await expect(vaultField.locator(".hint.error")).toContainText(
+    "保险箱批量操作中断",
+  );
+  await expect(batchButton).toBeEnabled();
+  await expect(vaultField.locator(".hint.success")).toHaveCount(0);
+
+  // Retry: a second request goes out and the run reports its counts.
+  await batchButton.click();
+  await expect(vaultField.locator(".hint.success")).toContainText(
+    "已加密 2 条，跳过 1 条",
+  );
+  await expect(vaultField.locator(".hint.error")).toHaveCount(0);
+
+  const runs = (await invoked(page)).filter(
+    (call) => call.cmd === "batch_encrypt",
+  );
+  expect(runs).toHaveLength(2);
 });
