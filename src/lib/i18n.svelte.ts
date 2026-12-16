@@ -68,7 +68,6 @@ const dict = {
     copy: { zh: "复制", en: "Copy" },
     openWork: { zh: "在大窗中编辑", en: "Edit in a larger window" },
     openWorkShort: { zh: "大窗", en: "Pop out" },
-    addTag: { zh: "添加标签", en: "Add tag" },
   },
   cardMenu: {
     more: { zh: "更多", en: "More" },
