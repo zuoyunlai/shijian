@@ -864,15 +864,21 @@ impl NoteStore {
                         {
                             return Some(());
                         }
-                        // 兼容旧命名 "{id}-{timestamp}"：要求 '-' 后是数字（时间戳），
-                        // 进一步收窄前缀误命中。仅历史数据会走到这里。
+                        // 兼容旧命名 "{id}-{timestamp}"：时间戳是 "YYYYMMDD-HHMMSS"，
+                        // 必须整段只由数字和 '-' 组成，否则 id "AB" 会把新格式的
+                        // "AB-1.2026..."（id 为 "AB-1"）也认成自己的附件目录。
                         if let Some(rest) = name.strip_prefix(&legacy_prefix)
-                            && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+                            && rest.len() >= 8
+                            && rest.starts_with(|c: char| c.is_ascii_digit())
+                            && rest.chars().all(|c| c.is_ascii_digit() || c == '-')
                         {
                             return Some(());
                         }
                         None
                     })
+                    // `then` 给出 `Option<Option<()>>`：必须再展平，否则任何目录都算
+                    // 命中，清理一条便签会把所有便签的回收站附件一起删掉。
+                    .flatten()
                     .is_some()
             })
             .collect()
@@ -1224,6 +1230,36 @@ mod tests {
 
         s.purge_entry("B.md").unwrap();
         assert!(!has_dir(), "the last copy takes the images with it");
+    }
+
+    #[test]
+    fn trashed_attachment_lookup_does_not_match_a_longer_id() {
+        // `.trash/` 里同时存在 id "AB" 与 id "AB-1" 的附件目录：前缀匹配会让
+        // 清理 "AB" 时误删 "AB-1" 的图片。新命名 "{id}.{timestamp}" 按首个 '.'
+        // 精确切分，旧命名 "{id}-{数字时间戳}" 才按 '-' 归属。
+        let dir = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(dir.path().to_path_buf());
+        let trash = dir.path().join(".trash");
+        let mk = |name: &str| {
+            let path = trash.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            path
+        };
+        let own_new = mk("AB.2026-12-15T10-00-00Z");
+        let own_legacy = mk("AB-20261215100000");
+        let other = mk("AB-1.2026-12-15T10-00-00Z");
+        let unrelated = mk("A.2026-12-15T10-00-00Z");
+
+        let mut found = s.trashed_attachment_dirs("AB");
+        found.sort();
+        assert_eq!(
+            found,
+            vec![own_legacy, own_new],
+            "只认属于 AB 的目录，不能把 AB-1 的附件当成自己的"
+        );
+        assert!(!found.contains(&other));
+        assert!(!found.contains(&unrelated));
+        assert!(s.trashed_attachment_dirs("AB-1").contains(&other));
     }
 
     #[test]

@@ -56,11 +56,11 @@ pub fn same_subnet(peer: Ipv4Addr, base: Ipv4Addr, prefix_len: u8) -> bool {
 /// Rejects the zero mask (`0.0.0.0` → a `/0` that would match the internet) and
 /// non-contiguous masks (e.g. `255.255.0.255`), whose `count_ones()` would
 /// silently produce a *different* contiguous prefix and misroute the subnet
-/// check. A valid mask has exactly one run of leading ones, i.e. `mask + 1` is
-/// a power of two.
+/// check. A valid mask has exactly one run of leading ones, so its host-bit
+/// part (`!mask`) plus one is a power of two.
 fn is_valid_netmask(mask: Ipv4Addr) -> bool {
     let bits = u32::from(mask);
-    bits != 0 && (bits & bits.wrapping_add(1)) == 0
+    bits != 0 && (!bits).wrapping_add(1).is_power_of_two()
 }
 
 /// Whether `ip` may host the page at all.
@@ -258,5 +258,24 @@ mod tests {
             prefix_len: 0,
         };
         assert_eq!(interface.subnet_label(), "0.0.0.0/1");
+        // 即使有人手工构造出 /0，子网判定也必须直接拒绝：掩码为 0 时任何地址
+        // 都「同网段」，等于把局域网页面暴露给所有能连到这个端口的设备。
+        assert!(!same_subnet(
+            Ipv4Addr::new(192, 168, 1, 200),
+            interface.ip,
+            0
+        ));
+    }
+
+    #[test]
+    fn only_contiguous_non_zero_netmasks_are_accepted() {
+        assert!(is_valid_netmask(Ipv4Addr::new(255, 255, 255, 0)));
+        assert!(is_valid_netmask(Ipv4Addr::new(255, 255, 0, 0)));
+        assert!(is_valid_netmask(Ipv4Addr::new(255, 255, 255, 255)));
+        // 零掩码就是 /0，会把互联网算成同网段。
+        assert!(!is_valid_netmask(Ipv4Addr::UNSPECIFIED));
+        // 非连续掩码（255.255.0.255）的 count_ones 会得出另一个前缀，必须拒绝。
+        assert!(!is_valid_netmask(Ipv4Addr::new(255, 255, 0, 255)));
+        assert!(!is_valid_netmask(Ipv4Addr::new(255, 0, 255, 0)));
     }
 }
