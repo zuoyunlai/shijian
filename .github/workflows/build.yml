@@ -33,6 +33,11 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: cargo test --manifest-path src-tauri/Cargo.toml
+      # Release 关了 overflow-check 与 debug_assert，与 debug 测试是两条代码路径。
+      # 只在 Linux 上跑一次，避免三份矩阵重复付出 release 编译时间。
+      - name: cargo test (release)
+        if: runner.os == 'Linux'
+        run: cargo test --release --manifest-path src-tauri/Cargo.toml
 
   lint:
     name: lint
@@ -65,6 +70,9 @@ jobs:
       - run: node scripts/check-version.mjs
       - run: node scripts/check-i18n.mjs
       - run: node scripts/check-contract.mjs
+      # 状态锁必须统一走 crate::lock，catch_unwind 必须标注：一次性把 C9 那类
+      # 「锁中毒后静默降级」挡在合并前。
+      - run: node scripts/check-panic-paths.mjs
       # Dependency advisories: this app runs on the user’s own machine, so an
       # upstream vulnerability reaches them directly.
       #

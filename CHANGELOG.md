@@ -181,6 +181,10 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   id 互不影响。
 - **局域网网段判定修复**：网卡掩码校验把 `255.255.255.0` 这类正常掩码误判为无效，可能
   让局域网页面得出「没有可用网段」；改为按连续前导 1 校验，零掩码与非连续掩码仍然拒绝。
+- **CI 质量门禁补强**：本地 `npm run ci` 与 GitHub 流水线都新增 `cargo test --release`
+  （release 关掉 overflow-check 与 `debug_assert`，与 debug 测试是两条代码路径）和
+  panic 路径静态检查（`core`/`root`/`settings`/`ai_session` 必须经 `crate::lock` 取锁，
+  `catch_unwind` 必须同行标注原因），把「锁中毒后静默降级」挡在合并前。
 
 ## [0.8.1] — 2026-12-15
 

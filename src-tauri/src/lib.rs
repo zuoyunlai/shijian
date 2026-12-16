@@ -996,6 +996,9 @@ pub fn run() {
 mod tests {
     use super::*;
 
+    // 这个守护只在 debug 构建里放行 dev server；release 下 localhost:1420 本来
+    // 就不该被允许，测试随构建类型一起取舍（`cargo test --release` 会跑到这里）。
+    #[cfg(debug_assertions)]
     #[test]
     fn the_dev_server_origin_is_allowed_in_debug_builds() {
         // The guard used to hardcode the dev ports while Vite configured them

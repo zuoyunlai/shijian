@@ -12,12 +12,17 @@
  *   test job  : npm test, cargo test
  *   bundle job: npm run build (the frontend half; the installers need CI)
  *
+ * Additional blocking gates kept in step with the workflow:
+ *   - panic 路径静态检查（状态锁统一走 `crate::lock`，catch_unwind 必须标注）；
+ *   - `cargo test --release`：release 关了 overflow-check 与 debug_assert，
+ *     只在完整跑（非 --quick）时执行，避免每次本地小改都等一遍 release 编译。
+ *
  * Not covered, by nature: the other two operating systems, and the packaged
  * installers. A green run here means "this OS is fine", not "the release is".
  *
  * Usage:
  *   npm run ci            all blocking steps, output streamed live
- *   npm run ci -- --quick skip the frontend build
+ *   npm run ci -- --quick skip the frontend build and the release test run
  *   npm run ci -- --fresh run `npm ci` first (clean dependency install)
  */
 
@@ -40,6 +45,14 @@ const steps = [
     blocking: true,
   },
   {
+    // Release 关掉了 overflow-check 与 debug_assert，与 debug 测试是两条路径；
+    // 只在完整跑里执行，quick 迭代仍然只跑 debug。
+    name: "cargo test --release",
+    cmd: "cargo test --release --manifest-path src-tauri/Cargo.toml",
+    blocking: true,
+    quickSkip: true,
+  },
+  {
     name: "cargo clippy -D warnings",
     // `--all-targets` also lints the test code; without it the CI stayed green
     // while 17 errors sat in `#[cfg(test)]`.
@@ -54,6 +67,11 @@ const steps = [
   {
     name: "version consistency",
     cmd: "node scripts/check-version.mjs",
+    blocking: true,
+  },
+  {
+    name: "panic path guard",
+    cmd: "node scripts/check-panic-paths.mjs",
     blocking: true,
   },
   {
@@ -80,6 +98,7 @@ const results = [];
 let failedBlocking = 0;
 
 for (const step of steps) {
+  if (quick && step.quickSkip) continue;
   const started = Date.now();
   process.stdout.write(`\n=== ${step.name} ===\n`);
   const run = spawnSync(step.cmd, {
