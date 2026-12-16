@@ -6,6 +6,23 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.1] — 2026-12-16
+
+应用标识与文档的一版小更新。
+
+### 改进
+
+- **新应用图标**：换成青色（`#23CADE`）与黄色（`#EFBC31`）的双色标识。窗口、托盘、任务栏、
+  NSIS 安装与卸载项、dmg 与 deb/AppImage 都取同一套图标，因此一并更新；`icon.ico` 含
+  16/24/32/48/64/256 六种尺寸，缩到 32×32 仍能辨认形状。源文件留作
+  `src-tauri/icons/app-icon.svg`，以后可直接重新生成。
+
+### 工程与文档
+
+- README 中英双版补到 0.9：新增「标签」一节（front matter 写法与规范化、侧栏随打随加、
+  点标签筛选、AI 建议标签），补上流式回复、采集即理解与「让 AI 找漏掉的待办」，并修正
+  Obsidian 一节把 `tags:` 当作未知字段的说法。
+
 ## [0.9.0] — 2026-12-16
 
 ### 新增
