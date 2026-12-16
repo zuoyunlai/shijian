@@ -58,6 +58,9 @@ pub fn same_subnet(peer: Ipv4Addr, base: Ipv4Addr, prefix_len: u8) -> bool {
 /// silently produce a *different* contiguous prefix and misroute the subnet
 /// check. A valid mask has exactly one run of leading ones, so its host-bit
 /// part (`!mask`) plus one is a power of two.
+// Only the Windows adapter walk calls this; the gate keeps `-D warnings` from
+// reporting it as dead code on the other platforms, where only the tests use it.
+#[cfg(any(windows, test))]
 fn is_valid_netmask(mask: Ipv4Addr) -> bool {
     let bits = u32::from(mask);
     bits != 0 && (!bits).wrapping_add(1).is_power_of_two()
