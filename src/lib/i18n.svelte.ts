@@ -68,6 +68,7 @@ const dict = {
     copy: { zh: "复制", en: "Copy" },
     openWork: { zh: "在大窗中编辑", en: "Edit in a larger window" },
     openWorkShort: { zh: "大窗", en: "Pop out" },
+    addTag: { zh: "添加标签", en: "Add tag" },
   },
   cardMenu: {
     more: { zh: "更多", en: "More" },
@@ -131,6 +132,7 @@ const dict = {
     captureSimilar: { zh: "相似便签", en: "Related notes" },
     adoptTag: { zh: (tag: string) => `把「${tag}」加到这条便签的标签`, en: (tag: string) => `Add the tag "${tag}" to this note` },
     aiCaptureError: { zh: (reason: string) => `理解失败：${reason}`, en: (reason: string) => `Could not summarise: ${reason}` },
+    aiCaptureRetry: { zh: "重试", en: "Retry" },
     goUnlock: { zh: "去解锁", en: "Unlock" },
     ignore: { zh: "忽略", en: "Ignore" },
     openWork: { zh: "在大窗中编辑", en: "Edit in a larger window" },

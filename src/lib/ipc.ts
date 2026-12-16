@@ -521,6 +521,11 @@ export function listNotes(): Promise<NoteRecord[]> {
   return invoke<NoteRecord[]>("list_notes");
 }
 
+/** 全库高频标签词表（后端缓存，按出现频率排序）。 */
+export function noteTagVocabulary(): Promise<string[]> {
+  return invoke<string[]>("note_tag_vocabulary");
+}
+
 /** One page of lightweight note summaries for the main list. */
 export function listNotePage(offset: number, limit: number): Promise<NotePage> {
   return invoke<NotePage>("list_note_page", { offset, limit });

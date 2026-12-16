@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => {
   return {
     aiChat: vi.fn(),
     aiCaptureBlurb: vi.fn(),
+    noteTagVocabulary: vi.fn(),
     getNote: vi.fn(),
     notifyLanCapture: vi.fn<
       (relPath: string, title: string, body: string) => Promise<void>
@@ -41,6 +42,7 @@ vi.mock("#lib/ipc.ts", () => ({
   Channel: mocks.FakeChannel,
   aiChat: mocks.aiChat,
   aiCaptureBlurb: mocks.aiCaptureBlurb,
+  noteTagVocabulary: mocks.noteTagVocabulary,
   getNote: mocks.getNote,
   notifyLanCapture: mocks.notifyLanCapture,
 }));
@@ -206,6 +208,7 @@ describe("understandCapture", () => {
     store.notes = [];
     store.error = null;
     store.settings = { ai: { enabled: true } } as unknown as AppSettings;
+    mocks.noteTagVocabulary.mockResolvedValue([]);
     fastStatus(true, true);
     captureNote();
   });
@@ -233,9 +236,8 @@ describe("understandCapture", () => {
   });
 
   it("publishes both judgement and understanding from one request", async () => {
-    store.notes = [
-      { note: { tags: ["Rust"] } },
-    ] as unknown as NoteSummary[];
+    // 词表来自后端全库缓存，而不是只看前端当前加载的 summaries。
+    mocks.noteTagVocabulary.mockResolvedValue(["Rust"]);
     mocks.aiCaptureBlurb.mockResolvedValue(blurb());
     await understandCapture(CAPTURE_PATH);
 
@@ -249,6 +251,17 @@ describe("understandCapture", () => {
     expect(store.ai.capture?.tags).toEqual(["标签甲"]);
     expect(store.ai.capture?.similar[0].relPath).toBe("notes/b.md");
     expect(store.ai.capture?.error).toBeUndefined();
+  });
+
+  it("falls back to loaded summaries when the full vocabulary is unavailable", async () => {
+    store.notes = [
+      { note: { tags: ["Rust"] } },
+    ] as unknown as NoteSummary[];
+    mocks.noteTagVocabulary.mockRejectedValue(new Error("索引不可用"));
+    mocks.aiCaptureBlurb.mockResolvedValue(blurb());
+    await understandCapture(CAPTURE_PATH);
+
+    expect(mocks.aiCaptureBlurb).toHaveBeenCalledWith(CAPTURE_PATH, ["Rust"]);
   });
 
   it("stays silent when the model has nothing to say", async () => {
@@ -267,6 +280,20 @@ describe("understandCapture", () => {
     expect(store.ai.capture?.summary).toEqual([]);
     expect(store.ai.capture?.tags).toEqual([]);
     expect(store.error).toBeNull();
+  });
+
+  it("a retry after failure publishes a fresh reply", async () => {
+    mocks.aiCaptureBlurb.mockRejectedValueOnce(new Error("网络断开"));
+    await understandCapture(CAPTURE_PATH);
+    expect(store.ai.capture?.error).toContain("网络断开");
+
+    // 重试：先收起旧的失败条，再让同一条便签重新理解。
+    dismissCaptureBlurb();
+    mocks.aiCaptureBlurb.mockResolvedValueOnce(blurb({ summary: ["重试成功"] }));
+    await understandCapture(CAPTURE_PATH);
+
+    expect(store.ai.capture?.error).toBeUndefined();
+    expect(store.ai.capture?.summary).toEqual(["重试成功"]);
   });
 
   it("drops a reply that arrives after the panel was dismissed", async () => {

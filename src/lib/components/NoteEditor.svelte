@@ -17,6 +17,7 @@
     retranslate,
     store,
     translateNote,
+    understandCapture,
   } from "#lib/stores.svelte.ts";
   import { clipboardSource, resolveNoteLink } from "#lib/ipc.ts";
   import type { NotePatch, NoteRecord } from "#lib/ipc.ts";
@@ -324,6 +325,12 @@
     applyTags([...tags, tag]);
   }
 
+  /** 重新理解这条剪藏：先收起旧的失败提示，成功或再次失败都会重新发布。 */
+  function retryCapture(): void {
+    dismissCaptureBlurb();
+    void understandCapture(record.relPath);
+  }
+
   // Translation belongs to exactly the note it was requested for.
   const translation = $derived(
     store.ai.translate?.relPath === record.relPath
@@ -603,6 +610,14 @@
         <span class="ai-text" title={capture.error}>
           {t("noteEditor.aiCaptureError", capture.error)}
         </span>
+        <button
+          type="button"
+          class="ai-action"
+          disabled={store.ai.classBusy}
+          onclick={retryCapture}
+        >
+          {t("noteEditor.aiCaptureRetry")}
+        </button>
         <button
           type="button"
           class="ai-action"

@@ -1753,6 +1753,65 @@ fn list_page_summarizes_without_shipping_full_bodies() {
     assert!(locked_secret.image_name.is_none());
 }
 
+#[test]
+fn list_page_carries_tags_and_vocabulary_refreshes_on_save() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let first = c.create(Some("甲".into()), None).unwrap();
+    let second = c.create(Some("乙".into()), None).unwrap();
+    c.save(
+        &first.rel_path,
+        NotePatch {
+            tags: Some(vec!["Rust".into(), "采购".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    c.save(
+        &second.rel_path,
+        NotePatch {
+            tags: Some(vec!["采购".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // 列表摘要必须带回标签：否则重启后卡片标签与标签筛选都会消失。
+    let page = c.list_page(0, 10);
+    let tagged = page
+        .items
+        .iter()
+        .find(|item| item.rel_path == first.rel_path)
+        .unwrap();
+    assert_eq!(tagged.note.tags, vec!["Rust", "采购"]);
+    // 全库词表按频率排序：采购出现两次，排在最前。
+    assert_eq!(c.tag_vocabulary(), vec!["采购", "Rust"]);
+
+    // 保存新标签后缓存立刻失效，新标签进入词表。
+    c.save(
+        &second.rel_path,
+        NotePatch {
+            tags: Some(vec!["采购".into(), "新标签".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let vocab = c.tag_vocabulary();
+    assert_eq!(vocab[0], "采购");
+    assert!(vocab.contains(&"新标签".to_string()));
+
+    // 重新打开（索引从文件重建）后标签仍在。
+    drop(c);
+    let reopened = core(d.path());
+    let reloaded = reopened
+        .list_page(0, 10)
+        .items
+        .into_iter()
+        .find(|item| item.rel_path == first.rel_path)
+        .unwrap();
+    assert_eq!(reloaded.note.tags, vec!["Rust", "采购"]);
+}
+
 // ---- version history -------------------------------------------------------
 
 fn save_body(core: &mut Core, rel: &str, body: &str) {

@@ -8,6 +8,7 @@ const copySensitive = vi.fn();
 const writeText = vi.fn();
 const requestUnlock = vi.fn();
 const openWorkWindow = vi.fn();
+const saveNote = vi.fn();
 
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: (...args: unknown[]) => writeText(...args),
@@ -16,6 +17,8 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 vi.mock("#lib/stores.svelte.ts", () => ({
   requestUnlock: (...args: unknown[]) => requestUnlock(...args),
   openWorkWindow: (...args: unknown[]) => openWorkWindow(...args),
+  saveNote: (...args: unknown[]) => saveNote(...args),
+  store: { filter: "all" },
 }));
 
 vi.mock("#lib/ipc.ts", () => ({
@@ -136,5 +139,39 @@ describe("NoteCard", () => {
     await fireEvent.click(open);
     expect(requestUnlock).not.toHaveBeenCalled();
     expect(openWorkWindow).toHaveBeenCalledWith("notes/01TEST.md");
+  });
+
+  it("adds a tag directly from the card", async () => {
+    saveNote.mockResolvedValue({ record: {}, duplicate: null });
+    render(NoteCard, { props: { record: summary(), onopen: vi.fn() } });
+    await fireEvent.click(screen.getByRole("button", { name: "添加标签" }));
+    const input = screen.getByRole("textbox", { name: "添加标签" });
+    await fireEvent.input(input, { target: { value: " 采购 " } });
+    await fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(saveNote).toHaveBeenCalledWith("notes/01TEST.md", {
+        tags: ["采购"],
+      }),
+    );
+  });
+
+  it("hides the tag entry on a locked note", () => {
+    render(NoteCard, {
+      props: {
+        record: summary({
+          encrypted: true,
+          locked: true,
+          preview: "",
+          note: {
+            ...summary().note,
+            tags: ["工作"],
+          },
+        }),
+        onopen: vi.fn(),
+      },
+    });
+    expect(screen.getByRole("button", { name: "工作" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "添加标签" })).toBeNull();
   });
 });

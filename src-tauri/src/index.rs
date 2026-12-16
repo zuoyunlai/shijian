@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS notes(
   body TEXT NOT NULL, norm_body TEXT NOT NULL, content_hash TEXT NOT NULL, category TEXT NOT NULL,
   encrypted INTEGER NOT NULL DEFAULT 0, excerpt INTEGER NOT NULL DEFAULT 0,
   category_override TEXT,
-  body_enc TEXT, body_nonce TEXT, body_alg TEXT, body_aad INTEGER);
+  body_enc TEXT, body_nonce TEXT, body_alg TEXT, body_aad INTEGER,
+  tags TEXT NOT NULL DEFAULT '[]');
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_created ON notes(created DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_hash ON notes(content_hash);
@@ -88,7 +89,19 @@ fn split_vector_key(key: &str) -> (&str, usize) {
 /// Columns selected for every `IndexedNote` query; `n` is the `notes` alias.
 const SELECT_COLUMNS: &str = "n.path, n.id, n.created, n.updated, n.source_url, \
      n.source_title, n.source_app, n.color, n.pinned, n.secret, n.body, n.norm_body, \
-     n.content_hash, n.category, n.encrypted, n.excerpt, n.category_override";
+     n.content_hash, n.category, n.encrypted, n.excerpt, n.category_override, n.tags";
+
+/// 常用标签词表保留的条数（与前端 `captureTagVocabulary` 的上限一致）。
+const TAG_VOCABULARY_LIMIT: usize = 30;
+
+/// 标签在索引里的存储形式：JSON 数组，空列表也写 `[]`。
+fn tags_json(tags: &[String]) -> String {
+    serde_json::to_string(tags).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn tags_from_index(raw: &str) -> Vec<String> {
+    serde_json::from_str(raw).unwrap_or_default()
+}
 
 /// Rows whose body is deliberately absent from the index: filed as a secret
 /// (explicit flag or effective category) but not encrypted. Matches
@@ -178,6 +191,8 @@ pub struct DuplicateGroup {
 pub struct Index {
     conn: Connection,
     ann_cache: RefCell<Option<AnnCache>>,
+    /// 全库标签词表缓存；任何写入标签的路径都会清空它。
+    tag_vocab: RefCell<Option<Vec<String>>>,
 }
 
 impl Index {
@@ -207,6 +222,7 @@ impl Index {
         Ok(Index {
             conn,
             ann_cache: RefCell::new(None),
+            tag_vocab: RefCell::new(None),
         })
     }
 
@@ -217,6 +233,7 @@ impl Index {
         let mut has_excerpt = false;
         let mut has_category_override = false;
         let mut has_body_enc = false;
+        let mut has_tags = false;
         {
             let mut stmt = conn.prepare("PRAGMA table_info(notes)")?;
             let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -227,9 +244,17 @@ impl Index {
                     "category_override" => has_category_override = true,
                     // The four ciphertext columns were added together.
                     "body_enc" => has_body_enc = true,
+                    "tags" => has_tags = true,
                     _ => {}
                 }
             }
+        }
+        if !has_tags {
+            // 启动时的索引重建会从便签文件回填标签。
+            conn.execute(
+                "ALTER TABLE notes ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
         }
         if !has_encrypted {
             conn.execute(
@@ -340,8 +365,8 @@ impl Index {
         tx.execute(
             "INSERT OR REPLACE INTO notes(path, id, created, updated, source_url, source_title, \
              source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted, excerpt, category_override, \
-             body_enc, body_nonce, body_alg, body_aad) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+             body_enc, body_nonce, body_alg, body_aad, tags) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 rel,
                 note.id,
@@ -363,10 +388,13 @@ impl Index {
                 row.body_enc,
                 row.body_nonce,
                 row.body_alg,
-                row.body_aad
+                row.body_aad,
+                tags_json(&note.tags)
             ],
         )?;
-        tx.commit()
+        tx.commit()?;
+        *self.tag_vocab.borrow_mut() = None;
+        Ok(())
     }
 
     /// Removes one note and its FTS row. Returns `false` when the write
@@ -391,6 +419,7 @@ impl Index {
         tx.execute("DELETE FROM todo_completions WHERE path = ?1", params![rel])?;
         tx.commit()?;
         self.invalidate_ann();
+        *self.tag_vocab.borrow_mut() = None;
         Ok(())
     }
 
@@ -436,8 +465,8 @@ impl Index {
             tx.execute(
                 "INSERT INTO notes(path, id, created, updated, source_url, source_title, \
                  source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted, excerpt, category_override, \
-                 body_enc, body_nonce, body_alg, body_aad) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                 body_enc, body_nonce, body_alg, body_aad, tags) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
                 params![
                     rel,
                     note.id,
@@ -459,11 +488,13 @@ impl Index {
                     row.body_enc,
                     row.body_nonce,
                     row.body_alg,
-                    row.body_aad
+                    row.body_aad,
+                    tags_json(&note.tags)
                 ],
             )?;
         }
         tx.commit()?;
+        *self.tag_vocab.borrow_mut() = None;
         // A note that no longer exists must not keep its "seen in review"
         // mark forever; otherwise the table grows without bound. This is a
         // separate statement because `commit` consumes the transaction.
@@ -494,7 +525,9 @@ impl Index {
         tx.execute("DELETE FROM review_snoozed", [])?;
         tx.execute("DELETE FROM todo_completions", [])?;
         tx.execute("DELETE FROM review_history", [])?;
-        tx.commit()
+        tx.commit()?;
+        *self.tag_vocab.borrow_mut() = None;
+        Ok(())
     }
 
     /// Whether the index still stores a body for `rel`.
@@ -878,6 +911,56 @@ impl Index {
         self.conn
             .query_row("SELECT COUNT(*) FROM notes", [], |row| row.get::<_, i64>(0))
             .unwrap_or(0) as usize
+    }
+
+    /// 全库高频标签词表，供采集理解优先复用已有标签。
+    ///
+    /// 按出现次数降序，同频按标签在库中首次出现的顺序（`path` 有序保证稳定）；
+    /// 大小写沿用第一次见到的写法。结果缓存在内存里，标签写入/删除/重建时失效，
+    /// 所以不必每次剪藏都扫一遍全部便签。
+    pub fn tag_vocabulary(&self) -> Vec<String> {
+        if let Some(cached) = self.tag_vocab.borrow().as_ref() {
+            return cached.clone();
+        }
+        let vocab = self.compute_tag_vocabulary();
+        *self.tag_vocab.borrow_mut() = Some(vocab.clone());
+        vocab
+    }
+
+    fn compute_tag_vocabulary(&self) -> Vec<String> {
+        let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT tags FROM notes ORDER BY path ASC")
+        else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
+            return Vec::new();
+        };
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for raw in rows.filter_map(Result::ok) {
+            for tag in tags_from_index(&raw) {
+                let tag = tag.trim();
+                if tag.is_empty() {
+                    continue;
+                }
+                let key = tag.to_lowercase();
+                if let Some(&slot) = seen.get(&key) {
+                    counts[slot].1 += 1;
+                } else {
+                    seen.insert(key, counts.len());
+                    counts.push((tag.to_string(), 1));
+                }
+            }
+        }
+        // 稳定排序：同频时保持首次出现的顺序。
+        counts.sort_by_key(|a| std::cmp::Reverse(a.1));
+        counts
+            .into_iter()
+            .take(TAG_VOCABULARY_LIMIT)
+            .map(|(tag, _)| tag)
+            .collect()
     }
 
     /// A stable page of notes for the list screen: newest first, path tiebreak.
@@ -1387,6 +1470,7 @@ fn row_to_indexed(row: &Row<'_>) -> rusqlite::Result<IndexedNote> {
     note.encrypted = row.get(14)?;
     note.excerpt = row.get(15)?;
     note.category_override = row.get(16)?;
+    note.tags = tags_from_index(&row.get::<_, String>(17)?);
     Ok(IndexedNote {
         rel_path: row.get(0)?,
         note,
@@ -1650,6 +1734,32 @@ mod tests {
         let rows = idx.encrypted_rows();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].ciphertext, "CT-PAYLOAD");
+    }
+
+    #[test]
+    fn old_notes_table_gains_the_tags_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE notes(
+                   path TEXT PRIMARY KEY, id TEXT NOT NULL, created TEXT NOT NULL,
+                   updated TEXT NOT NULL, source_url TEXT, source_title TEXT, source_app TEXT,
+                   color TEXT, pinned INTEGER NOT NULL DEFAULT 0, secret INTEGER NOT NULL DEFAULT 0,
+                   body TEXT NOT NULL, norm_body TEXT NOT NULL, content_hash TEXT NOT NULL,
+                   category TEXT NOT NULL, encrypted INTEGER NOT NULL DEFAULT 0,
+                   excerpt INTEGER NOT NULL DEFAULT 0, category_override TEXT,
+                   body_enc TEXT, body_nonce TEXT, body_alg TEXT, body_aad INTEGER);",
+            )
+            .unwrap();
+        }
+        let idx = Index::open(&path).unwrap();
+        let mut note = mk("notes/a.md", "01A", "t", "x");
+        note.tags = vec!["工作".into()];
+        assert!(idx.upsert("notes/a.md", &note, "note", "x", "h"));
+        assert_eq!(idx.get("notes/a.md").unwrap().note.tags, vec!["工作"]);
+        assert_eq!(idx.tag_vocabulary(), vec!["工作"]);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import { writeText } from "@tauri-apps/plugin-clipboard-manager";
   import {
     attachmentDataUrl,
@@ -8,7 +8,12 @@
     type Note,
     type NoteSummary,
   } from "#lib/ipc.ts";
-  import { openWorkWindow, requestUnlock, store } from "#lib/stores.svelte.ts";
+  import {
+    openWorkWindow,
+    requestUnlock,
+    saveNote,
+    store,
+  } from "#lib/stores.svelte.ts";
   import { tagFilter } from "#lib/filter.ts";
   import { colorFor } from "#lib/colors.ts";
   import { formatCardTime } from "#lib/format.ts";
@@ -77,6 +82,53 @@
   );
   const imageName = $derived(locked ? null : record.imageName);
   const tags = $derived(record.note.tags ?? []);
+
+  // 卡片上直接加标签：不必先打开编辑器。保存走和编辑器相同的 `saveNote`，
+  // 成功后由 store 回填服务端规范化后的标签；锁定便签不能改（密钥不在手里）。
+  let addingTag = $state(false);
+  let tagDraft = $state("");
+  let savingTag = $state(false);
+  let tagInput: HTMLInputElement | undefined = $state();
+
+  async function startAddTag(): Promise<void> {
+    addingTag = true;
+    tagDraft = "";
+    await tick();
+    tagInput?.focus();
+  }
+
+  async function commitTag(): Promise<void> {
+    if (savingTag) return;
+    const value = tagDraft.trim();
+    if (!value) {
+      addingTag = false;
+      return;
+    }
+    // 与后端、编辑器一致：大小写不敏感去重。
+    if (tags.some((each) => each.toLowerCase() === value.toLowerCase())) {
+      tagDraft = "";
+      addingTag = false;
+      return;
+    }
+    savingTag = true;
+    const result = await saveNote(record.relPath, { tags: [...tags, value] });
+    savingTag = false;
+    if (result) {
+      tagDraft = "";
+      addingTag = false;
+    }
+  }
+
+  function onTagKey(event: KeyboardEvent): void {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void commitTag();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      tagDraft = "";
+      addingTag = false;
+    }
+  }
 
   /** Thumbnail for an image-only note. A plaintext image loads straight from
    * the asset protocol; only an encrypted note needs the backend to decrypt
@@ -211,7 +263,7 @@
     {/if}
   </button>
 
-  {#if tags.length > 0}
+  {#if tags.length > 0 || !locked}
     <!-- Tags live outside the "open" button: a button inside a button is
          invalid markup, and a tag whose click opens the note would make the
          one thing tags are for — filtering — unreachable. -->
@@ -227,6 +279,32 @@
           {tag}
         </button>
       {/each}
+      {#if !locked}
+        {#if addingTag}
+          <input
+            class="tag-input"
+            type="text"
+            bind:this={tagInput}
+            bind:value={tagDraft}
+            placeholder={t("noteEditor.addTag")}
+            aria-label={t("noteCard.addTag")}
+            spellcheck="false"
+            disabled={savingTag}
+            onkeydown={onTagKey}
+            onblur={() => void commitTag()}
+          />
+        {:else}
+          <button
+            type="button"
+            class="tag-add"
+            title={t("noteCard.addTag")}
+            aria-label={t("noteCard.addTag")}
+            onclick={() => void startAddTag()}
+          >
+            ＋
+          </button>
+        {/if}
+      {/if}
     </div>
   {/if}
 
@@ -462,6 +540,41 @@
   .tag.active {
     background: color-mix(in oklab, currentColor 26%, transparent);
     font-weight: 600;
+  }
+
+  .tag-add,
+  .tag-input {
+    flex: none;
+    max-width: 10em;
+    padding: 1px var(--space-3);
+    border: 1px dashed color-mix(in oklab, currentColor 30%, transparent);
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: var(--text-xs);
+    line-height: 1.4;
+  }
+
+  .tag-add {
+    cursor: pointer;
+    opacity: 0.7;
+  }
+
+  .tag-add:hover {
+    opacity: 1;
+    background: color-mix(in oklab, currentColor 8%, transparent);
+  }
+
+  .tag-input {
+    min-width: 6em;
+    border-style: solid;
+    border-color: color-mix(in oklab, currentColor 45%, transparent);
+    outline: none;
+  }
+
+  .tag-input:focus {
+    border-color: color-mix(in oklab, currentColor 70%, transparent);
   }
 
   .footer-row {

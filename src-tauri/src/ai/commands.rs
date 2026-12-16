@@ -1372,7 +1372,7 @@ pub async fn ai_capture_blurb(
     };
     let similar = {
         let core = crate::lock(&state.core);
-        similar_citations(&rel_path, &fused, |path| core.get(path).ok())
+        similar_citations(&rel_path, &fused, &query, |path| core.get(path).ok())
     };
 
     let reply = send_chat(&cfg, &key, &messages, 0.1, 700).await?;
@@ -1408,10 +1408,13 @@ fn similar_query(record: &NoteRecord) -> String {
 
 /// 将融合后的命中整理成相似便签：排除自身、锁定与密钥便签，再取前几条。
 ///
+/// 摘要取实际命中的分块，而不是正文开头：长便签里相关段落往往在后面。
+/// 语义命中带回了分块序号；只有关键词命中时按查询词挑最相关的一块。
 /// 通过加载闭包读取记录，让排序、过滤与限额可以不依赖真实文件做单元测试。
 fn similar_citations(
     rel_path: &str,
     hits: &[rag::FusedHit],
+    query: &str,
     mut get: impl FnMut(&str) -> Option<NoteRecord>,
 ) -> Vec<NoteCitation> {
     let mut citations = Vec::new();
@@ -1426,9 +1429,16 @@ fn similar_citations(
         if record.locked || super::is_blocked_secret(&record) {
             continue;
         }
+        let chunk = hit
+            .chunk
+            .unwrap_or_else(|| rag::best_chunk_for_query(&record.body, query));
+        let snippet = semantic::chunk_text(&record.body)
+            .get(chunk)
+            .map(|text| rag::snippet_of(text))
+            .unwrap_or_else(|| rag::snippet_of(&record.body));
         citations.push(NoteCitation {
             title: super::display_title(record.note.source_title.as_deref()).to_string(),
-            snippet: rag::snippet_of(&record.body),
+            snippet,
             rel_path: record.rel_path,
         });
         if citations.len() == BLURB_SIMILAR {
@@ -1875,7 +1885,7 @@ mod tests {
             records.push(record);
         }
 
-        let citations = similar_citations("notes/a.md", &hits, |path| {
+        let citations = similar_citations("notes/a.md", &hits, "", |path| {
             records
                 .iter()
                 .find(|record| record.rel_path == path)
@@ -1890,6 +1900,36 @@ mod tests {
             paths,
             vec!["notes/semantic.md", "notes/keyword.md", "notes/extra-1.md"]
         );
+    }
+
+    #[test]
+    fn similar_citations_snippet_comes_from_the_hit_chunk() {
+        // 第一块 600 字开头，换行后是命中段落：第二块从 500 字处起，摘要里能看到关键词。
+        let body = format!(
+            "{}\n命中段落关键词{}",
+            "开头".repeat(300),
+            "结尾".repeat(100)
+        );
+        let mut record = blurb_record(None, &body);
+        record.rel_path = "notes/long.md".into();
+        // 语义一路命中的是第二块。
+        let semantic_hits = vec![("notes/long.md".to_string(), 1)];
+        let hits = rag::fuse(&semantic_hits, &[]);
+        let citations = similar_citations("notes/a.md", &hits, "", |_| Some(record.clone()));
+        assert_eq!(citations.len(), 1);
+        assert!(
+            citations[0].snippet.contains("命中段落关键词"),
+            "摘要应取命中的分块而不是正文开头：{}",
+            citations[0].snippet
+        );
+
+        // 只有关键词命中（没有分块序号）时，按查询词挑最相关的一块。
+        let keyword_hits = rag::fuse(&[], &["notes/long.md".to_string()]);
+        let citations =
+            similar_citations("notes/a.md", &keyword_hits, "命中段落关键词", |_| {
+                Some(record.clone())
+            });
+        assert!(citations[0].snippet.contains("命中段落关键词"));
     }
 
     #[test]

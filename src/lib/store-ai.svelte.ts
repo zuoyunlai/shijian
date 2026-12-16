@@ -774,10 +774,11 @@ export async function understandCapture(relPath: string): Promise<void> {
   const classRequest = ++classSeq;
   store.ai.classBusy = true;
   try {
-    const reply = await ipc.aiCaptureBlurb(
-      relPath,
-      captureTagVocabulary(store.notes),
-    );
+    // 全库标签词表由后端按索引缓存；取不到时退回当前列表已加载的 summaries。
+    const knownTags = await ipc
+      .noteTagVocabulary()
+      .catch(() => captureTagVocabulary(store.notes));
+    const reply = await ipc.aiCaptureBlurb(relPath, knownTags);
     const classReply: ClassifyReply = {
       kind: reply.kind,
       excerpt: reply.excerpt,

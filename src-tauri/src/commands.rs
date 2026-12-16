@@ -48,6 +48,12 @@ pub async fn list_note_page(app: tauri::AppHandle, offset: usize, limit: usize) 
     .await
 }
 
+/// 全库标签频率词表，供采集理解复用已有标签写法；后端按库缓存。
+#[tauri::command]
+pub async fn note_tag_vocabulary(app: tauri::AppHandle) -> Vec<String> {
+    run_blocking(app, |state| crate::lock(&state.core).tag_vocabulary()).await
+}
+
 #[tauri::command]
 pub async fn get_note(app: tauri::AppHandle, rel_path: String) -> Result<NoteRecord, String> {
     run_blocking(app, move |state| {

@@ -234,6 +234,11 @@ impl Core {
             .collect()
     }
 
+    /// 全库标签频率词表（带索引内缓存），供采集理解复用已有标签写法。
+    pub fn tag_vocabulary(&self) -> Vec<String> {
+        self.index.tag_vocabulary()
+    }
+
     /// One page of lightweight summaries for the note list. Full bodies are
     /// fetched on demand via [`Core::get`] when a note is opened.
     pub fn list_page(&self, offset: usize, limit: usize) -> NotePage {
