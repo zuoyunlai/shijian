@@ -6,6 +6,8 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-16
+
 ### 新增
 
 - **采集理解可重试，相似便签取命中段落**：理解失败条上可直接重试（先收起旧提示再重新请求）；
