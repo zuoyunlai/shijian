@@ -23,6 +23,7 @@ fn create_save_list_delete_flow() {
                 pinned: None,
                 category_override: None,
                 tags: None,
+                base_body_hash: None,
             },
         )
         .unwrap();
@@ -521,6 +522,7 @@ fn source_patch_on_empty_body_is_persisted() {
                 pinned: None,
                 category_override: None,
                 tags: None,
+                base_body_hash: None,
             },
         )
         .unwrap();
@@ -1669,6 +1671,48 @@ fn save_can_explicitly_clear_existing_body() {
         .unwrap();
     assert_eq!(cleared.record.body, "");
     assert_eq!(c.get(&rec.rel_path).unwrap().body, "");
+}
+
+#[test]
+fn a_stale_base_hash_refuses_to_overwrite_an_external_edit() {
+    // #1：前端打开时看到的是 "first"，随后外部把正文改成了 "theirs"。前端若仍
+    // 拿旧正文提交，必须被拦下，而不是把对方的修改静默覆盖掉。
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("first".into()), None).unwrap();
+    let stale = rec.body_hash.clone().expect("plain note exposes a hash");
+
+    // 外部写入（另一个编辑器直接改文件）。
+    let abs = d.path().join(&rec.rel_path);
+    let mut note = c.store.load(&rec.rel_path).unwrap();
+    note.body = "theirs".into();
+    c.store.save(&rec.rel_path, &note).unwrap();
+    assert!(abs.is_file());
+
+    let refused = c.save(
+        &rec.rel_path,
+        NotePatch {
+            body: Some("mine".into()),
+            base_body_hash: Some(stale),
+            ..Default::default()
+        },
+    );
+    assert!(refused.is_err(), "a stale base must not overwrite");
+    assert_eq!(c.get(&rec.rel_path).unwrap().body, "theirs");
+
+    // 用当前指纹重开后再保存则成功：校验只拦真正的并发覆盖。
+    let fresh = c.get(&rec.rel_path).unwrap().body_hash.unwrap();
+    let saved = c
+        .save(
+            &rec.rel_path,
+            NotePatch {
+                body: Some("mine".into()),
+                base_body_hash: Some(fresh),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(saved.record.body, "mine");
 }
 
 #[test]

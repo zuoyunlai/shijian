@@ -134,18 +134,31 @@ impl Vault {
             return Err(VaultError::NotConfigured);
         }
         let mut last = VaultError::WrongPassword;
-        let mut changed = 0usize;
+        // 第一阶段：把所有能用旧密码解开的副本都在内存里准备好，一个字节都不写。
+        let mut prepared = Vec::new();
         for path in configs {
-            match file::change_password(&path, old, new) {
-                // 旧密码能打开的每个副本都要重新包裹：留一个仍认旧密码的
-                // 同步冲突副本，等于「新密码其实没保护住保险箱」。
-                Ok(()) => changed += 1,
+            match file::prepare_password_change(&path, old, new) {
+                Ok(next) => prepared.push((path, next)),
                 Err(VaultError::WrongPassword) => last = VaultError::WrongPassword,
                 Err(VaultError::Corrupt) => last = VaultError::Corrupt,
                 Err(err) => return Err(err),
             }
         }
-        if changed > 0 { Ok(()) } else { Err(last) }
+        if prepared.is_empty() {
+            return Err(last);
+        }
+        // 第二阶段：逐个原子写入。写失败的副本会被计数并报错，而不是像旧实现
+        // 那样在第一个失败处返回、把其余副本留在旧密码上（#5）。
+        let mut failed = 0usize;
+        for (path, next) in prepared {
+            if file::commit_password_change(&path, &next).is_err() {
+                failed += 1;
+            }
+        }
+        if failed > 0 {
+            return Err(VaultError::PartialPasswordChange { remaining: failed });
+        }
+        Ok(())
     }
 
     /// Adds (or replaces) a recovery key on the configuration file that opened
@@ -405,6 +418,36 @@ mod tests {
             wrong.unlock("bad"),
             Err(VaultError::WrongPassword)
         ));
+    }
+
+    #[test]
+    fn change_password_rewraps_every_reachable_copy() {
+        // 同步冲突会留下多个 vault*.json；改密必须把所有能用旧密码打开的副本
+        // 都换成新密码，否则留一个认旧密码的副本等于没改（#5）。
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut v = Vault::new(root.clone());
+        v.configure("old-pw").unwrap();
+
+        // 第二个副本：同一把 VMK、同样的旧密码，模拟老版本复制出去的冲突文件。
+        let copy = root.join("vault (conflict).json");
+        file::create(&copy, "old-pw").unwrap();
+
+        v.change_password("old-pw", "new-pw").unwrap();
+
+        for path in [root.join(VAULT_FILE), copy] {
+            let file = file::load(&path).unwrap();
+            assert!(
+                file::unwrap_vmk(&file, "new-pw").is_ok(),
+                "{} still rejects the new password",
+                path.display()
+            );
+            assert!(
+                file::unwrap_vmk(&file, "old-pw").is_err(),
+                "{} still accepts the old password",
+                path.display()
+            );
+        }
     }
 
     #[test]

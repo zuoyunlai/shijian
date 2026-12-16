@@ -18,6 +18,7 @@ function record(relPath: string, body: string): NoteRecord {
     category: "note",
     encrypted: false,
     locked: false,
+    bodyHash: null,
     note: {
       id: relPath,
       created: "2026-12-14T00:00:00.000Z",

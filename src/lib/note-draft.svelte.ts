@@ -85,6 +85,8 @@ export class NoteDraft {
   // after a failed save we stop re-arming autosave until the user makes a newer
   // edit, detected by `body !== #lastAttemptedBody` (F9).
   #lastAttemptedBody: string | null = null;
+  /** 打开时（或上次保存后）磁盘正文的指纹，用于乐观并发校验（#1）。 */
+  #baseBodyHash: string | null = null;
   #onHide = (): void => {
     // The window hides (panel collapse, work window hidden): flush first.
     if (document.visibilityState === "hidden") void this.flush();
@@ -99,6 +101,9 @@ export class NoteDraft {
     const initial = untrack(options.record).body;
     this.body = initial;
     this.saved = initial;
+    // 打开时磁盘上的正文指纹：保存正文时一并带回，后端据此判断是否已被外部
+    // 改写（#1）。锁定态没有指纹（null），此时不参与校验。
+    this.#baseBodyHash = untrack(options.record).bodyHash ?? null;
 
     // Both effects belong to the component that owns this draft, so they are
     // torn down with it.
@@ -210,8 +215,13 @@ export class NoteDraft {
       // Send the body only when this buffer changed it (or a conflict choice
       // must force it): a tag/source-only save must not carry the stale body.
       const { patch, includeBody } = planFlushPatch(pendingBody, previousSaved, force, extra);
+      // 只在真的写入正文时带回基线指纹：纯元数据保存不碰正文，也就不该因正文
+      // 外部变化被拦住（U1/F7 的语义要保持）。
+      const outgoing: NotePatch = includeBody
+        ? { ...patch, baseBodyHash: this.#baseBodyHash }
+        : patch;
       try {
-        const result = await saveNote(record.relPath, patch);
+        const result = await saveNote(record.relPath, outgoing);
         if (!result) {
           this.saved = previousSaved;
           this.saveFailed = true;
@@ -220,6 +230,7 @@ export class NoteDraft {
         this.saveFailed = false;
         this.#lastAttemptedBody = null;
         this.saved = result.record.body;
+        this.#baseBodyHash = result.record.bodyHash ?? null;
         this.body = resolveBodyAfterSave(this.body, previousSaved, includeBody, result.record.body);
         this.#onSaved(result, extra);
         return true;
@@ -240,7 +251,10 @@ export class NoteDraft {
       this.#lastAttemptedBody = next;
       this.saved = next;
       try {
-        const result = await saveNote(record.relPath, { body: next });
+        const result = await saveNote(record.relPath, {
+          body: next,
+          baseBodyHash: this.#baseBodyHash,
+        });
         if (!result) {
           this.saved = previousSaved;
           this.saveFailed = true;
@@ -250,6 +264,7 @@ export class NoteDraft {
         this.#lastAttemptedBody = null;
         this.body = result.record.body;
         this.saved = result.record.body;
+        this.#baseBodyHash = result.record.bodyHash ?? null;
         this.#onBodyReplaced();
         // A wholesale write is still a save: the container mirrors the returned
         // record so it does not later mistake its own write for an external edit.

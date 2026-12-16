@@ -69,6 +69,15 @@ impl Core {
             (Some(_), None) => true,
             (None, _) => false,
         };
+        // 乐观并发校验（#1）：前端带回打开时看到的正文指纹。对不上说明磁盘上
+        // 的正文已被外部（网盘同步、另一个编辑器）改过，此时把旧正文写回去
+        // 就是静默覆盖，所以明确报冲突，让用户重新打开后再决定。
+        if let (Some(base), Some(current)) = (patch.base_body_hash.as_deref(), previous.as_deref())
+            && body_update.is_some()
+            && crate::dedup::content_hash(current) != base
+        {
+            anyhow::bail!("便签在打开后已被外部修改，请重新打开后再保存");
+        }
         let newly_completed = if body_update.is_some() {
             previous
                 .as_deref()

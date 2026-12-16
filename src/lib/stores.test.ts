@@ -37,6 +37,7 @@ function record(
     category: "note",
     encrypted: opts.encrypted ?? false,
     locked: opts.locked ?? false,
+    bodyHash: null,
     note: {
       id: relPath,
       created: "2026-12-01T00:00:00.000Z",

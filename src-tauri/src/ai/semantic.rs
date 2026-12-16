@@ -337,6 +337,7 @@ mod tests {
             category: "note".into(),
             encrypted,
             locked,
+            body_hash: None,
         };
         assert!(hit_visible(&rec(false, false)));
         assert!(!hit_visible(&rec(true, false)));

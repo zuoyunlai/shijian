@@ -60,6 +60,11 @@ export interface NoteRecord {
   encrypted: boolean;
   /** `true` when the note is encrypted and the vault is locked; `body` is "". */
   locked: boolean;
+  /**
+   * 正文指纹（后端 `content_hash`）：回到 `NotePatch.baseBodyHash` 做乐观并发
+   * 校验。锁定或无法解密时不提供。
+   */
+  bodyHash: string | null;
 }
 
 /** Lightweight row for the note list: no full body ever crosses IPC. */
@@ -189,6 +194,11 @@ export interface NotePatch {
   categoryOverride?: string | null;
   /** Replaces the whole tag list; `[]` clears every tag. */
   tags?: string[] | null;
+  /**
+   * 打开便签时 `NoteRecord.bodyHash` 的值。随正文一起提交时，后端若发现磁盘上
+   * 的正文已变（哈希不符）会拒绝保存，避免静默覆盖外部修改。
+   */
+  baseBodyHash?: string | null;
 }
 
 export interface DuplicateInfo {

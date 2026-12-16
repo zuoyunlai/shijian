@@ -191,11 +191,13 @@ pub fn unwrap_vmk_with_recovery(
     }
 }
 
-/// 修改密码：解出 VMK，用新 salt 与新 KEK 重新包裹后原子写回。
+/// 改密第一阶段：解出 VMK 并**在内存中**生成新文件内容，不写盘。
 ///
-/// VMK 保持不变，因此已有密文无需重新加密。`old` 也可以是恢复密钥：忘记
-/// 主密码的用户用它打开保险箱后，应当能立即设置一个新的主密码。
-pub fn change_password(path: &Path, old: &str, new: &str) -> Result<(), VaultError> {
+/// VMK 保持不变，因此已有密文无需重新加密；`old` 也可以是恢复密钥。逐个副本
+/// 「解包→写盘」在第二个副本写失败时会留下分裂状态：一部分副本认新密码、其余
+/// 仍认旧密码，用户既可能被旧副本挡在门外，也可能以为改成了而实际没有（#5）。
+/// 因此先把每个能解开的副本都在内存里准备好，全部成功后再逐个原子写入。
+pub fn prepare_password_change(path: &Path, old: &str, new: &str) -> Result<VaultFile, VaultError> {
     let file = load(path)?;
     let vmk = unwrap_vmk_with_recovery(&file, old)?;
     // The recovery key wraps the VMK independently of the master password, so
@@ -209,7 +211,12 @@ pub fn change_password(path: &Path, old: &str, new: &str) -> Result<(), VaultErr
         }
         recovery
     });
-    seal(path, new, &vmk, KdfParams::default(), recovery)
+    build_file(new, &vmk, KdfParams::default(), recovery)
+}
+
+/// 改密第二阶段：把第一阶段准备好的内容原子写入该副本。
+pub fn commit_password_change(path: &Path, prepared: &VaultFile) -> Result<(), VaultError> {
+    store(path, prepared)
 }
 
 /// Wraps the currently unlocked VMK under a new recovery key.
@@ -261,10 +268,21 @@ fn seal(
     params: KdfParams,
     recovery: Option<RecoveryWrap>,
 ) -> Result<(), VaultError> {
+    let file = build_file(password, vmk, params, recovery)?;
+    store(path, &file)
+}
+
+/// 用密码派生的 KEK 包裹 `vmk`，返回待写入的完整文件内容（不写盘）。
+fn build_file(
+    password: &str,
+    vmk: &[u8; 32],
+    params: KdfParams,
+    recovery: Option<RecoveryWrap>,
+) -> Result<VaultFile, VaultError> {
     let salt = random_salt();
     let kek = derive_kek(password, &salt, &params)?;
     let (nonce, wrapped) = wrap_key(&kek, vmk)?;
-    let file = VaultFile {
+    Ok(VaultFile {
         version: 1,
         kdf: KDF_ALG.to_string(),
         kdf_params: params,
@@ -273,8 +291,7 @@ fn seal(
         wrap_nonce: STANDARD.encode(nonce),
         wrapped_key: STANDARD.encode(wrapped),
         recovery,
-    };
-    store(path, &file)
+    })
 }
 
 /// Argon2id 参数范围校验（R6）。越界意味着文件被篡改或损坏。
@@ -334,7 +351,8 @@ mod tests {
         create(&p, "pass1").unwrap();
         let f = load(&p).unwrap();
         let k1 = unwrap_vmk(&f, "pass1").unwrap();
-        change_password(&p, "pass1", "pass2").unwrap();
+        let next = prepare_password_change(&p, "pass1", "pass2").unwrap();
+        commit_password_change(&p, &next).unwrap();
         let f2 = load(&p).unwrap();
         assert!(unwrap_vmk(&f2, "pass1").is_err());
         let k2 = unwrap_vmk(&f2, "pass2").unwrap();
@@ -368,7 +386,8 @@ mod tests {
         create_with_recovery(&p, "forgotten", RECOVERY).unwrap();
 
         // The recovery key is accepted as the "old" password.
-        change_password(&p, RECOVERY, "new-master").unwrap();
+        let next = prepare_password_change(&p, RECOVERY, "new-master").unwrap();
+        commit_password_change(&p, &next).unwrap();
         let file = load(&p).unwrap();
         let vmk = unwrap_vmk(&file, "new-master").unwrap();
         assert!(unwrap_vmk(&file, "forgotten").is_err());

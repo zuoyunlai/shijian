@@ -94,6 +94,9 @@ pub struct NoteRecord {
     pub category: String,
     pub encrypted: bool,
     pub locked: bool,
+    /// 正文指纹（#1）：解锁可读时的 `content_hash(body)`，前端把它原样带回
+    /// `NotePatch.baseBodyHash` 做乐观并发校验；锁定/无法解密时为 `None`。
+    pub body_hash: Option<String>,
 }
 
 /// Lightweight note row for the card list: metadata plus a capped preview and
@@ -160,6 +163,10 @@ pub struct NotePatch {
     /// Replaces the whole tag list; `Some(vec![])` clears every tag. Tags are
     /// normalized (trimmed, de-duplicated, capped) before they are written.
     pub tags: Option<Vec<String>>,
+    /// 乐观并发校验（#1）：前端打开这条便签时 `bodyHash` 的值。带上它且同时
+    /// 提交正文时，若磁盘上的正文已被别人改过（哈希对不上），保存会明确报冲突
+    /// 而不是静默覆盖。`None` 表示调用方不做校验（旧调用方与纯元数据保存）。
+    pub base_body_hash: Option<String>,
 }
 
 /// Source captured from the foreground window when a note is created, applied
@@ -285,6 +292,7 @@ impl From<TrashEntry> for TrashEntryDto {
 impl NoteRecord {
     fn new(rel_path: String, note: Note) -> Self {
         let category = effective_category(&note).to_owned();
+        let body_hash = Some(crate::dedup::content_hash(&note.body));
         Self {
             body: note.body.clone(),
             category,
@@ -292,6 +300,7 @@ impl NoteRecord {
             locked: false,
             rel_path,
             note,
+            body_hash,
         }
     }
 }

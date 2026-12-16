@@ -41,6 +41,8 @@ pub enum VaultError {
     NotConfigured,
     #[error("恢复密钥强度不足：请使用应用生成的恢复密钥")]
     WeakRecoveryKey,
+    #[error("改密未完成：{remaining} 个配置副本写入失败，请重试")]
+    PartialPasswordChange { remaining: usize },
     #[error("读写失败：{0}")]
     Io(#[from] std::io::Error),
 }

@@ -349,6 +349,13 @@ impl Core {
             note.body.clone()
         };
         let category = effective_category_for(&note, &body).to_owned();
+        // 锁定时正文不可读，`body` 是空串；此时不给指纹，否则前端会拿「空正文
+        // 的哈希」当基线，解锁后的第一次保存永远判成冲突（#1）。
+        let body_hash = if locked {
+            None
+        } else {
+            Some(crate::dedup::content_hash(&body))
+        };
         Ok(NoteRecord {
             rel_path,
             note,
@@ -356,6 +363,7 @@ impl Core {
             category,
             encrypted,
             locked,
+            body_hash,
         })
     }
 

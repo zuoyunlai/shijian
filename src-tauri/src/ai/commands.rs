@@ -1898,6 +1898,7 @@ mod tests {
             category: "note".into(),
             encrypted: false,
             locked: false,
+            body_hash: None,
         }
     }
 
@@ -2133,6 +2134,7 @@ mod tests {
             category: "note".into(),
             encrypted,
             locked,
+            body_hash: None,
         };
         assert!(note_send_gate(&rec(true, true, ""), true).is_err());
         assert!(note_send_gate(&rec(false, true, "secret"), false).is_err());
@@ -2153,6 +2155,7 @@ mod tests {
             category: category.into(),
             encrypted: false,
             locked: false,
+            body_hash: None,
         };
         assert!(note_send_gate(&rec(true, "note"), true).is_err());
         assert!(note_send_gate(&rec(false, "secret"), true).is_err());
@@ -2166,6 +2169,7 @@ mod tests {
             category: "note".into(),
             encrypted: false,
             locked: false,
+            body_hash: None,
         };
         assert!(note_send_gate(&plain, false).is_ok());
     }
@@ -2238,6 +2242,7 @@ mod tests {
             category: "note".into(),
             encrypted,
             locked,
+            body_hash: None,
         };
         assert!(rag_allowed(
             &rec(false, false, false, "quarterly report"),
