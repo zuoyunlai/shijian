@@ -11,6 +11,7 @@ use tauri::State;
 use super::client::{self, AiError, ChatMessage, Usage};
 use super::config::{self, AiKey, normalize_base_url};
 use super::context::{self, ContextBundle};
+use super::policy::{self, OutboundPolicy};
 use super::prompt::{self, OrganizeResult};
 use super::{embedding, rag, semantic, translate};
 use crate::AppState;
@@ -676,24 +677,10 @@ fn require_notice(ai: &AiSettings, cfg: &AiRoleConfig) -> Result<(), String> {
     }
 }
 
-/// 便签外发前的统一检查：锁定的加密便签、未允许发送的加密便签、未加密密钥
-/// 便签与空正文都拒绝。捕获判断与后续命令共用这一道闸。
-pub fn note_send_gate(record: &NoteRecord, allow_encrypted: bool) -> Result<(), String> {
-    if record.locked {
-        return Err("保险箱已锁定，无法使用该便签".into());
-    }
-    if record.encrypted && !allow_encrypted {
-        return Err("该便签已加密；如需发送，请在设置中允许 AI 处理加密便签".into());
-    }
-    if !record.encrypted && super::is_blocked_secret(record) {
-        return Err(
-            "该便签被标记为密钥，默认不会发往 AI；如需使用，请先取消密钥标记或改为其它分类".into(),
-        );
-    }
-    if record.body.trim().is_empty() {
-        return Err("便签内容为空".into());
-    }
-    Ok(())
+/// 便签外发前的统一检查：锁定、加密、密钥与空正文的规则只有 [`OutboundPolicy`]
+/// 一份，捕获判断、分类、采集理解与翻译共用这一道闸。
+pub fn note_send_gate(record: &NoteRecord, policy: OutboundPolicy) -> Result<(), String> {
+    policy.gate(record)
 }
 
 /// 调用聊天接口，`api_key` 为空（如 Ollama）时不带鉴权头。
@@ -793,11 +780,8 @@ pub fn ai_cancel_stream(state: State<'_, AppState>) {
 }
 
 /// 一条便签是否允许进入 RAG 检索结果（与普通上下文同一道安全闸门）。
-pub(super) fn rag_allowed(record: &NoteRecord, allow_encrypted: bool) -> bool {
-    !record.locked
-        && !super::is_blocked_secret(record)
-        && (!record.encrypted || allow_encrypted)
-        && !record.body.trim().is_empty()
+pub(super) fn rag_allowed(record: &NoteRecord, policy: OutboundPolicy) -> bool {
+    policy.admits(record)
 }
 
 /// 关键词一路最多取这么多条候选：只用来和语义一路融合，不需要全库。
@@ -817,7 +801,7 @@ async fn semantic_lane(state: &AppState, ai: &AiSettings, query: &str) -> Vec<(S
     let Ok(key) = resolve_role_key(state, ai, AiRoleKind::Embedding) else {
         return Vec::new();
     };
-    let input: String = query.chars().take(context::MAX_NOTE_CHARS).collect();
+    let input: String = query.chars().take(policy::MAX_NOTE_CHARS).collect();
     let Ok(mut vectors) = embedding::embed(
         &embed_cfg.base_url,
         &embed_cfg.model,
@@ -849,7 +833,7 @@ fn rag_candidates_from_hits(
     core: &crate::core::Core,
     hits: &[rag::FusedHit],
     query: &str,
-    allow_encrypted: bool,
+    policy: OutboundPolicy,
 ) -> (Vec<rag::RagCandidate>, bool) {
     let mut candidates = Vec::new();
     let mut used_encrypted = false;
@@ -857,7 +841,7 @@ fn rag_candidates_from_hits(
         let Ok(record) = core.get(&hit.rel_path) else {
             continue;
         };
-        if !rag_allowed(&record, allow_encrypted) {
+        if !rag_allowed(&record, policy) {
             continue;
         }
         used_encrypted |= record.encrypted;
@@ -900,7 +884,7 @@ async fn retrieve_rag(
     let fused = rag::fuse(&semantic_hits, &keyword_paths);
     let (candidates, used_encrypted) = {
         let core = crate::lock(&state.core);
-        rag_candidates_from_hits(&core, &fused, query, ai.allow_encrypted)
+        rag_candidates_from_hits(&core, &fused, query, OutboundPolicy::from_settings(ai))
     };
     let sources = rag::select_sources(candidates);
 
@@ -955,7 +939,7 @@ pub async fn ai_chat(
         let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         let bundle = {
             let core = crate::lock(&state.core);
-            context::build_context(&core, &rel_paths, ai.allow_encrypted)
+            context::build_context(&core, &rel_paths, OutboundPolicy::from_settings(&ai))
         };
         (ai, cfg, key, bundle)
     };
@@ -1120,7 +1104,11 @@ pub async fn ai_organize(
         let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         let bundle = {
             let core = crate::lock(&state.core);
-            context::build_context(&core, std::slice::from_ref(&rel_path), ai.allow_encrypted)
+            context::build_context(
+                &core,
+                std::slice::from_ref(&rel_path),
+                OutboundPolicy::from_settings(&ai),
+            )
         };
         (cfg, key, bundle)
     };
@@ -1154,7 +1142,11 @@ pub async fn ai_extract_todos(
         let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
         let bundle = {
             let core = crate::lock(&state.core);
-            context::build_context(&core, std::slice::from_ref(&rel_path), ai.allow_encrypted)
+            context::build_context(
+                &core,
+                std::slice::from_ref(&rel_path),
+                OutboundPolicy::from_settings(&ai),
+            )
         };
         (cfg, key, bundle)
     };
@@ -1186,7 +1178,7 @@ pub async fn ai_scan_todos(
     state: State<'_, AppState>,
     limit: Option<usize>,
 ) -> Result<ScanTodosReply, String> {
-    let (cfg, key, allow_encrypted) = {
+    let (cfg, key, policy) = {
         let ai = current_settings(&state);
         require_enabled(&ai)?;
         let cfg = ai
@@ -1194,13 +1186,13 @@ pub async fn ai_scan_todos(
             .ok_or_else(|| MODEL_HINT.to_string())?;
         require_notice(&ai, &cfg)?;
         let key = resolve_role_key(&state, &ai, AiRoleKind::Chat)?;
-        (cfg, key, ai.allow_encrypted)
+        (cfg, key, OutboundPolicy::from_settings(&ai))
     };
     let outcome = super::scan::run(
         &state,
         &cfg,
         &key,
-        allow_encrypted,
+        policy,
         super::scan::ScanTask {
             limit: limit
                 .unwrap_or(super::scan::SCAN_DEFAULT)
@@ -1323,8 +1315,8 @@ pub async fn ai_classify(
             let core = crate::lock(&state.core);
             core.get(&rel_path).map_err(|err| err.to_string())?
         };
-        note_send_gate(&record, ai.allow_encrypted)?;
-        let body = crate::ai::context::truncate_for_prompt(&record.body);
+        note_send_gate(&record, OutboundPolicy::from_settings(&ai))?;
+        let body = policy::truncate_for_prompt(&record.body);
         let messages = prompt::classify_messages(
             record.note.source_title.as_deref(),
             record.note.source_url.as_deref(),
@@ -1378,8 +1370,8 @@ pub async fn ai_capture_blurb(
             let core = crate::lock(&state.core);
             core.get(&rel_path).map_err(|err| err.to_string())?
         };
-        note_send_gate(&record, ai.allow_encrypted)?;
-        let body = crate::ai::context::truncate_for_prompt(&record.body);
+        note_send_gate(&record, OutboundPolicy::from_settings(&ai))?;
+        let body = policy::truncate_for_prompt(&record.body);
         let messages = prompt::capture_messages(
             record.note.source_title.as_deref(),
             record.note.source_url.as_deref(),
@@ -1405,9 +1397,13 @@ pub async fn ai_capture_blurb(
     };
     let similar = {
         let core = crate::lock(&state.core);
-        similar_citations(&rel_path, &fused, &query, ai.allow_encrypted, |path| {
-            core.get(path).ok()
-        })
+        similar_citations(
+            &rel_path,
+            &fused,
+            &query,
+            OutboundPolicy::from_settings(&ai),
+            |path| core.get(path).ok(),
+        )
     };
 
     let reply = send_chat(&cfg, &key, &messages, 0.1, 700).await?;
@@ -1450,7 +1446,7 @@ fn similar_citations(
     rel_path: &str,
     hits: &[rag::FusedHit],
     query: &str,
-    allow_encrypted: bool,
+    policy: OutboundPolicy,
     mut get: impl FnMut(&str) -> Option<NoteRecord>,
 ) -> Vec<NoteCitation> {
     let mut citations = Vec::new();
@@ -1461,13 +1457,9 @@ fn similar_citations(
         let Some(record) = get(&hit.rel_path) else {
             continue;
         };
-        // 密钥便签不该因为“相似”被摆进 AI 面板。加密便签也受
-        // allow_encrypted 约束（与 rag_allowed 一致）：is_blocked_secret 对
-        // 加密便签恒为 false，只靠它会漏掉这道闸门。
-        if record.locked
-            || (record.encrypted && !allow_encrypted)
-            || super::is_blocked_secret(&record)
-        {
+        // 密钥便签不该因为“相似”被摆进 AI 面板；锁定与未允许的加密便签同理。
+        // 判定统一交给 [`OutboundPolicy`]，不再在这里手抄一遍规则。
+        if !policy.admits(&record) {
             continue;
         }
         let chunk = hit
@@ -1511,7 +1503,7 @@ pub async fn ai_translate(
             let core = crate::lock(&state.core);
             core.get(&rel_path).map_err(|err| err.to_string())?
         };
-        note_send_gate(&record, ai.allow_encrypted)?;
+        note_send_gate(&record, OutboundPolicy::from_settings(&ai))?;
 
         let source_body = record.body.clone();
         // 旧译文先删掉：重新翻译是替换而不是叠加。
@@ -1519,7 +1511,7 @@ pub async fn ai_translate(
         if stripped.trim().is_empty() {
             return Err("便签内容为空".into());
         }
-        if stripped.chars().count() > context::MAX_NOTE_CHARS {
+        if policy::over_limit(&stripped) {
             return Err("便签过长（超过 6000 字符），暂时无法整体翻译".into());
         }
 
@@ -1765,10 +1757,11 @@ pub async fn semantic_update(
                 skipped += 1;
                 continue;
             }
-            if note.secret
-                || crate::core::effective_category(&note) == "secret"
-                || crate::classify::classify(&note.body) == crate::classify::Category::Secret
-            {
+            if policy::is_secret(
+                note.secret,
+                crate::core::effective_category(&note),
+                &note.body,
+            ) {
                 core.index.remove_vector(rel);
                 skipped += 1;
                 continue;
@@ -1822,7 +1815,7 @@ pub async fn semantic_update(
 
 /// 语义搜索：嵌入查询后按余弦相似度取前 `limit` 条可见便签。AI 未启用、
 /// 未配置、未确认外发提示、锁定或密钥不可用时返回错误，前端静默退化为
-/// 关键词搜索。查询正文按 [`context::MAX_NOTE_CHARS`] 截断。
+/// 关键词搜索。查询正文按 [`policy::MAX_NOTE_CHARS`] 截断。
 #[tauri::command]
 pub async fn semantic_search(
     state: State<'_, AppState>,
@@ -1832,7 +1825,7 @@ pub async fn semantic_search(
     // 同步前置检查与拥有的值：guard 不跨 await。
     let (cfg, key, model_key) = embedding_setup(&state)?;
 
-    let input: String = query.chars().take(context::MAX_NOTE_CHARS).collect();
+    let input: String = query.chars().take(policy::MAX_NOTE_CHARS).collect();
     let embedded = embedding::embed(&cfg.base_url, &cfg.model, key_secret(&key), &[input])
         .await
         .map_err(|err| err.to_string())?;
@@ -1959,12 +1952,18 @@ mod tests {
             records.push(record);
         }
 
-        let citations = similar_citations("notes/a.md", &hits, "", false, |path| {
-            records
-                .iter()
-                .find(|record| record.rel_path == path)
-                .cloned()
-        });
+        let citations = similar_citations(
+            "notes/a.md",
+            &hits,
+            "",
+            OutboundPolicy::new(false),
+            |path| {
+                records
+                    .iter()
+                    .find(|record| record.rel_path == path)
+                    .cloned()
+            },
+        );
         let paths: Vec<&str> = citations
             .iter()
             .map(|citation| citation.rel_path.as_str())
@@ -1989,7 +1988,10 @@ mod tests {
         // 语义一路命中的是第二块。
         let semantic_hits = vec![("notes/long.md".to_string(), 1)];
         let hits = rag::fuse(&semantic_hits, &[]);
-        let citations = similar_citations("notes/a.md", &hits, "", false, |_| Some(record.clone()));
+        let citations =
+            similar_citations("notes/a.md", &hits, "", OutboundPolicy::new(false), |_| {
+                Some(record.clone())
+            });
         assert_eq!(citations.len(), 1);
         assert!(
             citations[0].snippet.contains("命中段落关键词"),
@@ -2003,7 +2005,7 @@ mod tests {
             "notes/a.md",
             &keyword_hits,
             "命中段落关键词",
-            false,
+            OutboundPolicy::new(false),
             |_| Some(record.clone()),
         );
         assert!(citations[0].snippet.contains("命中段落关键词"));
@@ -2018,10 +2020,15 @@ mod tests {
         record.encrypted = true;
         let hits = rag::fuse(&[("notes/encrypted.md".to_string(), 0)], &[]);
 
-        let blocked = similar_citations("notes/a.md", &hits, "", false, |_| Some(record.clone()));
+        let blocked =
+            similar_citations("notes/a.md", &hits, "", OutboundPolicy::new(false), |_| {
+                Some(record.clone())
+            });
         assert!(blocked.is_empty(), "未允许时加密便签不应出现在相似便签");
 
-        let allowed = similar_citations("notes/a.md", &hits, "", true, |_| Some(record.clone()));
+        let allowed = similar_citations("notes/a.md", &hits, "", OutboundPolicy::new(true), |_| {
+            Some(record.clone())
+        });
         assert_eq!(allowed.len(), 1, "用户允许后加密便签可参与相似便签");
     }
 
@@ -2136,11 +2143,11 @@ mod tests {
             locked,
             body_hash: None,
         };
-        assert!(note_send_gate(&rec(true, true, ""), true).is_err());
-        assert!(note_send_gate(&rec(false, true, "secret"), false).is_err());
-        assert!(note_send_gate(&rec(false, true, "secret"), true).is_ok());
-        assert!(note_send_gate(&rec(false, false, "  "), false).is_err());
-        assert!(note_send_gate(&rec(false, false, "plain"), false).is_ok());
+        assert!(note_send_gate(&rec(true, true, ""), OutboundPolicy::new(true)).is_err());
+        assert!(note_send_gate(&rec(false, true, "secret"), OutboundPolicy::new(false)).is_err());
+        assert!(note_send_gate(&rec(false, true, "secret"), OutboundPolicy::new(true)).is_ok());
+        assert!(note_send_gate(&rec(false, false, "  "), OutboundPolicy::new(false)).is_err());
+        assert!(note_send_gate(&rec(false, false, "plain"), OutboundPolicy::new(false)).is_ok());
     }
 
     #[test]
@@ -2157,10 +2164,10 @@ mod tests {
             locked: false,
             body_hash: None,
         };
-        assert!(note_send_gate(&rec(true, "note"), true).is_err());
-        assert!(note_send_gate(&rec(false, "secret"), true).is_err());
+        assert!(note_send_gate(&rec(true, "note"), OutboundPolicy::new(true)).is_err());
+        assert!(note_send_gate(&rec(false, "secret"), OutboundPolicy::new(true)).is_err());
         // A category override to "note" must not turn the content gate off.
-        assert!(note_send_gate(&rec(false, "note"), false).is_err());
+        assert!(note_send_gate(&rec(false, "note"), OutboundPolicy::new(false)).is_err());
 
         let plain = NoteRecord {
             rel_path: "notes/plain.md".into(),
@@ -2171,7 +2178,7 @@ mod tests {
             locked: false,
             body_hash: None,
         };
-        assert!(note_send_gate(&plain, false).is_ok());
+        assert!(note_send_gate(&plain, OutboundPolicy::new(false)).is_ok());
     }
 
     #[test]
@@ -2246,13 +2253,25 @@ mod tests {
         };
         assert!(rag_allowed(
             &rec(false, false, false, "quarterly report"),
-            false
+            OutboundPolicy::new(false)
         ));
         // Locked, secret and (unless allowed) encrypted notes stay out of RAG.
-        assert!(!rag_allowed(&rec(true, true, false, "quarterly"), true));
-        assert!(!rag_allowed(&rec(false, false, true, "quarterly"), true));
-        assert!(!rag_allowed(&rec(false, true, false, "quarterly"), false));
-        assert!(rag_allowed(&rec(false, true, false, "quarterly"), true));
+        assert!(!rag_allowed(
+            &rec(true, true, false, "quarterly"),
+            OutboundPolicy::new(true)
+        ));
+        assert!(!rag_allowed(
+            &rec(false, false, true, "quarterly"),
+            OutboundPolicy::new(true)
+        ));
+        assert!(!rag_allowed(
+            &rec(false, true, false, "quarterly"),
+            OutboundPolicy::new(false)
+        ));
+        assert!(rag_allowed(
+            &rec(false, true, false, "quarterly"),
+            OutboundPolicy::new(true)
+        ));
         // A token-looking body is a secret even when filed as a note.
         assert!(!rag_allowed(
             &rec(
@@ -2261,8 +2280,72 @@ mod tests {
                 false,
                 "ghp_abcdefghijklmnopqrstuvwx1234567890"
             ),
-            true
+            OutboundPolicy::new(true)
         ));
+    }
+
+    /// 契约测试：加密 / 密钥 / 锁定 / 空正文四维组合下，命令层的每一道闸门
+    /// 都必须给出与 [`OutboundPolicy`] 相同的结论。新增 AI 入口若绕过策略模块，
+    /// 这条测试就是它的护栏。
+    #[test]
+    fn every_outbound_gate_agrees_with_the_policy() {
+        let rec = |locked: bool, encrypted: bool, secret: bool, body: &str| NoteRecord {
+            rel_path: "notes/x.md".into(),
+            note: crate::note::Note {
+                secret,
+                ..Default::default()
+            },
+            body: body.into(),
+            category: if secret {
+                "secret".into()
+            } else {
+                "note".into()
+            },
+            encrypted,
+            locked,
+            body_hash: None,
+        };
+        let cases = [
+            rec(true, false, false, "季度报表"),
+            rec(true, true, false, "季度报表"),
+            rec(false, true, false, "季度报表"),
+            rec(false, true, true, "季度报表"),
+            rec(false, false, true, "季度报表"),
+            rec(
+                false,
+                false,
+                false,
+                "ghp_abcdefghijklmnopqrstuvwx1234567890",
+            ),
+            rec(false, false, false, "  "),
+            rec(false, false, false, "季度报表"),
+        ];
+        for allow_encrypted in [false, true] {
+            let policy = OutboundPolicy::new(allow_encrypted);
+            for record in &cases {
+                let word = format!("{record:?} allow={allow_encrypted}");
+                assert_eq!(
+                    note_send_gate(record, policy).is_ok(),
+                    policy.admits(record),
+                    "命令闸门与策略不一致：{word}"
+                );
+                assert_eq!(
+                    rag_allowed(record, policy),
+                    policy.admits(record),
+                    "RAG 闸门与策略不一致：{word}"
+                );
+                let hits = rag::fuse(&[(record.rel_path.clone(), 0)], &[]);
+                let citations =
+                    similar_citations("notes/other.md", &hits, "季度报表", policy, |_| {
+                        Some(record.clone())
+                    });
+                assert_eq!(
+                    citations.len(),
+                    usize::from(policy.admits(record)),
+                    "相似便签闸门与策略不一致：{word}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2282,8 +2365,12 @@ mod tests {
             .into_iter()
             .map(|record| record.rel_path)
             .collect();
-        let (candidates, used_encrypted) =
-            rag_candidates_from_hits(&core, &rag::fuse(&[], &paths), "季度报表", false);
+        let (candidates, used_encrypted) = rag_candidates_from_hits(
+            &core,
+            &rag::fuse(&[], &paths),
+            "季度报表",
+            OutboundPolicy::new(false),
+        );
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].rel_path, plain.rel_path);
         assert_eq!(candidates[0].chunk, 0);
@@ -2301,7 +2388,8 @@ mod tests {
             &[(rec.rel_path.clone(), 1)],
             &["notes/missing.md".to_string()],
         );
-        let (candidates, _) = rag_candidates_from_hits(&core, &hits, "段落", false);
+        let (candidates, _) =
+            rag_candidates_from_hits(&core, &hits, "段落", OutboundPolicy::new(false));
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].chunk, 1);
     }

@@ -105,7 +105,7 @@ pub fn indexable(core: &Core) -> Vec<ChunkCandidate> {
         .into_iter()
         .filter(|indexed| {
             !indexed.note.encrypted
-                && !super::is_blocked_secret_indexed(indexed)
+                && !super::policy::is_blocked_secret_indexed(indexed)
                 && !indexed.note.body.trim().is_empty()
         })
         .filter_map(|indexed| {

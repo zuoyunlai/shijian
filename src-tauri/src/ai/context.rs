@@ -7,18 +7,7 @@ use crate::core::Core;
 
 use super::client::ChatMessage;
 use super::display_title;
-
-/// 单条便签正文最多带入的字符数。
-pub const MAX_NOTE_CHARS: usize = 6000;
-/// 一次请求所有便签正文合计最多带入的字符数。
-pub const MAX_TOTAL_CHARS: usize = 12000;
-
-/// 把单条便签正文截到 [`MAX_NOTE_CHARS`] 再喂给模型。巡检 / 分类 / 摘要等单条
-/// 请求直接把整段 `&body` 塞进提示，超长便签会撑爆上下文或被服务端截断；统一走
-/// 这里，与 `build_context` 的截断规则保持一致。
-pub fn truncate_for_prompt(body: &str) -> String {
-    body.chars().take(MAX_NOTE_CHARS).collect()
-}
+use super::policy::{Admission, MAX_NOTE_CHARS, MAX_TOTAL_CHARS, OutboundPolicy};
 
 /// 单次请求最多保留的历史消息数（不含系统提示）。
 const MAX_HISTORY_MESSAGES: usize = 40;
@@ -95,6 +84,8 @@ pub struct ContextBundle {
     pub skipped_encrypted: usize,
     /// Unencrypted notes marked or classified as secrets: refused by default.
     pub skipped_secret: usize,
+    /// 正文为空（含只有空白）的便签，不再拿空提示去花钱。
+    pub skipped_empty: usize,
     pub truncated: bool,
     /// 从便签正文里取出、可以随请求发出的图片（`data:` URL）。
     pub images: Vec<String>,
@@ -191,10 +182,11 @@ fn collect_note_images(core: &Core, rel: &str, body: &str, bundle: &mut ContextB
     }
 }
 
-/// 逐条读取 `rel_paths` 并组装上下文。读取失败的路径静默跳过；锁定便签与
-/// （未显式允许时的）加密便签只计入统计。正文先按 [`MAX_NOTE_CHARS`] 截断，
-/// 合计将要超过 [`MAX_TOTAL_CHARS`] 时停止追加并标记 `truncated`。
-pub fn build_context(core: &Core, rel_paths: &[String], allow_encrypted: bool) -> ContextBundle {
+/// 逐条读取 `rel_paths` 并组装上下文。读取失败的路径静默跳过；没通过
+/// [`OutboundPolicy::admit`] 的便签（锁定 / 加密 / 密钥 / 空正文）只计入统计。
+/// 正文先按 [`MAX_NOTE_CHARS`] 截断，合计将要超过 [`MAX_TOTAL_CHARS`] 时停止
+/// 追加并标记 `truncated`。
+pub fn build_context(core: &Core, rel_paths: &[String], policy: OutboundPolicy) -> ContextBundle {
     let mut bundle = ContextBundle::default();
     let mut total = 0usize;
     for rel in rel_paths {
@@ -202,17 +194,24 @@ pub fn build_context(core: &Core, rel_paths: &[String], allow_encrypted: bool) -
             continue;
         };
         // 安全闸门与正文完全一致：没通过闸门的便签，它的图片也不许外发。
-        if rec.locked {
-            bundle.skipped_locked += 1;
-            continue;
-        }
-        if super::is_blocked_secret(&rec) {
-            bundle.skipped_secret += 1;
-            continue;
-        }
-        if rec.encrypted && !allow_encrypted {
-            bundle.skipped_encrypted += 1;
-            continue;
+        match policy.admit(&rec) {
+            Admission::Admitted => {}
+            Admission::Locked => {
+                bundle.skipped_locked += 1;
+                continue;
+            }
+            Admission::EncryptedNotAllowed => {
+                bundle.skipped_encrypted += 1;
+                continue;
+            }
+            Admission::Secret => {
+                bundle.skipped_secret += 1;
+                continue;
+            }
+            Admission::Empty => {
+                bundle.skipped_empty += 1;
+                continue;
+            }
         }
 
         let body: String = {
@@ -335,7 +334,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), &dir.path().join("index.sqlite")).unwrap();
         // "不附带": nothing is attached, so the answer may not be grounded.
-        let empty = build_context(&core, &[], false);
+        let empty = build_context(&core, &[], OutboundPolicy::new(false));
         assert!(empty.notes.is_empty());
         let message = system_message(&empty, false);
         assert!(message.content.plain_text().contains("没有附带任何便签"));
@@ -348,7 +347,7 @@ mod tests {
     #[test]
     fn extend_keeps_the_notes_but_allows_own_knowledge() {
         let (_d, core, rel) = core_with_note("会议记录：下周上线");
-        let bundle = build_context(&core, &[rel], false);
+        let bundle = build_context(&core, &[rel], OutboundPolicy::new(false));
         let strict = system_message(&bundle, false);
         let loose = system_message(&bundle, true);
 
@@ -368,7 +367,7 @@ mod tests {
     #[test]
     fn attached_notes_keep_the_grounding_rules() {
         let (_d, core, rel) = core_with_note("今天开会说了三件事");
-        let bundle = build_context(&core, &[rel], false);
+        let bundle = build_context(&core, &[rel], OutboundPolicy::new(false));
         let message = system_message(&bundle, false);
         assert!(message.content.plain_text().contains("只依据"));
         assert!(message.content.plain_text().contains("今天开会说了三件事"));
@@ -377,7 +376,7 @@ mod tests {
     #[test]
     fn plain_note_is_included_and_truncated() {
         let (_d, core, rel) = core_with_note(&"x".repeat(MAX_NOTE_CHARS + 100));
-        let bundle = build_context(&core, &[rel], false);
+        let bundle = build_context(&core, &[rel], OutboundPolicy::new(false));
         assert_eq!(bundle.notes.len(), 1);
         assert_eq!(bundle.notes[0].body.chars().count(), MAX_NOTE_CHARS);
         assert!(bundle.truncated);
@@ -389,7 +388,7 @@ mod tests {
         core.vault.configure("pw").unwrap();
         core.encrypt_note(&rel).unwrap();
         core.vault.lock();
-        let bundle = build_context(&core, &[rel], true);
+        let bundle = build_context(&core, &[rel], OutboundPolicy::new(true));
         assert!(bundle.notes.is_empty());
         assert_eq!(bundle.skipped_locked, 1);
     }
@@ -399,20 +398,24 @@ mod tests {
         let (_d, mut core, rel) = core_with_note("secret body");
         core.vault.configure("pw").unwrap();
         core.encrypt_note(&rel).unwrap();
-        let skipped = build_context(&core, std::slice::from_ref(&rel), false);
+        let skipped = build_context(
+            &core,
+            std::slice::from_ref(&rel),
+            OutboundPolicy::new(false),
+        );
         assert!(skipped.notes.is_empty());
         assert_eq!(skipped.skipped_encrypted, 1);
-        let allowed = build_context(&core, &[rel], true);
+        let allowed = build_context(&core, &[rel], OutboundPolicy::new(true));
         assert_eq!(allowed.notes[0].body, "secret body");
     }
 
     #[test]
     fn unencrypted_secret_notes_are_never_sent() {
         let (_d, core, rel) = core_with_note("ghp_abcdefghijklmnopqrstuvwx1234567890");
-        let bundle = build_context(&core, std::slice::from_ref(&rel), true);
+        let bundle = build_context(&core, std::slice::from_ref(&rel), OutboundPolicy::new(true));
         assert!(bundle.notes.is_empty());
         assert_eq!(bundle.skipped_secret, 1);
-        let bundle = build_context(&core, &[rel], false);
+        let bundle = build_context(&core, &[rel], OutboundPolicy::new(false));
         assert!(bundle.notes.is_empty());
         assert_eq!(bundle.skipped_secret, 1);
     }
@@ -426,7 +429,7 @@ mod tests {
             let rec = core.create(Some("x".repeat(5000)), None).unwrap();
             paths.push(rec.rel_path);
         }
-        let bundle = build_context(&core, &paths, false);
+        let bundle = build_context(&core, &paths, OutboundPolicy::new(false));
         let total: usize = bundle.notes.iter().map(|n| n.body.chars().count()).sum();
         assert!(total <= MAX_TOTAL_CHARS);
         assert!(bundle.truncated);
@@ -535,7 +538,7 @@ mod tests {
     #[test]
     fn note_images_are_collected_as_data_urls() {
         let (_d, core, rel) = core_with_image("一张截图", png_bytes(64));
-        let bundle = build_context(&core, &[rel], false);
+        let bundle = build_context(&core, &[rel], OutboundPolicy::new(false));
         assert_eq!(bundle.images.len(), 1);
         assert!(bundle.images[0].starts_with("data:image/png;base64,"));
         assert_eq!(bundle.skipped_images, 0);
@@ -559,7 +562,7 @@ mod tests {
             },
         )
         .unwrap();
-        let bundle = build_context(&core, &[rec.rel_path], false);
+        let bundle = build_context(&core, &[rec.rel_path], OutboundPolicy::new(false));
         assert_eq!(bundle.images.len(), 1, "found through the note's own id");
     }
 
@@ -569,7 +572,7 @@ mod tests {
         core.vault.configure("pw").unwrap();
         core.encrypt_note(&rel).unwrap();
         core.vault.lock();
-        let bundle = build_context(&core, &[rel], true);
+        let bundle = build_context(&core, &[rel], OutboundPolicy::new(true));
         assert!(bundle.notes.is_empty());
         assert!(bundle.images.is_empty(), "no image may leave while locked");
         assert_eq!(bundle.images.len(), 0);
@@ -581,10 +584,14 @@ mod tests {
         core.vault.configure("pw").unwrap();
         core.encrypt_note(&rel).unwrap();
         // Vault unlocked but the setting is off: text and image both stay home.
-        let denied = build_context(&core, std::slice::from_ref(&rel), false);
+        let denied = build_context(
+            &core,
+            std::slice::from_ref(&rel),
+            OutboundPolicy::new(false),
+        );
         assert!(denied.notes.is_empty() && denied.images.is_empty());
         // Allowed: both go out, the attachment decrypted in memory.
-        let allowed = build_context(&core, &[rel], true);
+        let allowed = build_context(&core, &[rel], OutboundPolicy::new(true));
         assert_eq!(allowed.notes.len(), 1);
         assert_eq!(allowed.images.len(), 1);
     }
@@ -593,7 +600,7 @@ mod tests {
     fn a_secret_note_never_ships_its_image_either() {
         let (_d, core, rel) =
             core_with_image("ghp_abcdefghijklmnopqrstuvwx1234567890", png_bytes(64));
-        let bundle = build_context(&core, &[rel], true);
+        let bundle = build_context(&core, &[rel], OutboundPolicy::new(true));
         assert!(bundle.notes.is_empty());
         assert!(bundle.images.is_empty());
         assert_eq!(bundle.skipped_secret, 1);
@@ -602,7 +609,7 @@ mod tests {
     #[test]
     fn an_oversized_image_is_skipped_and_counted() {
         let (_d, core, rel) = core_with_image("大图", png_bytes(MAX_IMAGE_BYTES + 1));
-        let bundle = build_context(&core, &[rel], false);
+        let bundle = build_context(&core, &[rel], OutboundPolicy::new(false));
         assert_eq!(bundle.notes.len(), 1, "the text still goes");
         assert!(bundle.images.is_empty());
         assert_eq!(bundle.skipped_images, 1);
@@ -633,7 +640,7 @@ mod tests {
             },
         )
         .unwrap();
-        let bundle = build_context(&core, &[rec.rel_path], false);
+        let bundle = build_context(&core, &[rec.rel_path], OutboundPolicy::new(false));
         assert_eq!(bundle.images.len(), MAX_IMAGES);
         assert_eq!(bundle.skipped_images, 1);
         assert_eq!(bundle.image_skip_reason, IMAGE_TOO_MANY);

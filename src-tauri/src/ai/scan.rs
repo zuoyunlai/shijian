@@ -12,6 +12,7 @@ use super::client::ChatMessage;
 use super::commands::{rag_allowed, send_chat};
 use super::config::AiKey;
 use super::display_title;
+use super::policy::{self, OutboundPolicy};
 use crate::AppState;
 use crate::settings::AiRoleConfig;
 
@@ -61,7 +62,7 @@ pub async fn run<T>(
     state: &AppState,
     cfg: &AiRoleConfig,
     key: &Option<AiKey>,
-    allow_encrypted: bool,
+    policy: OutboundPolicy,
     task: ScanTask<T>,
 ) -> ScanOutcome<T> {
     let mut outcome = ScanOutcome {
@@ -83,7 +84,7 @@ pub async fn run<T>(
         let note = {
             let core = crate::lock(&state.core);
             core.get(&rel_path).ok().and_then(|record| {
-                (rag_allowed(&record, allow_encrypted) && (task.worth)(&record.body))
+                (rag_allowed(&record, policy) && (task.worth)(&record.body))
                     .then(|| (record.note.source_title.clone(), record.body.clone()))
             })
         };
@@ -94,7 +95,7 @@ pub async fn run<T>(
         outcome.scanned += 1;
         // 超长正文只把前 MAX_NOTE_CHARS 喂给模型，避免撑爆上下文或被服务端截断；
         // 本地 keep 判定仍用完整 body。
-        let prompt_body = crate::ai::context::truncate_for_prompt(&body);
+        let prompt_body = policy::truncate_for_prompt(&body);
         let messages = (task.prompt)(title.as_deref(), &prompt_body);
         let items = match send_chat(cfg, key, &messages, task.temperature, task.max_tokens).await {
             Ok(chat) => (task.parse)(&chat.content).unwrap_or_default(),

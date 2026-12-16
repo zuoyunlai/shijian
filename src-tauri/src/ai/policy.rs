@@ -1,0 +1,260 @@
+//! 外发策略：一条便签能否发往第三方 AI 的唯一判定入口。
+//!
+//! 之前 `rag_allowed`、`note_send_gate`、`is_blocked_secret`、`similar_citations`
+//! 各写一遍「锁定 / 加密 / 密钥 / 空正文」的组合判断，规则一旦分散就会漏项
+//! （审计 A4/A5/A6/A9 都是这么漏出来的）。现在普通上下文、RAG、相似便签、
+//! 巡检、分类、采集理解、翻译与语义索引都只调用本模块，新增入口也必须走这里。
+//!
+//! 超长正文不在这里拒绝：正文按 [`MAX_NOTE_CHARS`] 截断后再发，太长而无法
+//! 截断的入口（如整篇翻译）用 [`over_limit`] 自己给出提示。
+
+use crate::core::NoteRecord;
+use crate::index::IndexedNote;
+use crate::settings::AiSettings;
+
+/// 单条便签正文最多带入的字符数。
+pub const MAX_NOTE_CHARS: usize = 6000;
+/// 一次请求所有便签正文合计最多带入的字符数。
+pub const MAX_TOTAL_CHARS: usize = 12000;
+
+/// 保险箱锁定时拒绝外发的原话。
+pub const LOCKED_REFUSAL: &str = "保险箱已锁定，无法使用该便签";
+/// 加密便签未获显式允许时拒绝外发的原话。
+pub const ENCRYPTED_REFUSAL: &str = "该便签已加密；如需发送，请在设置中允许 AI 处理加密便签";
+/// 密钥便签拒绝外发的原话。
+pub const SECRET_REFUSAL: &str =
+    "该便签被标记为密钥，默认不会发往 AI；如需使用，请先取消密钥标记或改为其它分类";
+/// 空正文拒绝外发的原话。
+pub const EMPTY_REFUSAL: &str = "便签内容为空";
+
+/// 一次外发判定的结果。拒绝原因同时决定给用户看的原话。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// 可以发送。
+    Admitted,
+    /// 保险箱锁定，正文不可读。
+    Locked,
+    /// 加密便签，且本次没有允许发送加密内容。
+    EncryptedNotAllowed,
+    /// 未加密的密钥便签（显式标记、有效分类或正文像密钥）。
+    Secret,
+    /// 正文为空或只有空白。
+    Empty,
+}
+
+impl Admission {
+    /// 是否放行。
+    pub fn is_admitted(self) -> bool {
+        matches!(self, Admission::Admitted)
+    }
+
+    /// 拒绝的原话；放行时为 `None`。
+    pub fn refusal(self) -> Option<&'static str> {
+        match self {
+            Admission::Admitted => None,
+            Admission::Locked => Some(LOCKED_REFUSAL),
+            Admission::EncryptedNotAllowed => Some(ENCRYPTED_REFUSAL),
+            Admission::Secret => Some(SECRET_REFUSAL),
+            Admission::Empty => Some(EMPTY_REFUSAL),
+        }
+    }
+}
+
+/// 一次请求的外发策略。只记录「是否允许加密便签」这一个开关，其余判定是固定的。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OutboundPolicy {
+    allow_encrypted: bool,
+}
+
+impl OutboundPolicy {
+    /// 从设置里的开关构造。`false` 是默认值：加密便签不外发。
+    pub const fn new(allow_encrypted: bool) -> Self {
+        Self { allow_encrypted }
+    }
+
+    /// 从 AI 设置读取，所有命令层都用这个构造，避免各处手抄字段名。
+    pub fn from_settings(ai: &AiSettings) -> Self {
+        Self::new(ai.allow_encrypted)
+    }
+
+    /// 判定一条便签能否外发。次序即优先级：锁定优先于一切，其次加密，再密钥，
+    /// 最后空正文。
+    pub fn admit(self, record: &NoteRecord) -> Admission {
+        if record.locked {
+            return Admission::Locked;
+        }
+        if record.encrypted && !self.allow_encrypted {
+            return Admission::EncryptedNotAllowed;
+        }
+        // 加密便签的分类恒为 secret，正文又不可读：密钥判断只对未加密便签做，
+        // 否则「允许加密便签」这个开关永远不生效。
+        if is_blocked_secret(record) {
+            return Admission::Secret;
+        }
+        if record.body.trim().is_empty() {
+            return Admission::Empty;
+        }
+        Admission::Admitted
+    }
+
+    /// 是否放行（只看结论、不解释原因时用）。
+    pub fn admits(self, record: &NoteRecord) -> bool {
+        self.admit(record).is_admitted()
+    }
+
+    /// 命令层闸门：拒绝时返回可直接展示给用户的原因。
+    pub fn gate(self, record: &NoteRecord) -> Result<(), String> {
+        match self.admit(record) {
+            Admission::Admitted => Ok(()),
+            refused => Err(refused.refusal().unwrap_or_default().to_string()),
+        }
+    }
+}
+
+/// 正文层的密钥判断：显式标记、有效分类与本地分类器三者任一命中即视为密钥。
+///
+/// 分类覆盖到 `note` 也不能把闸门关掉：正文本身像密钥（token、私钥块）时
+/// 仍然不外发。
+pub(crate) fn is_secret(secret: bool, category: &str, body: &str) -> bool {
+    secret
+        || category == "secret"
+        || crate::classify::classify(body) == crate::classify::Category::Secret
+}
+
+/// 未加密的密钥便签不得外发。加密便签由 `allow_encrypted` 单独管。
+pub(crate) fn is_blocked_secret(record: &NoteRecord) -> bool {
+    !record.encrypted && is_secret(record.note.secret, &record.category, &record.body)
+}
+
+/// 同一条规则用于索引行（语义索引与索引写入前的校验）。
+pub(crate) fn is_blocked_secret_indexed(indexed: &IndexedNote) -> bool {
+    !indexed.note.encrypted && is_secret(indexed.note.secret, &indexed.category, &indexed.note.body)
+}
+
+/// 把单条便签正文截到 [`MAX_NOTE_CHARS`] 再喂给模型。巡检 / 分类 / 摘要等单条
+/// 请求直接把整段 `&body` 塞进提示，超长便签会撑爆上下文或被服务端截断；统一走
+/// 这里，与 `context::build_context` 的截断规则保持一致。
+pub fn truncate_for_prompt(body: &str) -> String {
+    body.chars().take(MAX_NOTE_CHARS).collect()
+}
+
+/// 正文是否超出单条上限。需要整篇处理的入口（整篇翻译）据此拒绝，而不是悄悄
+/// 只翻译前 6000 字。
+pub fn over_limit(body: &str) -> bool {
+    body.chars().nth(MAX_NOTE_CHARS).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(locked: bool, encrypted: bool, secret: bool, body: &str) -> NoteRecord {
+        NoteRecord {
+            rel_path: "notes/x.md".into(),
+            note: crate::note::Note {
+                secret,
+                ..Default::default()
+            },
+            body: body.into(),
+            category: if secret {
+                "secret".into()
+            } else {
+                "note".into()
+            },
+            encrypted,
+            locked,
+            body_hash: None,
+        }
+    }
+
+    #[test]
+    fn the_policy_enumerates_locked_encrypted_secret_and_empty_notes() {
+        for allow in [false, true] {
+            let policy = OutboundPolicy::new(allow);
+            // 锁定优先于一切：允许加密便签也救不回来。
+            assert_eq!(
+                policy.admit(&record(true, false, false, "body")),
+                Admission::Locked
+            );
+            assert_eq!(
+                policy.admit(&record(true, true, false, "body")),
+                Admission::Locked
+            );
+            // 加密便签只由开关决定；密钥判断对加密便签恒为 false，不叠加。
+            let encrypted = policy.admit(&record(false, true, false, "body"));
+            assert_eq!(
+                encrypted,
+                if allow {
+                    Admission::Admitted
+                } else {
+                    Admission::EncryptedNotAllowed
+                }
+            );
+            // 密钥便签无论如何都不外发（显式标记、分类与正文三种来源）。
+            assert_eq!(
+                policy.admit(&record(
+                    false,
+                    false,
+                    true,
+                    "ghp_abcdefghijklmnopqrstuvwx1234567890"
+                )),
+                Admission::Secret
+            );
+            assert_eq!(
+                policy.admit(&record(
+                    false,
+                    false,
+                    false,
+                    "ghp_abcdefghijklmnopqrstuvwx1234567890"
+                )),
+                Admission::Secret,
+                "正文像密钥时，分类写成 note 也不能放行"
+            );
+            // 空正文（含只有空白）拒绝。
+            assert_eq!(
+                policy.admit(&record(false, false, false, "  \n ")),
+                Admission::Empty
+            );
+            assert_eq!(
+                policy.admit(&record(false, false, false, "plain")),
+                Admission::Admitted
+            );
+        }
+    }
+
+    #[test]
+    fn an_overlong_body_is_cut_at_the_limit_instead_of_refused() {
+        let overlong = "x".repeat(MAX_NOTE_CHARS + 100);
+        assert!(over_limit(&overlong));
+        let policy = OutboundPolicy::default();
+        assert!(policy.admits(&record(false, false, false, &overlong)));
+        let carried = truncate_for_prompt(&overlong);
+        assert_eq!(carried.chars().count(), MAX_NOTE_CHARS);
+        // 正好等于上限不算超长。
+        let exact = "y".repeat(MAX_NOTE_CHARS);
+        assert!(!over_limit(&exact));
+        assert_eq!(truncate_for_prompt(&exact).chars().count(), MAX_NOTE_CHARS);
+    }
+
+    #[test]
+    fn the_gate_reports_the_reason_the_user_sees() {
+        let policy = OutboundPolicy::new(false);
+        assert_eq!(
+            policy.gate(&record(true, true, false, "body")),
+            Err(LOCKED_REFUSAL.to_string())
+        );
+        assert_eq!(
+            policy.gate(&record(false, true, false, "body")),
+            Err(ENCRYPTED_REFUSAL.to_string())
+        );
+        assert_eq!(
+            policy.gate(&record(false, false, true, "token")),
+            Err(SECRET_REFUSAL.to_string())
+        );
+        assert_eq!(
+            policy.gate(&record(false, false, false, "")),
+            Err(EMPTY_REFUSAL.to_string())
+        );
+        assert_eq!(policy.gate(&record(false, false, false, "plain")), Ok(()));
+    }
+}
