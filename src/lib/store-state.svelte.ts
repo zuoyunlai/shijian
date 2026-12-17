@@ -187,6 +187,8 @@ export const store = $state({
     todoScan: null as { scanned: number; skipped: number; failed: number } | null,
     /** 扫描进行中：聊天与整理也会占用 `busy`，扫描状态要单独标出来。 */
     todoScanning: false,
+    /** 「AI 找漏掉的待办」尚未确认内容外发，等待用户点同意。 */
+    todoNoticePending: false,
     /** Usage/skip info from the last chat reply; cleared with the chat. */
     lastMeta: null as AiChatMeta | null,
     /** Latest capture-classify suggestion, tied to the note it belongs to. */

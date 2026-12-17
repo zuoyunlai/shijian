@@ -468,6 +468,13 @@ const dict = {
       zh: "检查最近更新的便签，找出写着要做、却没写成待办的句子。只会给出建议，接受后才写进便签。",
       en: "Checks your most recently updated notes for sentences that read like todos but were never written as task lines. Suggestions only — nothing is written until you accept.",
     },
+    noticeTitle: { zh: "发送前请注意", en: "Before you send" },
+    noticeBody: {
+      zh: (provider: string) => `检查会把最近更新的便签内容发送给 ${provider} 服务商，请不要处理敏感信息。`,
+      en: (provider: string) => `Checking sends your recently updated notes to ${provider}. Avoid processing sensitive information.`,
+    },
+    noticeConfirm: { zh: "同意并检查", en: "Agree and check" },
+    noticeCancel: { zh: "取消", en: "Cancel" },
     scanning: { zh: "正在检查最近的便签…", en: "Checking recent notes…" },
     scanEmpty: {
       zh: (n: number) => `已检查 ${n} 条便签，没有发现漏掉的待办。`,

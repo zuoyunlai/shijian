@@ -7,6 +7,8 @@
   import {
     acceptAllTodos,
     acceptTodo,
+    cancelTodoNotice,
+    confirmTodoNotice,
     dismissTodo,
     scanTodos,
   } from "#lib/store-ai.svelte.ts";
@@ -68,6 +70,30 @@
     {store.ai.todoScanning ? t("todo.scanning") : t("todo.scan")}
   </button>
   <p class="scan-hint">{t("todo.scanHint")}</p>
+  {#if store.ai.todoNoticePending}
+    <div class="scan-notice" role="status">
+      <p class="scan-notice-title">{t("todo.noticeTitle")}</p>
+      <p class="scan-notice-body">
+        {t("todo.noticeBody", store.settings?.ai?.provider ?? "")}
+      </p>
+      <div class="scan-notice-actions">
+        <button
+          type="button"
+          class="scan-btn"
+          onclick={() => void confirmTodoNotice()}
+        >
+          {t("todo.noticeConfirm")}
+        </button>
+        <button
+          type="button"
+          class="scan-btn ghost"
+          onclick={() => cancelTodoNotice()}
+        >
+          {t("todo.noticeCancel")}
+        </button>
+      </div>
+    </div>
+  {/if}
 </div>
 
 {#if candidates.length}
@@ -260,6 +286,42 @@
     color: var(--muted-foreground);
     font-size: var(--text-xs);
     line-height: 1.5;
+  }
+
+  .scan-notice {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+
+  .scan-notice-title {
+    margin: 0;
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .scan-notice-body {
+    margin: 0;
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+    line-height: 1.5;
+  }
+
+  .scan-notice-actions {
+    display: flex;
+    gap: var(--space-2);
+  }
+
+  .scan-notice-actions .scan-btn {
+    flex: 1;
+    width: auto;
+  }
+
+  .scan-btn.ghost {
+    color: var(--muted-foreground);
   }
 
   .candidates {

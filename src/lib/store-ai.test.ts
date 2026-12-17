@@ -3,9 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   askAi,
   cancelAiChat,
+  cancelTodoNotice,
+  confirmTodoNotice,
   dismissCaptureBlurb,
   dismissLanNotice,
   noticeLanCapture,
+  scanTodos,
   understandCapture,
 } from "./store-ai.svelte";
 import { store } from "./store-state.svelte";
@@ -29,6 +32,9 @@ const mocks = vi.hoisted(() => {
     aiChat: vi.fn(),
     aiCancelStream: vi.fn(),
     aiCaptureBlurb: vi.fn(),
+    aiScanTodos: vi.fn(),
+    aiAcceptNotice: vi.fn(),
+    getSettings: vi.fn(),
     noteTagVocabulary: vi.fn(),
     getNote: vi.fn(),
     notifyLanCapture: vi.fn<
@@ -44,6 +50,9 @@ vi.mock("#lib/ipc.ts", () => ({
   aiChat: mocks.aiChat,
   aiCancelStream: mocks.aiCancelStream,
   aiCaptureBlurb: mocks.aiCaptureBlurb,
+  aiScanTodos: mocks.aiScanTodos,
+  aiAcceptNotice: mocks.aiAcceptNotice,
+  getSettings: mocks.getSettings,
   noteTagVocabulary: mocks.noteTagVocabulary,
   getNote: mocks.getNote,
   notifyLanCapture: mocks.notifyLanCapture,
@@ -442,5 +451,78 @@ describe("noticeLanCapture", () => {
     await done;
 
     expect(store.lanNotice).toBeNull();
+  });
+});
+
+
+describe("todo scan outbound notice", () => {
+  const baseSettings = () => ({
+    ai: {
+      enabled: true,
+      provider: "deepseek",
+      baseUrl: "https://api.deepseek.com/v1",
+      model: "deepseek-chat",
+      noticeAcks: [] as string[],
+      noticeAckFor: null as string | null,
+    },
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    store.error = null;
+    store.ai.busy = false;
+    store.ai.todoScanning = false;
+    store.ai.todoNoticePending = false;
+    store.ai.todoCandidates = [];
+    store.ai.todoScan = null;
+    store.ai.status = { ready: true } as AiStatus;
+    store.settings = baseSettings() as unknown as AppSettings;
+    mocks.aiScanTodos.mockResolvedValue({
+      candidates: [],
+      scanned: 1,
+      skipped: 0,
+      failed: 0,
+    });
+  });
+
+  afterEach(() => {
+    cancelTodoNotice();
+    store.settings = null;
+    store.ai.status = null;
+  });
+
+  it("shows the confirmation state instead of calling the backend before consent", async () => {
+    await scanTodos();
+
+    expect(mocks.aiScanTodos).not.toHaveBeenCalled();
+    expect(store.ai.todoNoticePending).toBe(true);
+    expect(store.error).toBeNull();
+  });
+
+  it("records chat consent and retries the scan from the confirmation action", async () => {
+    const acked = baseSettings();
+    acked.ai.noticeAcks.push("deepseek|https://api.deepseek.com/v1");
+    mocks.aiAcceptNotice.mockResolvedValue({ ready: true } as AiStatus);
+    mocks.getSettings.mockResolvedValue(acked);
+
+    await scanTodos();
+    expect(store.ai.todoNoticePending).toBe(true);
+
+    await confirmTodoNotice();
+
+    expect(mocks.aiAcceptNotice).toHaveBeenCalledWith("chat");
+    expect(mocks.aiScanTodos).toHaveBeenCalledTimes(1);
+    expect(store.ai.todoNoticePending).toBe(false);
+  });
+
+  it("runs directly when the endpoint was already acknowledged", async () => {
+    const acked = baseSettings();
+    acked.ai.noticeAcks.push("deepseek|https://api.deepseek.com/v1");
+    store.settings = acked as unknown as AppSettings;
+
+    await scanTodos();
+
+    expect(mocks.aiScanTodos).toHaveBeenCalledTimes(1);
+    expect(store.ai.todoNoticePending).toBe(false);
   });
 });

@@ -130,6 +130,7 @@ export function closeAi(): void {
   store.ai.todoCandidates = [];
   store.ai.todoScan = null;
   store.ai.todoScanning = false;
+  store.ai.todoNoticePending = false;
   // Only the result flow is cancelled here; an in-flight chat keeps the
   // composer disabled until its reply arrives.
   if (aiBusyOwner === "result") {
@@ -498,9 +499,23 @@ export async function applyTodos(): Promise<boolean> {
  * model mistake can never turn into a task. Dates already in the past are
  * dropped — accepting one would immediately read as overdue noise.
  */
+function chatOutboundNoticeNeeded(): boolean {
+  const ai = store.settings?.ai;
+  if (!ai || !ai.enabled) return false;
+  // If the assistant is configured but not ready (missing key/model), let the
+  // backend return its specific error instead of asking for consent first.
+  if (store.ai.status !== null && !store.ai.status.ready) return false;
+  return !noticeAccepted(ai, ai.provider, ai.baseUrl);
+}
+
 export async function scanTodos(): Promise<void> {
   if (store.ai.busy) return;
   store.error = null;
+  if (chatOutboundNoticeNeeded()) {
+    store.ai.todoNoticePending = true;
+    return;
+  }
+  store.ai.todoNoticePending = false;
   store.ai.busy = true;
   store.ai.todoScanning = true;
   aiBusyOwner = "result";
@@ -527,6 +542,18 @@ export async function scanTodos(): Promise<void> {
       aiBusyOwner = null;
     }
   }
+}
+
+/** Close the todo-scan notice without sending anything. */
+export function cancelTodoNotice(): void {
+  store.ai.todoNoticePending = false;
+}
+
+/** Record chat-provider consent, then run the scan the user asked for. */
+export async function confirmTodoNotice(): Promise<void> {
+  if (!(await acceptAiNotice("chat"))) return;
+  store.ai.todoNoticePending = false;
+  await scanTodos();
 }
 
 /** Drop one candidate without writing anything. */
@@ -1041,6 +1068,7 @@ export function clearAiChat(): void {
   store.ai.todoCandidates = [];
   store.ai.todoScan = null;
   store.ai.todoScanning = false;
+  store.ai.todoNoticePending = false;
   store.ai.busy = false;
   aiBusyOwner = null;
   store.ai.lastMeta = null;
