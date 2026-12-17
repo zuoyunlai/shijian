@@ -7,8 +7,8 @@ use tauri::{Emitter, Manager, State};
 
 use crate::AppState;
 use crate::core::{
-    BatchResult, NotePage, NotePatch, NoteRecord, NoteVersion, NoteVersionContent, ReviewDigest,
-    SaveResult, ScanHealthDto, ScanResult, TrashEntryDto, VaultStatus,
+    BatchResult, NotePage, NotePatch, NoteRecord, NoteSummary, NoteVersion, NoteVersionContent,
+    ReviewDigest, SaveResult, ScanHealthDto, ScanResult, TrashEntryDto, VaultStatus,
 };
 use crate::index::DuplicateGroup;
 use crate::settings::{self, AppSettings};
@@ -319,8 +319,11 @@ pub async fn note_history_clear(app: tauri::AppHandle, rel_path: String) -> Resu
 }
 
 #[tauri::command]
-pub async fn search_notes(app: tauri::AppHandle, query: String) -> Vec<NoteRecord> {
-    run_blocking(app, move |state| crate::lock(&state.core).search(&query)).await
+pub async fn search_notes(app: tauri::AppHandle, query: String) -> Vec<NoteSummary> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core).search_summaries(&query)
+    })
+    .await
 }
 
 /// Resolves an Obsidian-style `[[target]]` link to the note path it names.
@@ -866,6 +869,13 @@ pub async fn scan_health(app: tauri::AppHandle) -> ScanHealthDto {
     run_blocking(app, |state| crate::lock(&state.core).health()).await
 }
 
+/// Cached health snapshot, refreshed by startup/index reconciliation. Cheap
+/// enough for ordinary list refreshes; `scan_health` is the explicit reread.
+#[tauri::command]
+pub fn health_snapshot(state: State<'_, AppState>) -> ScanHealthDto {
+    crate::lock(&state.core).health_snapshot()
+}
+
 /// Rebuilds the SQLite index from the note files.
 ///
 /// The index is a cache: if it cannot be read, rebuilding it from `notes/*.md`
@@ -876,7 +886,7 @@ pub async fn rebuild_index(app: tauri::AppHandle) -> ScanHealthDto {
     run_blocking(app, |state| {
         let mut core = crate::lock(&state.core);
         core.rebuild_index();
-        core.health()
+        core.health_snapshot()
     })
     .await
 }

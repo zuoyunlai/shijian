@@ -101,7 +101,7 @@ export async function search(query: string): Promise<void> {
     return [];
   });
 
-  let keyword: NoteRecord[];
+  let keyword: NoteSummary[];
   try {
     keyword = await keywordPromise;
   } catch (error) {
@@ -112,7 +112,7 @@ export async function search(query: string): Promise<void> {
     return;
   }
   if (seq !== searchSeq) return;
-  store.searchResults = keyword.map(summarizeRecord);
+  store.searchResults = keyword;
 
   const semantic = await semanticPromise;
   if (seq !== searchSeq) return;
@@ -544,15 +544,15 @@ export function startDueReminders(): () => void {
 }
 
 /**
- * Re-reads every note file and records the ones that could not be read.
+ * Refresh the unreadable-notes banner from the backend health snapshot.
  *
- * Advisory only: a failure here must never surface as a note error, because
- * the notes themselves are fine — this is extra context about files that are
- * not on disk yet (cloud placeholders) or are unreadable.
+ * Ordinary refreshes read the cache maintained by startup and watcher
+ * reconciliation; `fresh` is only for the user's explicit retry, which asks
+ * the backend to reread every note file.
  */
-export async function refreshHealth(): Promise<void> {
+export async function refreshHealth(fresh = false): Promise<void> {
   try {
-    store.health = await ipc.scanHealth();
+    store.health = await (fresh ? ipc.scanHealth() : ipc.healthSnapshot());
   } catch {
     store.health = null;
   }

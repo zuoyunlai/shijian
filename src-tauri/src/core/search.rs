@@ -63,6 +63,16 @@ impl Core {
         self.search_limited(q, LIST_LIMIT)
     }
 
+    /// Search results shaped for the card list: the preview is capped and the
+    /// full body never crosses IPC. Internal callers that need complete note
+    /// bodies (RAG keyword candidates) keep using [`Self::search_limited`].
+    pub fn search_summaries(&self, q: &str) -> Vec<NoteSummary> {
+        self.search_limited(q, LIST_LIMIT)
+            .into_iter()
+            .map(summary_from_record)
+            .collect()
+    }
+
     /// [`Self::search`] with an explicit cap.
     ///
     /// Retrieval-augmented answers only want a handful of keyword candidates to
@@ -152,5 +162,29 @@ impl Core {
         });
         records.truncate(limit);
         records
+    }
+}
+
+fn summary_from_record(record: NoteRecord) -> NoteSummary {
+    let NoteRecord {
+        rel_path,
+        mut note,
+        body,
+        category,
+        encrypted,
+        locked,
+        ..
+    } = record;
+    let preview: String = body.chars().take(SUMMARY_PREVIEW_CHARS).collect();
+    let image_name = first_attachment_image(&body);
+    note.body.clear();
+    NoteSummary {
+        rel_path,
+        note,
+        category,
+        encrypted,
+        locked,
+        preview,
+        image_name,
     }
 }

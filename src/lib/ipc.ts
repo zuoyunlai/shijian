@@ -677,8 +677,8 @@ export function noteHistoryClear(relPath: string): Promise<number> {
   return invoke<number>("note_history_clear", { relPath });
 }
 
-export function searchNotes(query: string): Promise<NoteRecord[]> {
-  return invoke<NoteRecord[]>("search_notes", { query });
+export function searchNotes(query: string): Promise<NoteSummary[]> {
+  return invoke<NoteSummary[]>("search_notes", { query });
 }
 
 /** Resolves an Obsidian-style `[[target]]` link to a note path. */
@@ -909,6 +909,11 @@ export interface ScanHealth {
 
 export function scanHealth(): Promise<ScanHealth> {
   return invoke<ScanHealth>("scan_health");
+}
+
+/** Cached health updated by startup and index reconciliation; no full rescan. */
+export function healthSnapshot(): Promise<ScanHealth> {
+  return invoke<ScanHealth>("health_snapshot");
 }
 
 /** Rebuilds the index from the note files and returns the fresh health. */

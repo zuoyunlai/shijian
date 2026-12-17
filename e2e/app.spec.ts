@@ -225,6 +225,7 @@ function installTauriMock(config: {
           return found.record;
         }
         case "scan_health":
+        case "health_snapshot":
           return {
             total: state.length,
             readable: state.length,

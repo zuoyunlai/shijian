@@ -174,6 +174,7 @@ impl Core {
             acked: HashSet::new(),
             self_writes: HashMap::new(),
             filename_template: DEFAULT_FILENAME_TEMPLATE.to_string(),
+            skipped: std::collections::BTreeMap::new(),
         };
         // Rows written by an older version can still hold the plaintext of
         // notes filed as secrets. Clear them here rather than only on the next
@@ -215,6 +216,7 @@ impl Core {
         self.acked.clear();
         // Paths under the previous root must not suppress events under the new one.
         self.self_writes.clear();
+        self.skipped.clear();
         // Vectors belong to the old root's paths; the new index keeps the old
         // rows until the rebuild, so drop them explicitly first.
         self.index.clear_vectors();

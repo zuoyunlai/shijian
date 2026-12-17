@@ -240,7 +240,7 @@ pub(crate) fn watch_root(app: &AppHandle, root: PathBuf) {
                             eprintln!("inbox 未导入 {}：{}", issue.file, issue.reason);
                         }
                     }
-                    core.rebuild_index();
+                    core.reconcile_external_changes(&paths);
                 }
             }
             if !self_write {
@@ -956,6 +956,7 @@ pub fn run() {
             commands::default_data_dir,
             commands::scan_data_dir,
             commands::scan_health,
+            commands::health_snapshot,
             commands::rebuild_index,
             commands::import_inbox,
             commands::snt_probe,

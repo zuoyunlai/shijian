@@ -146,7 +146,7 @@ fn cold_start_keeps_rows_for_unreadable_files() {
     // bytes cannot be read as a note.
     std::fs::write(d.path().join(&rel), b"\xff\xfe\x00").unwrap();
 
-    let c = Core::open(d.path(), &idx).unwrap();
+    let mut c = Core::open(d.path(), &idx).unwrap();
     let listed = c.list();
     assert_eq!(listed.len(), 1, "an unreadable file must not look deleted");
     assert_eq!(listed[0].body, "visible while syncing");
@@ -168,7 +168,7 @@ fn unreadable_notes_directory_keeps_the_index() {
     std::fs::rename(&notes, d.path().join("notes-backup")).unwrap();
     std::fs::write(&notes, b"not a directory").unwrap();
 
-    let c = Core::open(d.path(), &idx).unwrap();
+    let mut c = Core::open(d.path(), &idx).unwrap();
     assert_eq!(c.list().len(), 1, "the last known index must survive");
     assert!(c.health().scan_error.is_some());
 }
@@ -186,7 +186,7 @@ fn missing_notes_directory_with_index_rows_keeps_the_index() {
     }
     std::fs::remove_dir_all(d.path().join("notes")).unwrap();
 
-    let c = Core::open(d.path(), &idx).unwrap();
+    let mut c = Core::open(d.path(), &idx).unwrap();
     assert_eq!(c.list().len(), 1);
     assert!(c.health().scan_error.is_some());
 }
@@ -1014,6 +1014,7 @@ fn unreadable_ciphertext_is_reported_instead_of_vanishing() {
 
     assert!(c.list().is_empty(), "an undecryptable row cannot be shown");
     assert_eq!(c.health().undecryptable, 1);
+    assert_eq!(c.health_snapshot().undecryptable, 1);
 }
 
 #[test]
@@ -2353,5 +2354,131 @@ fn decrypt_note_keeps_note_encrypted_when_an_attachment_fails() {
     assert!(
         c.store.load(&rec.rel_path).unwrap().encrypted,
         "附件失败时便签必须保持加密"
+    );
+}
+
+#[test]
+fn reconcile_applies_external_create_edit_and_delete_without_a_full_rebuild() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("old body".into()), None).unwrap();
+
+    // Another device edits the note while the app is running.
+    let store = NoteStore::new(d.path().to_path_buf());
+    let mut note = store.load(&rec.rel_path).unwrap();
+    note.body = "new body from sync".into();
+    note.updated = "2026-12-17T00:00:00.000Z".into();
+    store.save(&rec.rel_path, &note).unwrap();
+
+    c.reconcile_external_changes(&[c.store.abs_path(&rec.rel_path)]);
+    let listed = c.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].body, "new body from sync");
+    assert_eq!(c.search_limited("sync", 10).len(), 1);
+
+    // The same path disappearing is reconciled as a deletion.
+    std::fs::remove_file(d.path().join(&rec.rel_path)).unwrap();
+    c.reconcile_external_changes(&[c.store.abs_path(&rec.rel_path)]);
+    assert!(c.list().is_empty());
+    assert_eq!(c.health_snapshot().readable, 0);
+}
+
+#[test]
+fn reconcile_ignores_attachment_only_events() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("indexed body".into()), None).unwrap();
+
+    // The note changes on disk, but only an attachment event is reported.
+    let store = NoteStore::new(d.path().to_path_buf());
+    let mut note = store.load(&rec.rel_path).unwrap();
+    note.body = "external body".into();
+    store.save(&rec.rel_path, &note).unwrap();
+
+    c.reconcile_external_changes(&[d.path().join("attachments/note-id/img-1.png")]);
+    assert_eq!(
+        c.list()[0].body,
+        "indexed body",
+        "an attachment event must not rebuild the note index"
+    );
+
+    // The real note path then applies the edit incrementally.
+    c.reconcile_external_changes(&[c.store.abs_path(&rec.rel_path)]);
+    assert_eq!(c.list()[0].body, "external body");
+}
+
+#[test]
+fn reconcile_falls_back_to_a_full_scan_for_a_directory_event() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let store = NoteStore::new(d.path().to_path_buf());
+    let note = Note {
+        id: "EXT".into(),
+        created: "t".into(),
+        updated: "t".into(),
+        body: "from directory event".into(),
+        ..Default::default()
+    };
+    store.save("notes/EXT.md", &note).unwrap();
+
+    c.reconcile_external_changes(&[d.path().join("notes")]);
+    let listed = c.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].body, "from directory event");
+}
+
+#[test]
+fn reconcile_keeps_the_previous_row_when_a_changed_file_is_unreadable() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("keep me".into()), None).unwrap();
+
+    std::fs::write(d.path().join(&rec.rel_path), b"\xff\xfe").unwrap();
+    c.reconcile_external_changes(&[c.store.abs_path(&rec.rel_path)]);
+
+    let listed = c.list();
+    assert_eq!(listed.len(), 1, "an unreadable file must not look deleted");
+    assert_eq!(listed[0].body, "keep me");
+    let health = c.health_snapshot();
+    assert_eq!(health.skipped.len(), 1);
+    assert_eq!(health.total, 1);
+    assert_eq!(health.readable, 0);
+}
+
+#[test]
+fn health_snapshot_does_not_rescan_the_notes_directory() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.create(Some("one".into()), None).unwrap();
+    assert_eq!(c.health_snapshot().readable, 1);
+
+    // A broken file appears behind the index's back.
+    std::fs::write(d.path().join("notes/broken.md"), b"\xff").unwrap();
+    let snapshot = c.health_snapshot();
+    assert_eq!(snapshot.readable, 1);
+    assert!(
+        snapshot.skipped.is_empty(),
+        "the cached snapshot must not read the directory"
+    );
+
+    // An explicit fresh scan sees it, and the cache now remembers it.
+    assert_eq!(c.health().skipped.len(), 1);
+    assert_eq!(c.health_snapshot().skipped.len(), 1);
+}
+
+#[test]
+fn search_summaries_cap_the_preview_and_omit_the_full_body() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let needle = format!("needle {}", "x".repeat(700));
+    let rec = c.create(Some(needle), None).unwrap();
+
+    let hits = c.search_summaries("needle");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rel_path, rec.rel_path);
+    assert_eq!(hits[0].preview.chars().count(), 512);
+    assert!(
+        hits[0].note.body.is_empty(),
+        "a summary must not carry the full body"
     );
 }

@@ -52,6 +52,10 @@ impl Core {
         }
 
         let (loaded, skipped) = self.store.load_all();
+        self.skipped = skipped
+            .iter()
+            .map(|file| (file.rel_path.clone(), file.reason.clone()))
+            .collect();
         let acked_from_disk: HashSet<String> = loaded
             .iter()
             .filter(|file| file.note.duplicate_ack)
@@ -171,14 +175,85 @@ impl Core {
         self.populate_decrypted();
     }
 
+    /// Cached health for startup and ordinary refreshes: never touches note
+    /// files. Full rebuilds and incremental watcher reconciliation keep the
+    /// skipped list current; counts come from the index.
+    pub fn health_snapshot(&self) -> ScanHealthDto {
+        if !self.store.notes_dir_readable() {
+            return ScanHealthDto {
+                total: 0,
+                readable: 0,
+                skipped: Vec::new(),
+                index_error: self
+                    .index
+                    .try_count_notes()
+                    .err()
+                    .map(|err| err.to_string()),
+                scan_error: Some("便签目录暂时无法读取（可能被占用，或网盘尚未挂载到本机）".into()),
+                undecryptable: 0,
+            };
+        }
+        if !self.store.notes_dir_exists()
+            && self
+                .index
+                .try_count_notes()
+                .map(|count| count > 0)
+                .unwrap_or(false)
+        {
+            return ScanHealthDto {
+                total: 0,
+                readable: 0,
+                skipped: Vec::new(),
+                index_error: self
+                    .index
+                    .try_count_notes()
+                    .err()
+                    .map(|err| err.to_string()),
+                scan_error: Some("便签目录不存在（可能尚未挂载或被移动）；列表显示上次缓存".into()),
+                undecryptable: 0,
+            };
+        }
+        let skipped: Vec<SkippedFileDto> = self
+            .skipped
+            .iter()
+            .map(|(rel_path, reason)| SkippedFileDto {
+                rel_path: rel_path.clone(),
+                reason: reason.clone(),
+            })
+            .collect();
+        let (indexed, index_error) = match self.index.try_count_notes() {
+            Ok(count) => (count, None),
+            Err(err) => (0, Some(err.to_string())),
+        };
+        let preserved = skipped
+            .iter()
+            .filter(|file| self.index.contains(&file.rel_path))
+            .count();
+        let readable = indexed.saturating_sub(preserved);
+        let undecryptable = if self.vault.is_unlocked() {
+            self.index
+                .encrypted_paths()
+                .into_iter()
+                .filter(|rel| !self.decrypted.contains_key(rel))
+                .count()
+        } else {
+            0
+        };
+        ScanHealthDto {
+            total: readable + skipped.len(),
+            readable,
+            skipped,
+            index_error,
+            scan_error: None,
+            undecryptable,
+        }
+    }
+
     /// Re-reads every note file and reports what could not be read.
     ///
-    /// The store deliberately returns unreadable files instead of failing the
-    /// whole scan; without this the UI would show a short list and the user
-    /// would have no way to tell "deleted" from "not downloaded yet". A fresh
-    /// scan (rather than a cached list) keeps the answer current when a sync
-    /// client finishes downloading in the background.
-    pub fn health(&self) -> ScanHealthDto {
+    /// Explicit "retry" scans use this fresh path; ordinary refreshes read
+    /// [`Self::health_snapshot`] instead so they do not reread the library.
+    pub fn health(&mut self) -> ScanHealthDto {
         // The notes directory itself is unavailable: the list is the last
         // known index, not an empty library. Say so instead of reporting
         // "0 notes".
@@ -203,6 +278,10 @@ impl Core {
             };
         }
         let (loaded, skipped) = self.store.load_all();
+        self.skipped = skipped
+            .iter()
+            .map(|file| (file.rel_path.clone(), file.reason.clone()))
+            .collect();
         // A readable file can still fail to decrypt (corrupt ciphertext, a
         // mismatched vault). It used to disappear from the list silently.
         let undecryptable = if self.vault.is_unlocked() {
@@ -232,6 +311,80 @@ impl Core {
             index_error: self.index.try_list(1).err().map(|err| err.to_string()),
             scan_error: None,
             undecryptable,
+        }
+    }
+
+    /// Applies external file changes reported by the watcher without scanning
+    /// the whole library. Attachment/inbox-only events leave the index alone;
+    /// directory events fall back to a full rebuild.
+    pub fn reconcile_external_changes(&mut self, paths: &[PathBuf]) {
+        let mut rels = Vec::new();
+        let mut rescan = false;
+        for path in paths {
+            match self.store.classify_watch_path(path) {
+                WatchPath::Note(rel) => rels.push(rel),
+                WatchPath::Unrelated => {}
+                WatchPath::Rescan => rescan = true,
+            }
+        }
+        if rescan {
+            self.rebuild_index();
+            return;
+        }
+        if rels.is_empty() {
+            return;
+        }
+        if !self.store.notes_dir_readable()
+            || (!self.store.notes_dir_exists()
+                && self
+                    .index
+                    .try_count_notes()
+                    .map(|count| count > 0)
+                    .unwrap_or(false))
+        {
+            return;
+        }
+        rels.sort();
+        rels.dedup();
+        for rel in rels {
+            self.reconcile_one(&rel);
+        }
+    }
+
+    fn reconcile_one(&mut self, rel: &str) {
+        let path = self.store.abs_path(rel);
+        match self.store.load(rel) {
+            Ok(note) => {
+                self.skipped.remove(rel);
+                if note.duplicate_ack {
+                    self.acked.insert(rel.to_owned());
+                } else {
+                    self.acked.remove(rel);
+                }
+                self.upsert(rel, &note);
+                self.cache_decrypted(rel, &note);
+            }
+            Err(err) => {
+                if path.exists() {
+                    // An unreadable file keeps its previous row (cloud
+                    // placeholder / transient IO error), just like a rebuild.
+                    self.skipped.insert(rel.to_owned(), err.to_string());
+                } else {
+                    self.skipped.remove(rel);
+                    if self.index.contains(rel) {
+                        let had_body = self.index.row_has_body(rel);
+                        if !self.index.remove(rel) {
+                            self.rebuild_index();
+                            return;
+                        }
+                        if had_body {
+                            self.index.checkpoint_truncate();
+                        }
+                    }
+                    self.acked.remove(rel);
+                    self.decrypted.remove(rel);
+                }
+            }
         }
     }
 
@@ -285,8 +438,9 @@ impl Core {
             self.index.remove_vector(rel);
         }
         // A row that still holds this note's plaintext leaves the text in the
-        // WAL after the masking write; flush it once the note became a secret.
-        let had_body = withheld && self.index.row_has_body(rel);
+        // WAL after the masking write; flush it once the note became encrypted
+        // or was filed as a secret.
+        let had_body = (note.encrypted || withheld) && self.index.row_has_body(rel);
         let ok = if note.encrypted {
             // The index keeps the *ciphertext* (`body_enc`) and leaves the text
             // columns empty, so nothing readable lands in SQLite while an

@@ -158,6 +158,16 @@ impl From<NoteParseError> for StoreError {
     }
 }
 
+/// How a filesystem-watcher path should be reconciled against the index.
+pub(crate) enum WatchPath {
+    /// A direct `notes/*.md` child that can be reconciled on its own.
+    Note(String),
+    /// Not a note (attachments, inbox, unrelated files): leave the index alone.
+    Unrelated,
+    /// A directory or nested path whose changed children are unknown.
+    Rescan,
+}
+
 /// File-backed note store rooted at a data directory:
 /// `notes/` for note files, `attachments/{id}/` for per-note attachments, `.trash/` for deleted notes.
 #[derive(Clone, Debug)]
@@ -244,6 +254,36 @@ impl NoteStore {
     pub fn abs_path(&self, rel: &str) -> PathBuf {
         self.resolve_note_path(rel)
             .unwrap_or_else(|_| self.notes_dir().join("invalid.md"))
+    }
+
+    /// What a filesystem-watcher path means to the note index.
+    pub(crate) fn classify_watch_path(&self, path: &Path) -> WatchPath {
+        let notes = self.notes_dir();
+        let canonical_notes = std::fs::canonicalize(&notes).unwrap_or_else(|_| notes.clone());
+        let canonical_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if path == notes || canonical_path == canonical_notes || path.is_dir() {
+            return WatchPath::Rescan;
+        }
+        let Some(parent) = path.parent() else {
+            return WatchPath::Unrelated;
+        };
+        let canonical_parent =
+            std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        if parent == notes || canonical_parent == canonical_notes {
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                return WatchPath::Unrelated;
+            };
+            if name.ends_with(".md") && is_safe_note_filename(name) {
+                return WatchPath::Note(format!("{NOTES_DIR}/{name}"));
+            }
+            return WatchPath::Unrelated;
+        }
+        // A nested path or directory event inside notes/ cannot be mapped to
+        // one flat note file; fall back to a full reconciliation.
+        if path.starts_with(&notes) || canonical_parent.starts_with(&canonical_notes) {
+            return WatchPath::Rescan;
+        }
+        WatchPath::Unrelated
     }
 
     /// Resolves a store-relative note path strictly within `notes/<file>.md`.

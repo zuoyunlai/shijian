@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { loadMoreNotes, loadNotes, loadReviewDigest } from "./stores.svelte";
+import {
+  loadMoreNotes,
+  loadNotes,
+  loadReviewDigest,
+  refreshHealth,
+  refreshNotes,
+  search,
+} from "./stores.svelte";
 import { store } from "./store-state.svelte";
 import type { NotePage, NoteSummary } from "./ipc";
 
@@ -8,12 +15,20 @@ const mocks = vi.hoisted(() => ({
   listNotePage: vi.fn<(offset: number, limit: number) => Promise<NotePage>>(),
   getNote: vi.fn<(relPath: string) => Promise<unknown>>(),
   reviewDigest: vi.fn<() => Promise<unknown>>(),
+  healthSnapshot: vi.fn<() => Promise<unknown>>(),
+  scanHealth: vi.fn<() => Promise<unknown>>(),
+  searchNotes: vi.fn<(query: string) => Promise<NoteSummary[]>>(),
+  semanticSearch: vi.fn<(query: string, limit: number) => Promise<unknown[]>>(),
 }));
 
 vi.mock("#lib/ipc.ts", () => ({
   listNotePage: mocks.listNotePage,
   getNote: mocks.getNote,
   reviewDigest: mocks.reviewDigest,
+  healthSnapshot: mocks.healthSnapshot,
+  scanHealth: mocks.scanHealth,
+  searchNotes: mocks.searchNotes,
+  semanticSearch: mocks.semanticSearch,
 }));
 
 // Keep translated error text predictable; these tests never assert on it.
@@ -164,5 +179,62 @@ describe("review digest loading", () => {
     expect(mocks.reviewDigest).toHaveBeenCalledTimes(2);
     expect(store.reviewError).toBe(false);
     expect(store.review).not.toBeNull();
+  });
+});
+
+describe("health refresh and search payloads", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    store.health = null;
+    store.notes = [];
+    store.notesTotal = 0;
+    store.query = "";
+    store.loading = false;
+    store.loadingMore = false;
+    store.editingPath = null;
+    store.editingRecord = null;
+    store.searchResults = null;
+    store.semanticUsed = false;
+    store.ai.status = null;
+  });
+
+  it("refreshNotes reads the cached health snapshot instead of rescanning every note", async () => {
+    mocks.listNotePage.mockResolvedValueOnce({ items: [], total: 0 });
+    mocks.healthSnapshot.mockResolvedValueOnce({
+      total: 0,
+      readable: 0,
+      skipped: [],
+      indexError: null,
+      scanError: null,
+      undecryptable: 0,
+    });
+    mocks.scanHealth.mockResolvedValue({
+      total: 0,
+      readable: 0,
+      skipped: [],
+      indexError: null,
+      scanError: null,
+      undecryptable: 0,
+    });
+
+    await refreshNotes();
+    expect(mocks.healthSnapshot).toHaveBeenCalledTimes(1);
+    expect(mocks.scanHealth).not.toHaveBeenCalled();
+
+    // Only an explicit retry asks the backend to read every file again.
+    await refreshHealth(true);
+    expect(mocks.scanHealth).toHaveBeenCalledTimes(1);
+  });
+
+  it("search stores backend summaries directly without expecting full bodies", async () => {
+    const hit = summary("notes/a.md", "2026-12-17T10:00:00.000Z");
+    hit.preview = "x".repeat(512);
+    mocks.searchNotes.mockResolvedValueOnce([hit]);
+    mocks.semanticSearch.mockResolvedValueOnce([]);
+
+    await search("hello");
+
+    expect(store.searchResults).toEqual([hit]);
+    expect(mocks.semanticSearch).toHaveBeenCalledWith("hello", 20);
   });
 });

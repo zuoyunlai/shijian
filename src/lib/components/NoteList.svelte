@@ -229,7 +229,7 @@
   async function retryHealth(): Promise<void> {
     retryingHealth = true;
     try {
-      await refreshHealth();
+      await refreshHealth(true);
     } finally {
       retryingHealth = false;
     }

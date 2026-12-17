@@ -115,6 +115,11 @@ impl Core {
             .filter(|path| path.is_file() && is_inbox_candidate(path))
             .collect();
         files.sort();
+        if files.is_empty() {
+            // Nothing to import: do not read and parse the whole library just
+            // to discover that there is no identity to check yet.
+            return report;
+        }
 
         // Existing identities and import keys are collected once. A sweep may
         // import several files, so the sets grow as we go and a collision

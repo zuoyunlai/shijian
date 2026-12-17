@@ -1,7 +1,7 @@
 // Core service: all business logic above the Tauri command layer, testable
 // without Tauri. Commands in `commands.rs` are thin wrappers around this.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ use crate::classify::classify;
 use crate::dedup::{content_hash, normalize_body};
 use crate::index::{DuplicateGroup, Index, IndexedNote};
 use crate::note::{Note, NoteCrypto};
-use crate::store::{NoteStore, TrashEntry, is_safe_id};
+use crate::store::{NoteStore, TrashEntry, WatchPath, is_safe_id};
 use crate::vault::Vault;
 use crate::vault::crypto::VaultError;
 
@@ -275,6 +275,10 @@ pub struct Core {
     self_writes: HashMap<PathBuf, Instant>,
     /// Template for newly created note file names (see `core/notes.rs`).
     filename_template: String,
+    /// Files that existed on the last scan but could not be read, keyed by
+    /// relative path. Maintained by full rebuilds and incremental watcher
+    /// reconciliation so a health snapshot never has to reread every note.
+    skipped: BTreeMap<String, String>,
 }
 
 impl From<TrashEntry> for TrashEntryDto {

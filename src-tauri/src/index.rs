@@ -913,9 +913,43 @@ impl Index {
 
     /// Number of notes currently in the index.
     pub fn count_notes(&self) -> usize {
+        self.try_count_notes().unwrap_or(0)
+    }
+
+    /// Fallible count so health reporting can distinguish an empty library
+    /// from an unreadable index.
+    pub fn try_count_notes(&self) -> rusqlite::Result<usize> {
         self.conn
             .query_row("SELECT COUNT(*) FROM notes", [], |row| row.get::<_, i64>(0))
-            .unwrap_or(0) as usize
+            .map(|count| count as usize)
+    }
+
+    /// Whether a row for `rel` exists. Used by health snapshots to tell a
+    /// preserved unreadable row apart from a missing file.
+    pub fn contains(&self, rel: &str) -> bool {
+        self.conn
+            .query_row("SELECT 1 FROM notes WHERE path = ?1", params![rel], |_| {
+                Ok(())
+            })
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    /// Paths of encrypted rows without loading their ciphertext. An unlocked
+    /// session counts those missing from its decrypted cache as undecryptable.
+    pub fn encrypted_paths(&self) -> Vec<String> {
+        let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT path FROM notes WHERE encrypted = 1")
+        else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
+            return Vec::new();
+        };
+        rows.filter_map(Result::ok).collect()
     }
 
     /// 全库高频标签词表，供采集理解优先复用已有标签。
