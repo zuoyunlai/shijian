@@ -2,7 +2,7 @@
   import { onMount, tick } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { duplicateGroups, getNote } from "#lib/ipc.ts";
-  import type { DuplicateGroup, IndexedNote, Note } from "#lib/ipc.ts";
+  import type { DuplicateGroup, DuplicateNote } from "#lib/ipc.ts";
   import { deleteNote } from "#lib/stores.svelte.ts";
   import { diffLines } from "#lib/diff.ts";
   import { groupKindLabel } from "#lib/dup.ts";
@@ -55,12 +55,12 @@
     void refresh();
   });
 
-  function timeOf(note: IndexedNote): number {
-    const time = Date.parse(note.note.updated);
+  function timeOf(note: DuplicateNote): number {
+    const time = Date.parse(note.updated);
     return Number.isNaN(time) ? 0 : time;
   }
 
-  function sourceOf(note: Note): string {
+  function sourceOf(note: DuplicateNote): string {
     const title = note.sourceTitle?.trim();
     if (title) return title;
 
@@ -82,8 +82,8 @@
   }
 
   /** Source label, else the file name so copied variants are distinguishable. */
-  function labelOf(note: IndexedNote): string {
-    return sourceOf(note.note) || fileName(note.relPath);
+  function labelOf(note: DuplicateNote): string {
+    return sourceOf(note) || fileName(note.relPath);
   }
 
   /** Trash every given note, then re-read the groups from the backend. */
@@ -265,7 +265,7 @@
                         >{labelOf(note)}</span
                       >
                       <span class="note-time"
-                        >{formatCardTime(note.note.updated, new Date())}</span
+                        >{formatCardTime(note.updated, new Date())}</span
                       >
                     </span>
                   </label>

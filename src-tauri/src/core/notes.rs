@@ -252,7 +252,7 @@ impl Core {
         let total = self.index.count_notes();
         let items = self
             .index
-            .list_page(limit, offset)
+            .list_page(limit, offset, SUMMARY_PREVIEW_CHARS)
             .into_iter()
             .map(|indexed| self.summary_from_indexed(indexed))
             .collect();
@@ -262,35 +262,46 @@ impl Core {
     fn summary_from_indexed(&self, indexed: IndexedNote) -> NoteSummary {
         let IndexedNote {
             rel_path,
-            note,
+            mut note,
             category,
             ..
         } = indexed;
         let encrypted = note.encrypted;
         let locked = encrypted && !self.vault.is_unlocked();
-        let plain = if encrypted {
+        let (preview, image_name) = if encrypted {
             if locked {
-                String::new()
+                (String::new(), None)
             } else {
-                self.decrypted
+                let plain = self
+                    .decrypted
                     .get(&rel_path)
                     .map(|body| body.as_str())
-                    .unwrap_or("")
-                    .to_owned()
+                    .unwrap_or("");
+                (
+                    plain.chars().take(SUMMARY_PREVIEW_CHARS).collect(),
+                    first_attachment_image(plain),
+                )
             }
         } else if body_withheld(&note, &category) {
             // The body is deliberately absent from the index; the card still
             // shows the note as the file has it (the file is the truth, and
             // only a handful of rows per page take this path).
-            self.store
+            let plain = self
+                .store
                 .load(&rel_path)
                 .map(|loaded| loaded.body)
-                .unwrap_or_default()
+                .unwrap_or_default();
+            (
+                plain.chars().take(SUMMARY_PREVIEW_CHARS).collect(),
+                first_attachment_image(&plain),
+            )
         } else {
-            note.body.clone()
+            // SQL already truncated the body to the preview budget.
+            let preview = note.body.clone();
+            let image_name = first_attachment_image(&note.body);
+            (preview, image_name)
         };
-        let preview: String = plain.chars().take(SUMMARY_PREVIEW_CHARS).collect();
-        let image_name = first_attachment_image(&plain);
+        note.body.clear();
         NoteSummary {
             rel_path,
             note,

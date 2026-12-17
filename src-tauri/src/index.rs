@@ -177,6 +177,18 @@ pub struct IndexedNote {
     pub content_hash: String,
 }
 
+/// One row inside a duplicate group: just the metadata the cleanup screen
+/// uses. Bodies are fetched on demand when the user opens a comparison.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateNote {
+    pub rel_path: String,
+    pub updated: String,
+    pub source_title: Option<String>,
+    pub source_url: Option<String>,
+    pub source_app: Option<String>,
+}
+
 /// A set of notes sharing a key: `kind == "content"` groups by `content_hash`,
 /// `kind == "conflict"` groups by front-matter `id`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -184,7 +196,7 @@ pub struct IndexedNote {
 pub struct DuplicateGroup {
     pub kind: String,
     pub key: String,
-    pub notes: Vec<IndexedNote>,
+    pub notes: Vec<DuplicateNote>,
 }
 
 /// SQLite-backed note index with an FTS5 trigram table for search.
@@ -395,6 +407,54 @@ impl Index {
         tx.commit()?;
         *self.tag_vocab.borrow_mut() = None;
         Ok(())
+    }
+
+    /// Updates non-content metadata for an existing row without touching the
+    /// body columns or the FTS table. `source_title` is intentionally not
+    /// updated here because it lives in the FTS index; callers only use this
+    /// path when the title and body are unchanged. Returns `false` when the
+    /// row is missing or the write failed so callers can fall back to upsert.
+    pub fn update_metadata(&self, rel: &str, note: &Note, category: &str) -> bool {
+        match self.try_update_metadata(rel, note, category) {
+            Ok(changed) => changed,
+            Err(e) => {
+                eprintln!("索引元数据更新失败: {e}");
+                false
+            }
+        }
+    }
+
+    fn try_update_metadata(
+        &self,
+        rel: &str,
+        note: &Note,
+        category: &str,
+    ) -> rusqlite::Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE notes SET updated = ?2, source_url = ?3, source_app = ?4, color = ?5, \
+             pinned = ?6, secret = ?7, category = ?8, excerpt = ?9, \
+             category_override = ?10, tags = ?11 \
+             WHERE path = ?1",
+            params![
+                rel,
+                note.updated,
+                note.source_url,
+                note.source_app,
+                note.color,
+                note.pinned,
+                note.secret,
+                category,
+                note.excerpt,
+                note.category_override,
+                tags_json(&note.tags)
+            ],
+        )?;
+        if changed == 1 {
+            *self.tag_vocab.borrow_mut() = None;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     /// Removes one note and its FTS row. Returns `false` when the write
@@ -1003,13 +1063,18 @@ impl Index {
     }
 
     /// A stable page of notes for the list screen: newest first, path tiebreak.
-    pub fn list_page(&self, limit: usize, offset: usize) -> Vec<IndexedNote> {
+    ///
+    /// Only the first `preview_chars` characters of the body are read from
+    /// SQLite: this row feeds the card summary, never the editor. Callers that
+    /// need a full body use [`Self::get`] or [`Self::list_all`].
+    pub fn list_page(&self, limit: usize, offset: usize, preview_chars: usize) -> Vec<IndexedNote> {
         self.query_notes(
-            &format!(
-                "SELECT {SELECT_COLUMNS} FROM notes n \
-                 ORDER BY n.updated DESC, n.path ASC LIMIT ?1 OFFSET ?2"
-            ),
-            params![limit as i64, offset as i64],
+            "SELECT n.path, n.id, n.created, n.updated, n.source_url, n.source_title, \
+                    n.source_app, n.color, n.pinned, n.secret, substr(n.body, 1, ?3) AS body, \
+                    '' AS norm_body, n.content_hash, n.category, n.encrypted, n.excerpt, \
+                    n.category_override, n.tags \
+             FROM notes n ORDER BY n.updated DESC, n.path ASC LIMIT ?1 OFFSET ?2",
+            params![limit as i64, offset as i64, preview_chars as i64],
         )
     }
 
@@ -1413,7 +1478,7 @@ impl Index {
         // Empty bodies are skipped: several blank notes share the empty hash,
         // but "you have four notes with nothing in them" is noise, not a
         // duplicate group worth reviewing.
-        self.group_by("content_hash", "content", "AND norm_body <> ''")
+        self.group_by("content_hash", "content", "AND n.norm_body <> ''")
     }
 
     fn group_by(&self, column: &str, kind: &str, filter: &str) -> Vec<DuplicateGroup> {
@@ -1430,33 +1495,47 @@ impl Index {
         kind: &str,
         filter: &str,
     ) -> rusqlite::Result<Vec<DuplicateGroup>> {
-        let key_sql = format!(
-            "SELECT {column} FROM notes WHERE 1=1 {filter} \
-             GROUP BY {column} HAVING COUNT(*) >= 2 ORDER BY {column}"
+        let key_expr = match column {
+            "id" => "n.id",
+            "content_hash" => "n.content_hash",
+            _ => return Ok(Vec::new()),
+        };
+        // One window-function query returns every duplicate row grouped and
+        // ordered by the same key; the old N+1 per-group queries scaled with
+        // the number of groups.
+        let sql = format!(
+            "SELECT path, updated, source_title, source_url, source_app, {column} \
+             FROM ( \
+               SELECT n.path, n.updated, n.source_title, n.source_url, n.source_app, \
+                      {key_expr} AS {column}, \
+                      COUNT(*) OVER (PARTITION BY {key_expr}) AS group_count \
+               FROM notes n WHERE 1=1 {filter} \
+             ) WHERE group_count >= 2 \
+             ORDER BY {column} ASC, path ASC"
         );
-        let mut stmt = self.conn.prepare(&key_sql)?;
-        let keys: Vec<String> = stmt
-            .query_map([], |row| row.get(0))?
-            .filter_map(Result::ok)
-            .collect();
-
-        let mut groups = Vec::new();
-        for key in keys {
-            // One unreadable group is skipped; the rest stay usable.
-            let Ok(notes) = self.try_query_notes(
-                &format!(
-                    "SELECT {SELECT_COLUMNS} FROM notes n \
-                     WHERE n.{column} = ?1 {filter} ORDER BY n.path ASC"
-                ),
-                params![key],
-            ) else {
-                continue;
-            };
-            groups.push(DuplicateGroup {
-                kind: kind.to_owned(),
-                key,
-                notes,
-            });
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut rows = stmt.query([])?;
+        let mut groups: Vec<DuplicateGroup> = Vec::new();
+        let mut current: Option<String> = None;
+        while let Some(row) = rows.next()? {
+            let key: String = row.get(5)?;
+            if current.as_deref() != Some(key.as_str()) {
+                groups.push(DuplicateGroup {
+                    kind: kind.to_owned(),
+                    key: key.clone(),
+                    notes: Vec::new(),
+                });
+                current = Some(key);
+            }
+            if let Some(group) = groups.last_mut() {
+                group.notes.push(DuplicateNote {
+                    rel_path: row.get(0)?,
+                    updated: row.get(1)?,
+                    source_title: row.get(2)?,
+                    source_url: row.get(3)?,
+                    source_app: row.get(4)?,
+                });
+            }
         }
         Ok(groups)
     }
@@ -1851,6 +1930,22 @@ mod tests {
         assert_eq!(idx.search("%", 20).len(), 1);
         assert_eq!(idx.search("_", 20).len(), 1);
         assert_eq!(idx.search("zzz", 20).len(), 0);
+    }
+
+    #[test]
+    fn list_page_truncates_bodies_in_sql_to_the_requested_preview() {
+        let idx = Index::open_in_memory().unwrap();
+        let body = "界".repeat(500);
+        idx.upsert(
+            "notes/long.md",
+            &mk("notes/long.md", "01JLONG", "t", &body),
+            "note",
+            &body,
+            "h-long",
+        );
+        let listed = idx.list_page(10, 0, 64);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].note.body.chars().count(), 64);
     }
 
     #[test]

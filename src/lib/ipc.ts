@@ -225,11 +225,13 @@ export interface TrashEntry {
   note: Note | null;
 }
 
-export interface IndexedNote {
+/** One row in a duplicate group: metadata only; bodies are fetched on demand. */
+export interface DuplicateNote {
   relPath: string;
-  note: Note;
-  category: string;
-  contentHash: string;
+  updated: string;
+  sourceTitle?: string | null;
+  sourceUrl?: string | null;
+  sourceApp?: string | null;
 }
 
 /** One retained version of a note, captured before a body edit. */
@@ -256,7 +258,7 @@ export interface NoteVersionContent {
 export interface DuplicateGroup {
   kind: string;
   key: string;
-  notes: IndexedNote[];
+  notes: DuplicateNote[];
 }
 
 /** `"light" | "dark" | "system"`; system follows the OS color scheme. */

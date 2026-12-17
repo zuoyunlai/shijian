@@ -2482,3 +2482,187 @@ fn search_summaries_cap_the_preview_and_omit_the_full_body() {
         "a summary must not carry the full body"
     );
 }
+
+#[test]
+fn metadata_only_save_keeps_fts_row_in_place() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("searchable body".into()), None).unwrap();
+    // Keep another FTS row so a delete + reinsert cannot silently reuse rowid 1.
+    c.create(Some("anchor note".into()), None).unwrap();
+    let index_path = d.path().join("index.sqlite");
+    let rowid = |rel: &str| -> i64 {
+        rusqlite::Connection::open(&index_path)
+            .unwrap()
+            .query_row(
+                "SELECT rowid FROM notes_fts WHERE path = ?1",
+                [rel],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+
+    let before = rowid(&rec.rel_path);
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            color: Some("blue".into()),
+            pinned: Some(true),
+            tags: Some(vec!["整理".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        rowid(&rec.rel_path),
+        before,
+        "a metadata-only save must not delete and reinsert the FTS row"
+    );
+    let listed = c.list_page(0, 10);
+    assert_eq!(listed.items[0].note.color.as_deref(), Some("blue"));
+    assert!(listed.items[0].note.pinned);
+    assert_eq!(listed.items[0].note.tags, vec!["整理"]);
+    assert_eq!(c.search_limited("searchable", 10).len(), 1);
+
+    // Keep another row at a higher rowid so a full rewrite cannot reuse ours.
+    c.create(Some("anchor two".into()), None).unwrap();
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            source_title: Some("new title".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let after_title = rowid(&rec.rel_path);
+    assert_ne!(
+        after_title, before,
+        "a title change must refresh the FTS row"
+    );
+    assert_eq!(c.search_limited("new title", 10).len(), 1);
+
+    c.create(Some("anchor three".into()), None).unwrap();
+    c.ack(&rec.rel_path);
+    assert_eq!(
+        rowid(&rec.rel_path),
+        after_title,
+        "ack only changes front matter and must not rewrite the FTS row"
+    );
+
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            body: Some("changed body".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_ne!(
+        rowid(&rec.rel_path),
+        after_title,
+        "a body change must refresh the FTS row"
+    );
+    assert_eq!(c.search_limited("changed", 10).len(), 1);
+}
+
+#[test]
+fn duplicate_groups_serialize_flat_metadata_without_bodies() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.create(Some("same long body".into()), None).unwrap();
+    c.create(Some("same long body".into()), None).unwrap();
+
+    let groups = c.duplicates();
+    assert_eq!(groups.len(), 1);
+    let value = serde_json::to_value(&groups).unwrap();
+    let note = &value[0]["notes"][0];
+    assert!(note.get("relPath").is_some());
+    assert!(note.get("updated").is_some());
+    assert!(note.get("sourceTitle").is_some() || note["sourceTitle"].is_null());
+    assert!(
+        note.get("note").is_none(),
+        "duplicate rows must not carry the nested note object"
+    );
+    assert!(note.get("contentHash").is_none());
+    assert!(note.get("body").is_none());
+}
+
+#[test]
+fn metadata_save_on_an_encrypted_note_keeps_preview_search_and_cache() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("pw").unwrap();
+    let rec = c.create(Some("secret searchable".into()), None).unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            color: Some("blue".into()),
+            tags: Some(vec!["钥匙".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let page = c.list_page(0, 10);
+    let item = page
+        .items
+        .iter()
+        .find(|i| i.rel_path == rec.rel_path)
+        .unwrap();
+    assert_eq!(item.preview, "secret searchable");
+    assert_eq!(item.note.color.as_deref(), Some("blue"));
+    assert_eq!(item.note.tags, vec!["钥匙"]);
+    assert_eq!(c.search_limited("searchable", 10).len(), 1);
+
+    // A body edit still re-encrypts and refreshes the unlocked preview/cache.
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            body: Some("new secret body".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let stored = c.store.load(&rec.rel_path).unwrap();
+    assert!(stored.encrypted);
+    assert_ne!(stored.body, "new secret body");
+    let page = c.list_page(0, 10);
+    let item = page
+        .items
+        .iter()
+        .find(|i| i.rel_path == rec.rel_path)
+        .unwrap();
+    assert_eq!(item.preview, "new secret body");
+    assert_eq!(c.search_limited("new secret", 10).len(), 1);
+}
+
+#[test]
+fn encrypted_same_body_save_keeps_index_ciphertext_in_sync() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("pw").unwrap();
+    let rec = c.create(Some("same secret".into()), None).unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            body: Some("same secret".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let file = c.store.load(&rec.rel_path).unwrap();
+    let row = c
+        .index
+        .encrypted_rows()
+        .into_iter()
+        .find(|row| row.rel_path == rec.rel_path)
+        .expect("encrypted index row");
+    assert_eq!(row.ciphertext, file.body);
+    assert_eq!(row.nonce, file.crypto.unwrap().nonce);
+    assert_eq!(c.search_limited("same secret", 10).len(), 1);
+}

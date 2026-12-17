@@ -18,10 +18,17 @@ impl Core {
             anyhow::bail!("保险箱已锁定");
         }
 
+        // Decrypt an encrypted note once for empty-body detection, change
+        // detection, optimistic concurrency and the duplicate check.
+        let old_plain: Option<Zeroizing<String>> = if note.encrypted {
+            self.decrypt_note_body(&note).ok()
+        } else {
+            None
+        };
         let prev_empty = if note.encrypted {
-            self.decrypt_note_body(&note)
-                .map(|t| t.trim().is_empty())
-                .unwrap_or(false)
+            old_plain
+                .as_ref()
+                .is_some_and(|text| text.trim().is_empty())
         } else {
             note.body.trim().is_empty()
         };
@@ -51,49 +58,55 @@ impl Core {
             });
         }
 
+        let old_title = note.source_title.clone();
+        let was_encrypted = note.encrypted;
+        let old_withheld = {
+            let category = effective_category(&note);
+            body_withheld(&note, category)
+        };
+
         // A body change may tick open tasks. Record only the count (path +
         // timestamp), never the task text, so encrypted notes stay private.
-        // The stored plaintext is computed once: change detection below needs
-        // the same value.
-        let previous: Option<String> = if note.encrypted {
-            self.decrypt_note_body(&note)
-                .ok()
-                .map(|text| text.to_string())
-        } else {
-            Some(note.body.clone())
-        };
-        let body_changed = match (body_update.as_deref(), previous.as_deref()) {
-            (Some(next), Some(old)) => next != old,
-            // A body write we cannot compare against (an encrypted note that no
-            // longer decrypts): keep a copy rather than assume nothing changed.
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-        // 乐观并发校验（#1）：前端带回打开时看到的正文指纹。对不上说明磁盘上
-        // 的正文已被外部（网盘同步、另一个编辑器）改过，此时把旧正文写回去
-        // 就是静默覆盖，所以明确报冲突，让用户重新打开后再决定。
-        if let (Some(base), Some(current)) = (patch.base_body_hash.as_deref(), previous.as_deref())
-            && body_update.is_some()
-            && crate::dedup::content_hash(current) != base
-        {
-            anyhow::bail!("便签在打开后已被外部修改，请重新打开后再保存");
-        }
-        let newly_completed = if body_update.is_some() {
-            previous
-                .as_deref()
-                .zip(body_update.as_deref())
-                .map_or(0, |(old, new)| {
-                    super::review::count_newly_completed(old, new)
-                })
-        } else {
-            0
+        let (body_changed, newly_completed) = {
+            let previous: Option<&str> = if note.encrypted {
+                old_plain.as_ref().map(|text| text.as_str())
+            } else {
+                Some(note.body.as_str())
+            };
+            let body_changed = match (body_update.as_deref(), previous) {
+                (Some(next), Some(old)) => next != old,
+                // A body write we cannot compare against (an encrypted note
+                // that no longer decrypts): keep a copy rather than assume
+                // nothing changed.
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            // 乐观并发校验（#1）：前端带回打开时看到的正文指纹。对不上说明
+            // 磁盘上的正文已被外部（网盘同步、另一个编辑器）改过，此时把旧
+            // 正文写回去就是静默覆盖，所以明确报冲突，让用户重新打开后再决定。
+            if let (Some(base), Some(current)) = (patch.base_body_hash.as_deref(), previous)
+                && body_update.is_some()
+                && crate::dedup::content_hash(current) != base
+            {
+                anyhow::bail!("便签在打开后已被外部修改，请重新打开后再保存");
+            }
+            let newly_completed = if body_update.is_some() {
+                previous
+                    .zip(body_update.as_deref())
+                    .map_or(0, |(old, new)| {
+                        super::review::count_newly_completed(old, new)
+                    })
+            } else {
+                0
+            };
+            (body_changed, newly_completed)
         };
 
         // The plaintext of the new body, when encrypted notes need a re-wrap.
-        let mut plaintext: Option<String> = None;
+        let mut plaintext: Option<Zeroizing<String>> = None;
         if let Some(new_body) = body_update {
             if note.encrypted {
-                plaintext = Some(new_body);
+                plaintext = Some(Zeroizing::new(new_body));
             } else {
                 note.body = new_body;
             }
@@ -137,7 +150,7 @@ impl Core {
         if let Some(text) = &plaintext {
             let (nonce, ciphertext) = self
                 .vault
-                .encrypt_text(&note_aad_v2(&note.id), text)
+                .encrypt_text(&note_aad_v2(&note.id), text.as_str())
                 .map_err(|err| anyhow::anyhow!("加密便签失败：{err}"))?;
             note.crypto = Some(NoteCrypto {
                 alg: NOTE_CRYPTO_ALG.into(),
@@ -146,6 +159,17 @@ impl Core {
             });
             note.body = ciphertext;
         }
+        let new_withheld = {
+            let category = effective_category(&note);
+            body_withheld(&note, category)
+        };
+        // Only a save that leaves the body, title, encryption state and
+        // withholding state untouched can skip the FTS/body rewrite.
+        let metadata_only = !body_changed
+            && plaintext.is_none()
+            && note.source_title == old_title
+            && note.encrypted == was_encrypted
+            && new_withheld == old_withheld;
 
         // Keep the version that is about to be replaced. Metadata-only edits
         // (colour, pin, category) leave the body alone and are not versioned:
@@ -159,12 +183,18 @@ impl Core {
             .with_context(|| format!("write note {rel}"))?;
         let written = self.store.abs_path(rel);
         self.record_write(written);
-        self.upsert(rel, &note);
+        if metadata_only {
+            let category = effective_category(&note);
+            if !self.index.update_metadata(rel, &note, category) {
+                self.upsert(rel, &note);
+            }
+        } else {
+            self.upsert(rel, &note);
+        }
         if newly_completed > 0 {
             self.index
                 .record_todo_completions(rel, newly_completed, &note.updated);
         }
-        self.cache_decrypted(rel, &note);
 
         let duplicate = if body_empty || self.acked.contains(rel) {
             None
@@ -172,6 +202,20 @@ impl Core {
             let hash = content_hash(plaintext.as_deref().unwrap_or(&note.body));
             self.find_duplicate(rel, &hash)
         };
+
+        // The encrypted plaintext is already in hand: do not decrypt the
+        // ciphertext a second time just to refresh the unlock-session cache.
+        if let Some(text) = plaintext {
+            self.decrypted.insert(rel.to_owned(), text);
+        } else if !note.encrypted {
+            self.decrypted.remove(rel);
+        } else if !self.decrypted.contains_key(rel) {
+            if let Some(text) = old_plain {
+                self.decrypted.insert(rel.to_owned(), text);
+            } else {
+                self.cache_decrypted(rel, &note);
+            }
+        }
 
         Ok(SaveResult {
             record: self.record(rel.to_owned(), note)?,
@@ -195,7 +239,9 @@ impl Core {
             Ok(()) => {
                 let written = self.store.abs_path(rel);
                 self.record_write(written);
-                self.upsert(rel, &note);
+                // `duplicate_ack` is front-matter-only; the index stores no
+                // column for it, so rewriting the row and FTS table here was
+                // pure write amplification.
             }
             Err(err) => eprintln!("保存重复确认失败 {rel}: {err}"),
         }

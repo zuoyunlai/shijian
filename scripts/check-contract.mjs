@@ -79,6 +79,7 @@ function rustFields(source, name) {
 
 const ipc = readFileSync(join(root, "src/lib/ipc.ts"), "utf8");
 const noteRs = readFileSync(join(root, "src-tauri/src/note.rs"), "utf8");
+const indexRs = readFileSync(join(root, "src-tauri/src/index.rs"), "utf8");
 // `core` is a directory module; the DTOs live in its `mod.rs`.
 const coreRs = readFileSync(join(root, "src-tauri/src/core/mod.rs"), "utf8");
 const aiCommands = readFileSync(
@@ -139,6 +140,8 @@ const pairs = [
   { name: "WeeklySource", source: reviewRs },
   { name: "ReviewHistoryEntry", source: reviewRs },
   { name: "LanStatus", source: lanRs },
+  { name: "DuplicateNote", source: indexRs },
+  { name: "DuplicateGroup", source: indexRs },
 ];
 
 let failures = 0;
