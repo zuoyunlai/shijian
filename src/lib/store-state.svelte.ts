@@ -273,8 +273,30 @@ export function sortByUpdated<T extends { note: { updated: string } }>(
 }
 
 /**
+ * Wait until typing/editing settles before re-embedding. The autosave debounce
+ * is 800 ms; waiting longer batches several saves of the same note (and edits
+ * across notes) into one embedding request.
+ */
+const SEMANTIC_UPDATE_DELAY_MS = 3_000;
+
+let semanticUpdateTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingSemanticUpdates = new Set<string>();
+
+function flushSemanticUpdates(): void {
+  semanticUpdateTimer = null;
+  const paths = [...pendingSemanticUpdates];
+  pendingSemanticUpdates.clear();
+  if (paths.length === 0) return;
+  // The user may have switched auto-update off while the batch was pending.
+  if (!store.settings?.ai.semanticAutoUpdate) return;
+  void ipc.semanticUpdate(paths).catch(() => {});
+}
+
+/**
  * Best-effort semantic re-embed after a body change. Only fires for plaintext,
  * unlocked, non-empty notes when auto-update is on, and never blocks the save.
+ * Rapid changes are debounced and batched so one editing session costs one
+ * request instead of one per save.
  */
 export function triggerSemanticUpdate(record: NoteRecord): void {
   if (!store.settings?.ai.semanticAutoUpdate) return;
@@ -287,6 +309,17 @@ export function triggerSemanticUpdate(record: NoteRecord): void {
   ) {
     return;
   }
-  void ipc.semanticUpdate([record.relPath]).catch(() => {});
+  pendingSemanticUpdates.add(record.relPath);
+  if (semanticUpdateTimer !== null) clearTimeout(semanticUpdateTimer);
+  semanticUpdateTimer = setTimeout(flushSemanticUpdates, SEMANTIC_UPDATE_DELAY_MS);
+}
+
+/** Drops queued re-embeds when the data root or vault context changes. */
+export function cancelSemanticUpdates(): void {
+  if (semanticUpdateTimer !== null) {
+    clearTimeout(semanticUpdateTimer);
+    semanticUpdateTimer = null;
+  }
+  pendingSemanticUpdates.clear();
 }
 

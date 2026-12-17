@@ -13,6 +13,7 @@ impl Core {
     pub fn lock(&mut self) {
         self.vault.lock();
         self.decrypted.clear();
+        self.withheld_search_cache.borrow_mut().clear();
         // Any plaintext still sitting in the index WAL belongs to a row that
         // is now inaccessible; flush it out of the WAL as well.
         self.index.checkpoint_truncate();

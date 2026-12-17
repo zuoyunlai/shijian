@@ -36,7 +36,7 @@ CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_created ON notes(created DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_hash ON notes(content_hash);
 CREATE INDEX IF NOT EXISTS idx_notes_id ON notes(id);
-CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(path UNINDEXED, body, source_title, tokenize='trigram');
+CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(path UNINDEXED, body, source_title, source_url, tokenize='trigram');
 CREATE TABLE IF NOT EXISTS note_vectors(
   path TEXT NOT NULL, chunk INTEGER NOT NULL, model_key TEXT NOT NULL,
   dim INTEGER NOT NULL, vector BLOB NOT NULL, updated TEXT NOT NULL,
@@ -322,6 +322,26 @@ impl Index {
                  CREATE INDEX IF NOT EXISTS idx_vectors_model ON note_vectors(model_key);",
             )?;
         }
+        // Source URLs are indexed in the same FTS table so searching "which
+        // page did I clip this from" is not a full-table LIKE scan on every
+        // keystroke. The FTS table is a rebuildable cache: an older shape is
+        // dropped and refilled by the next rebuild (Core::open always runs one).
+        let mut fts_has_source_url = false;
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(notes_fts)")?;
+            let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            for column in columns {
+                if column? == "source_url" {
+                    fts_has_source_url = true;
+                }
+            }
+        }
+        if !fts_has_source_url {
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS notes_fts;
+                 CREATE VIRTUAL TABLE notes_fts USING fts5(path UNINDEXED, body, source_title, source_url, tokenize='trigram');",
+            )?;
+        }
         // A partial index keeps the search fallback off a full table scan. It
         // has to be created after the migration: an old `notes` table has no
         // `encrypted` column yet, and `SCHEMA` runs before this.
@@ -367,12 +387,12 @@ impl Index {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM notes_fts WHERE path = ?1", params![rel])?;
         tx.execute(
-            "INSERT INTO notes_fts(path, body, source_title) VALUES (?1, ?2, ?3)",
+            "INSERT INTO notes_fts(path, body, source_title, source_url) VALUES (?1, ?2, ?3, ?4)",
             // Index the *normalized* body, the same text the short-query LIKE
             // branch searches. Indexing the raw body made the two branches
             // disagree: `png` matched every image note (the marker syntax lives
             // only in the raw body) while `pn` matched nothing.
-            params![rel, row.norm_body, note.source_title],
+            params![rel, row.norm_body, note.source_title, note.source_url],
         )?;
         tx.execute(
             "INSERT OR REPLACE INTO notes(path, id, created, updated, source_url, source_title, \
@@ -410,10 +430,11 @@ impl Index {
     }
 
     /// Updates non-content metadata for an existing row without touching the
-    /// body columns or the FTS table. `source_title` is intentionally not
-    /// updated here because it lives in the FTS index; callers only use this
-    /// path when the title and body are unchanged. Returns `false` when the
-    /// row is missing or the write failed so callers can fall back to upsert.
+    /// body columns or the FTS table. `source_title` and `source_url` are
+    /// intentionally not updated here because both live in the FTS index;
+    /// callers only use this path when those fields and the body are unchanged.
+    /// Returns `false` when the row is missing or the write failed so callers
+    /// can fall back to upsert.
     pub fn update_metadata(&self, rel: &str, note: &Note, category: &str) -> bool {
         match self.try_update_metadata(rel, note, category) {
             Ok(changed) => changed,
@@ -431,14 +452,13 @@ impl Index {
         category: &str,
     ) -> rusqlite::Result<bool> {
         let changed = self.conn.execute(
-            "UPDATE notes SET updated = ?2, source_url = ?3, source_app = ?4, color = ?5, \
-             pinned = ?6, secret = ?7, category = ?8, excerpt = ?9, \
-             category_override = ?10, tags = ?11 \
+            "UPDATE notes SET updated = ?2, source_app = ?3, color = ?4, \
+             pinned = ?5, secret = ?6, category = ?7, excerpt = ?8, \
+             category_override = ?9, tags = ?10 \
              WHERE path = ?1",
             params![
                 rel,
                 note.updated,
-                note.source_url,
                 note.source_app,
                 note.color,
                 note.pinned,
@@ -517,10 +537,10 @@ impl Index {
         for (rel, note, category, norm_body, content_hash) in rows {
             let row = RowBody::new(note, norm_body);
             tx.execute(
-                "INSERT INTO notes_fts(path, body, source_title) VALUES (?1, ?2, ?3)",
+                "INSERT INTO notes_fts(path, body, source_title, source_url) VALUES (?1, ?2, ?3, ?4)",
                 // Same text as `try_upsert`: a rebuild must not change what
                 // search can match.
-                params![rel, row.norm_body, note.source_title],
+                params![rel, row.norm_body, note.source_title, note.source_url],
             )?;
             tx.execute(
                 "INSERT INTO notes(path, id, created, updated, source_url, source_title, \
@@ -709,8 +729,8 @@ impl Index {
         )?;
         tx.execute(
             &format!(
-                "INSERT INTO notes_fts(path, body, source_title) \
-                 SELECT path, '', source_title FROM notes WHERE {stale}"
+                "INSERT INTO notes_fts(path, body, source_title, source_url) \
+                 SELECT path, '', source_title, source_url FROM notes WHERE {stale}"
             ),
             [],
         )?;
@@ -760,13 +780,14 @@ impl Index {
     /// table forever; the new model never reads them, but they still carry
     /// note embeddings on disk.
     pub fn prune_vectors_except(&self, model_key: &str) {
-        if let Err(err) = self.conn.execute(
+        match self.conn.execute(
             "DELETE FROM note_vectors WHERE model_key <> ?1",
             params![model_key],
         ) {
-            eprintln!("旧模型向量清理失败: {err}");
+            Ok(changed) if changed > 0 => self.invalidate_ann(),
+            Ok(_) => {}
+            Err(err) => eprintln!("旧模型向量清理失败: {err}"),
         }
-        self.invalidate_ann();
     }
 
     /// Stores (or replaces) one note's embedding for `model_key`. Failures are
@@ -791,7 +812,7 @@ impl Index {
         updated: &str,
     ) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM note_vectors WHERE path = ?1", params![rel])?;
+        let mut changed = tx.execute("DELETE FROM note_vectors WHERE path = ?1", params![rel])? > 0;
         for (chunk, vector) in vectors.iter().enumerate() {
             tx.execute(
                 "INSERT INTO note_vectors(path, chunk, model_key, dim, vector, updated) \
@@ -805,30 +826,35 @@ impl Index {
                     updated
                 ],
             )?;
+            changed = true;
         }
         tx.commit()?;
-        self.invalidate_ann();
+        if changed {
+            self.invalidate_ann();
+        }
         Ok(())
     }
 
     /// Removes one note's vector (for any model). Failures are logged and
     /// ignored.
     pub fn remove_vector(&self, rel: &str) {
-        if let Err(e) = self
+        match self
             .conn
             .execute("DELETE FROM note_vectors WHERE path = ?1", params![rel])
         {
-            eprintln!("向量删除失败: {e}");
+            Ok(changed) if changed > 0 => self.invalidate_ann(),
+            Ok(_) => {}
+            Err(e) => eprintln!("向量删除失败: {e}"),
         }
-        self.invalidate_ann();
     }
 
     /// Empties the vector table; used when switching the data root.
     pub fn clear_vectors(&self) {
-        if let Err(e) = self.conn.execute("DELETE FROM note_vectors", []) {
-            eprintln!("向量清空失败: {e}");
+        match self.conn.execute("DELETE FROM note_vectors", []) {
+            Ok(changed) if changed > 0 => self.invalidate_ann(),
+            Ok(_) => {}
+            Err(e) => eprintln!("向量清空失败: {e}"),
         }
-        self.invalidate_ann();
     }
 
     /// Number of stored vectors for `model_key`. Read failures degrade to 0
@@ -887,14 +913,46 @@ impl Index {
     /// mirrors WITHHELD_ROWS, so the vector table follows the same visibility
     /// promise as the note bodies.
     pub fn prune_vectors(&self) {
-        if let Err(e) = self.conn.execute(
+        match self.conn.execute(
             "DELETE FROM note_vectors WHERE path NOT IN \
              (SELECT path FROM notes WHERE encrypted = 0 AND secret = 0 AND category <> 'secret')",
             [],
         ) {
-            eprintln!("向量清理失败: {e}");
+            Ok(changed) if changed > 0 => self.invalidate_ann(),
+            Ok(_) => {}
+            Err(e) => eprintln!("向量清理失败: {e}"),
         }
-        self.invalidate_ann();
+    }
+
+    /// Drops vectors for the given paths only when those notes are no longer
+    /// eligible (deleted, encrypted, or filed as a secret). Semantic updates
+    /// touch a handful of notes; a full-table prune on every save was both an
+    /// O(N) DELETE and an unconditional ANN-cache reset.
+    pub fn prune_vectors_for(&self, paths: &[String]) {
+        if paths.is_empty() {
+            return;
+        }
+        let result = (|| -> rusqlite::Result<usize> {
+            let tx = self.conn.unchecked_transaction()?;
+            let mut changed = 0usize;
+            {
+                let mut stmt = tx.prepare(
+                    "DELETE FROM note_vectors WHERE path = ?1 AND NOT EXISTS (\
+                     SELECT 1 FROM notes n WHERE n.path = note_vectors.path \
+                     AND n.encrypted = 0 AND n.secret = 0 AND n.category <> 'secret')",
+                )?;
+                for rel in paths {
+                    changed += stmt.execute(params![rel])?;
+                }
+            }
+            tx.commit()?;
+            Ok(changed)
+        })();
+        match result {
+            Ok(changed) if changed > 0 => self.invalidate_ann(),
+            Ok(_) => {}
+            Err(err) => eprintln!("向量清理失败: {err}"),
+        }
     }
 
     /// Approximate nearest-neighbour search through the cached HNSW graph.
@@ -1163,6 +1221,32 @@ impl Index {
         Ok(())
     }
 
+    /// Streams indexable plaintext notes for semantic indexing: path, content
+    /// hash and body. Unlike `list_all`, this does not first build a vector of
+    /// every note body in memory; the caller chunks each row as it arrives.
+    /// The SQL filter mirrors [`Self::count_indexable`]; the body-classifier
+    /// secret check stays with the caller.
+    pub fn for_each_indexable_note(
+        &self,
+        mut visit: impl FnMut(&str, &str, &str) -> bool,
+    ) -> rusqlite::Result<()> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path, content_hash, body FROM notes \
+             WHERE encrypted = 0 AND secret = 0 AND category <> 'secret' \
+               AND trim(body) <> '' ORDER BY updated DESC, path ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            let hash: String = row.get(1)?;
+            let body: String = row.get(2)?;
+            if !visit(&path, &hash, &body) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Remembers that `rel` was opened from the daily review, so it is not
     /// offered again as a dormant note.
     pub fn mark_review_opened(&self, rel: &str, at: &str) {
@@ -1389,7 +1473,7 @@ impl Index {
 
     /// Substring search. Queries of 3+ chars use the FTS5 trigram index (wrapped
     /// as a quoted phrase so operators are treated literally); shorter queries
-    /// fall back to `LIKE` over `norm_body`/`source_title`.
+    /// fall back to `LIKE` over `norm_body`/`source_title`/`source_url`.
     pub fn search(&self, q: &str, limit: usize) -> Vec<IndexedNote> {
         if q.chars().count() >= 3 {
             let phrase = format!("\"{}\"", q.replace('"', "\"\""));
@@ -1406,41 +1490,12 @@ impl Index {
                 &format!(
                     "SELECT {SELECT_COLUMNS} FROM notes n \
                      WHERE n.norm_body LIKE ?1 ESCAPE '\\' OR n.source_title LIKE ?1 ESCAPE '\\' \
+                        OR n.source_url LIKE ?1 ESCAPE '\\' \
                      ORDER BY n.updated DESC, n.path ASC LIMIT ?2"
                 ),
                 params![pattern, limit as i64],
             )
         }
-    }
-
-    /// Notes whose stored source URL matches `q`, newest first.
-    ///
-    /// `source_url` is in the `notes` table but not in the FTS index, and adding
-    /// it there would mean rebuilding the virtual table for existing libraries.
-    /// A LIKE query over the column keeps "which page did I take this from"
-    /// answerable without touching the schema.
-    pub fn search_source_url(&self, q: &str, limit: usize) -> Vec<IndexedNote> {
-        self.try_search_source_url(q, limit).unwrap_or_else(|err| {
-            eprintln!("索引读取失败（来源搜索）: {err}");
-            Vec::new()
-        })
-    }
-
-    /// Fallible variant of [`Self::search_source_url`].
-    pub fn try_search_source_url(
-        &self,
-        q: &str,
-        limit: usize,
-    ) -> rusqlite::Result<Vec<IndexedNote>> {
-        let pattern = format!("%{}%", escape_like(q));
-        self.try_query_notes(
-            &format!(
-                "SELECT {SELECT_COLUMNS} FROM notes n \
-                 WHERE n.source_url LIKE ?1 ESCAPE '\\' \
-                 ORDER BY n.updated DESC, n.path ASC LIMIT ?2"
-            ),
-            params![pattern, limit as i64],
-        )
     }
 
     /// First note (other than `exclude_path`) whose content hash matches.
@@ -1930,6 +1985,118 @@ mod tests {
         assert_eq!(idx.search("%", 20).len(), 1);
         assert_eq!(idx.search("_", 20).len(), 1);
         assert_eq!(idx.search("zzz", 20).len(), 0);
+    }
+
+    #[test]
+    fn fts_indexes_source_url_for_substring_search() {
+        let idx = Index::open_in_memory().unwrap();
+        let mut note = mk("notes/u.md", "01JU", "t", "body without url");
+        note.source_url = Some("https://cookbook.example/chapter-3".into());
+        idx.upsert("notes/u.md", &note, "note", "body without url", "hu");
+        let stored: i64 = idx
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM notes_fts WHERE path = 'notes/u.md' AND source_url = ?1",
+                ["https://cookbook.example/chapter-3"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, 1);
+        assert_eq!(idx.search("cookbook.example", 10).len(), 1);
+        assert_eq!(idx.search("co", 10).len(), 1);
+    }
+
+    #[test]
+    fn noop_vector_prunes_keep_the_ann_cache_warm() {
+        let idx = Index::open_in_memory().unwrap();
+        for rel in ["notes/a.md", "notes/b.md"] {
+            idx.upsert(rel, &mk(rel, "01J", "t", "body"), "note", "body", "h");
+        }
+        idx.put_vector("notes/a.md", "m", &[1.0, 0.0], "t1");
+        idx.put_vector("notes/b.md", "m", &[0.0, 1.0], "t2");
+        assert_eq!(idx.search_vectors("m", &[1.0, 0.0], 2).len(), 2);
+        assert!(idx.ann_cache.borrow().is_some());
+
+        idx.prune_vectors();
+        assert!(
+            idx.ann_cache.borrow().is_some(),
+            "a prune that deletes nothing must not invalidate the graph"
+        );
+        idx.remove_vector("notes/missing.md");
+        idx.prune_vectors_except("m");
+        assert!(idx.ann_cache.borrow().is_some());
+    }
+
+    #[test]
+    fn scoped_prune_removes_only_ineligible_paths_and_invalidates_the_graph() {
+        let idx = Index::open_in_memory().unwrap();
+        for rel in ["notes/a.md", "notes/b.md"] {
+            idx.upsert(rel, &mk(rel, "01J", "t", "body"), "note", "body", "h");
+        }
+        idx.put_vector("notes/a.md", "m", &[1.0, 0.0], "t1");
+        idx.put_vector("notes/b.md", "m", &[0.0, 1.0], "t2");
+        assert_eq!(idx.search_vectors("m", &[1.0, 0.0], 2).len(), 2);
+        assert!(idx.ann_cache.borrow().is_some());
+
+        let mut secret = mk("notes/a.md", "01J", "t", "body");
+        secret.secret = true;
+        idx.upsert("notes/a.md", &secret, "secret", "", "secret:notes/a.md");
+        idx.prune_vectors_for(&["notes/a.md".to_owned()]);
+
+        let left: Vec<String> = idx.load_vectors("m").into_iter().map(|(p, _)| p).collect();
+        assert_eq!(left, vec!["notes/b.md".to_owned()]);
+        assert!(idx.ann_cache.borrow().is_none());
+        assert_eq!(idx.search_vectors("m", &[0.0, 1.0], 2)[0].0, "notes/b.md");
+        assert!(idx.ann_cache.borrow().is_some());
+
+        // A scoped prune of an still-eligible path changes nothing and keeps
+        // the cached graph instead of rebuilding it on the next query.
+        idx.prune_vectors_for(&["notes/b.md".to_owned()]);
+        assert!(idx.ann_cache.borrow().is_some());
+    }
+
+    #[test]
+    fn for_each_indexable_note_streams_eligible_notes_and_can_stop_early() {
+        let idx = Index::open_in_memory().unwrap();
+        idx.upsert(
+            "notes/a.md",
+            &mk("notes/a.md", "01JA", "t", "alpha"),
+            "note",
+            "alpha",
+            "ha",
+        );
+        let mut secret = mk("notes/s.md", "01JS", "t", "secret body");
+        secret.secret = true;
+        idx.upsert("notes/s.md", &secret, "secret", "", "secret:notes/s.md");
+        idx.upsert(
+            "notes/b.md",
+            &mk("notes/b.md", "01JB", "t", "beta"),
+            "note",
+            "beta",
+            "hb",
+        );
+
+        let mut visited = Vec::new();
+        idx.for_each_indexable_note(|rel, hash, body| {
+            visited.push((rel.to_owned(), hash.to_owned(), body.to_owned()));
+            true
+        })
+        .unwrap();
+        assert_eq!(
+            visited,
+            vec![
+                ("notes/a.md".into(), "ha".into(), "alpha".into()),
+                ("notes/b.md".into(), "hb".into(), "beta".into()),
+            ]
+        );
+
+        let mut first = Vec::new();
+        idx.for_each_indexable_note(|rel, _, _| {
+            first.push(rel.to_owned());
+            false
+        })
+        .unwrap();
+        assert_eq!(first.len(), 1);
     }
 
     #[test]

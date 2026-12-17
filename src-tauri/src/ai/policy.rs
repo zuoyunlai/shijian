@@ -9,7 +9,6 @@
 //! 截断的入口（如整篇翻译）用 [`over_limit`] 自己给出提示。
 
 use crate::core::NoteRecord;
-use crate::index::IndexedNote;
 use crate::settings::AiSettings;
 
 /// 单条便签正文最多带入的字符数。
@@ -124,11 +123,6 @@ pub(crate) fn is_secret(secret: bool, category: &str, body: &str) -> bool {
 /// 未加密的密钥便签不得外发。加密便签由 `allow_encrypted` 单独管。
 pub(crate) fn is_blocked_secret(record: &NoteRecord) -> bool {
     !record.encrypted && is_secret(record.note.secret, &record.category, &record.body)
-}
-
-/// 同一条规则用于索引行（语义索引与索引写入前的校验）。
-pub(crate) fn is_blocked_secret_indexed(indexed: &IndexedNote) -> bool {
-    !indexed.note.encrypted && is_secret(indexed.note.secret, &indexed.category, &indexed.note.body)
 }
 
 /// 把单条便签正文截到 [`MAX_NOTE_CHARS`] 再喂给模型。巡检 / 分类 / 摘要等单条

@@ -59,6 +59,7 @@ impl Core {
         }
 
         let old_title = note.source_title.clone();
+        let old_source_url = note.source_url.clone();
         let was_encrypted = note.encrypted;
         let old_withheld = {
             let category = effective_category(&note);
@@ -163,11 +164,13 @@ impl Core {
             let category = effective_category(&note);
             body_withheld(&note, category)
         };
-        // Only a save that leaves the body, title, encryption state and
-        // withholding state untouched can skip the FTS/body rewrite.
+        // Only a save that leaves the body, FTS-indexed fields (title and
+        // source URL), encryption state and withholding state untouched can
+        // skip the FTS/body rewrite.
         let metadata_only = !body_changed
             && plaintext.is_none()
             && note.source_title == old_title
+            && note.source_url == old_source_url
             && note.encrypted == was_encrypted
             && new_withheld == old_withheld;
 

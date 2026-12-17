@@ -1606,15 +1606,21 @@ async fn embed_candidates(
 ) -> (Vec<Option<Vec<Vec<f32>>>>, Option<String>) {
     let mut per_note: Vec<Vec<Vec<f32>>> = vec![Vec::new(); candidates.len()];
     let mut failed = vec![false; candidates.len()];
-    let mut flat: Vec<(usize, String)> = Vec::new();
+    // Borrow chunks from `candidates`; only the current batch of at most
+    // EMBED_BATCH strings is cloned for the request body.
+    let total_chunks: usize = candidates
+        .iter()
+        .map(|candidate| candidate.chunks.len())
+        .sum();
+    let mut flat: Vec<(usize, &str)> = Vec::with_capacity(total_chunks);
     for (note_index, candidate) in candidates.iter().enumerate() {
         for chunk in &candidate.chunks {
-            flat.push((note_index, chunk.clone()));
+            flat.push((note_index, chunk.as_str()));
         }
     }
     let mut first_error: Option<String> = None;
     for batch in flat.chunks(EMBED_BATCH) {
-        let inputs: Vec<String> = batch.iter().map(|(_, text)| text.clone()).collect();
+        let inputs: Vec<String> = batch.iter().map(|(_, text)| (*text).to_owned()).collect();
         // 瞬时失败（429/5xx/超时/网络）按指数退避重试；维度不一致与 4xx 直接失败。
         let mut attempt = 0u32;
         let mut last_err: Option<String> = None;
@@ -1688,8 +1694,9 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
         let core = crate::lock(&state.core);
         let candidates = semantic::indexable(&core);
         // `all` counts every indexed note so `skipped` covers encrypted and
-        // empty-body notes the candidate filter dropped.
-        let all = core.index.list(crate::core::LIST_LIMIT).len();
+        // empty-body notes the candidate filter dropped. A SQL COUNT avoids
+        // loading every note body just to read its length.
+        let all = core.index.count_notes();
         (cfg, key, model_key, candidates, all)
     };
 
@@ -1731,9 +1738,9 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
         // A note may have been encrypted or deleted while we waited on the
         // network; the notes table already reflects that, so drop any vector the
         // batch writes just resurrected. Also covers a mid-run `switch_root`,
-        // whose notes table no longer holds the old root's paths. 放在写入成功后
-        // 才执行，避免嵌入失败时把全库好向量一起清掉。
-        core.index.prune_vectors();
+        // whose notes table no longer holds the old root's paths. 只检查本轮
+        // 候选路径，避免全表 NOT IN 删除与无谓的 ANN 缓存失效。
+        core.index.prune_vectors_for(&paths);
         // 切换模型时旧模型的向量只有在**这一轮全部写成功**后才清理：之前放在
         // 嵌入前清理，一旦本轮失败就只剩半套向量；先建好新的命名空间、确认没有
         // 失败与滞留条目，再收掉旧空间。
@@ -1831,7 +1838,8 @@ pub async fn semantic_update(
         }
         // Same post-run guard as `semantic_reindex`: encryption/deletion or a root
         // switch during the network calls must not leave a resurrected vector.
-        core.index.prune_vectors();
+        // 只清理这批请求涉及的路径，不再每次保存都全表扫描向量。
+        core.index.prune_vectors_for(&rel_paths);
     }
 
     Ok(SemanticResult {

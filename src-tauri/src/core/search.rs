@@ -99,17 +99,6 @@ impl Core {
             .filter(|record| seen.insert(record.rel_path.clone()))
             .collect();
 
-        // The body/title FTS does not cover the source URL, so a clipped note is
-        // otherwise unfindable by the page it came from.
-        for indexed in self.index.search_source_url(q, limit) {
-            if !seen.insert(indexed.rel_path.clone()) {
-                continue;
-            }
-            if let Some(record) = self.indexed_record(indexed) {
-                records.push(record);
-            }
-        }
-
         let needle = q.to_lowercase();
         if !needle.is_empty() && !self.decrypted.is_empty() {
             for (rel, body) in &self.decrypted {
@@ -125,12 +114,40 @@ impl Core {
         }
 
         // Notes filed as secrets keep no body in the index, so neither FTS nor
-        // the short-query LIKE branch can match them. Read the capped candidate
-        // list instead; a handful of files is a bounded cost that leaves
-        // ordinary search untouched.
+        // the short-query LIKE branch can match them. Their lowercased text is
+        // cached in memory after the first read: a repeated query no longer
+        // reads up to 200 files from disk. The cache is dropped on lock, rebuild
+        // and whenever a note changes; only a matching note is read again to
+        // build its record.
         if !needle.is_empty() {
-            for rel in self.index.list_withheld_paths(WITHHELD_SEARCH_LIMIT) {
-                if !seen.insert(rel.clone()) {
+            let candidates = self.index.list_withheld_paths(WITHHELD_SEARCH_LIMIT);
+            for rel in candidates {
+                let cached_match = self.withheld_search_cache.borrow().get(&rel).map(|cached| {
+                    cached.body_lower.contains(&needle) || cached.title_lower.contains(&needle)
+                });
+                let matched = match cached_match {
+                    Some(matched) => matched,
+                    None => {
+                        let Ok(note) = self.store.load(&rel) else {
+                            continue;
+                        };
+                        if note.encrypted {
+                            continue;
+                        }
+                        let body_lower = note.body.to_lowercase();
+                        let title_lower = note.source_title.as_deref().unwrap_or("").to_lowercase();
+                        let matched = body_lower.contains(&needle) || title_lower.contains(&needle);
+                        self.withheld_search_cache.borrow_mut().insert(
+                            rel.clone(),
+                            WithheldSearchText {
+                                body_lower,
+                                title_lower,
+                            },
+                        );
+                        matched
+                    }
+                };
+                if !matched || !seen.insert(rel.clone()) {
                     continue;
                 }
                 // The row said "not encrypted"; the file is the truth if it
@@ -139,16 +156,10 @@ impl Core {
                     continue;
                 };
                 if note.encrypted {
+                    self.withheld_search_cache.borrow_mut().remove(&rel);
                     continue;
                 }
-                let body_hit = note.body.to_lowercase().contains(&needle);
-                let title_hit = note
-                    .source_title
-                    .as_deref()
-                    .is_some_and(|title| title.to_lowercase().contains(&needle));
-                if (body_hit || title_hit)
-                    && let Ok(record) = self.record(rel, note)
-                {
+                if let Ok(record) = self.record(rel, note) {
                     records.push(record);
                 }
             }

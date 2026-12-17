@@ -105,29 +105,27 @@ fn split_point(chars: &[char], start: usize, hard_end: usize) -> usize {
 }
 
 /// 可索引的明文便签：加密便签、未加密密钥便签与空白正文均被跳过；
-/// 每条便签的正文按 [`chunk_text`] 切块。
+/// 每条便签的正文按 [`chunk_text`] 切块。索引逐行流出，不先把全库正文
+/// 收集成一个 `Vec`，每行切块后原文即可释放。
 pub fn indexable(core: &Core) -> Vec<ChunkCandidate> {
-    core.index
-        .list_all()
-        .into_iter()
-        .filter(|indexed| {
-            !indexed.note.encrypted
-                && !super::policy::is_blocked_secret_indexed(indexed)
-                && !indexed.note.body.trim().is_empty()
-        })
-        .filter_map(|indexed| {
-            let chunks = chunk_text(&indexed.note.body);
-            if chunks.is_empty() {
-                None
-            } else {
-                Some(ChunkCandidate {
-                    rel_path: indexed.rel_path,
-                    content_hash: indexed.content_hash,
-                    chunks,
-                })
+    let mut out = Vec::new();
+    let _ = core
+        .index
+        .for_each_indexable_note(|rel_path, content_hash, body| {
+            if super::policy::is_secret(false, "note", body) {
+                return true;
             }
-        })
-        .collect()
+            let chunks = chunk_text(body);
+            if !chunks.is_empty() {
+                out.push(ChunkCandidate {
+                    rel_path: rel_path.to_owned(),
+                    content_hash: content_hash.to_owned(),
+                    chunks,
+                });
+            }
+            true
+        });
+    out
 }
 
 /// 按余弦相似度降序排序；与查询维度不同的向量直接跳过。`limit` 截断结果。

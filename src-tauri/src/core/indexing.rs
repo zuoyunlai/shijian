@@ -56,6 +56,7 @@ impl Core {
             .iter()
             .map(|file| (file.rel_path.clone(), file.reason.clone()))
             .collect();
+        self.withheld_search_cache.borrow_mut().clear();
         let acked_from_disk: HashSet<String> = loaded
             .iter()
             .filter(|file| file.note.duplicate_ack)
@@ -383,6 +384,7 @@ impl Core {
                     }
                     self.acked.remove(rel);
                     self.decrypted.remove(rel);
+                    self.withheld_search_cache.borrow_mut().remove(rel);
                 }
             }
         }
@@ -427,6 +429,7 @@ impl Core {
     }
 
     pub(super) fn upsert(&mut self, rel: &str, note: &Note) {
+        self.withheld_search_cache.borrow_mut().remove(rel);
         let category = effective_category(note).to_owned();
         let withheld = body_withheld(note, &category);
         // The moment a note becomes encrypted or is filed as a secret, the

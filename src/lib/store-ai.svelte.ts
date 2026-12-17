@@ -5,6 +5,7 @@ import * as ipc from "./ipc";
 import {
   store,
   describeError,
+  cancelSemanticUpdates,
   type AiContextKind,
 } from "./store-state.svelte";
 import {
@@ -1050,6 +1051,8 @@ export function clearAiChat(): void {
 
 /** Drop the transcript, reset the context and re-read status (data-dir switch / vault). */
 export function resetAi(): void {
+  // Queued semantic updates belong to the old data root or locked context.
+  cancelSemanticUpdates();
   clearAiChat();
   // A suggestion points at a note in the old root (or one that is now locked),
   // so it must not survive a reset either.

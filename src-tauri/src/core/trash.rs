@@ -21,6 +21,7 @@ impl Core {
         }
         self.acked.remove(rel);
         self.decrypted.remove(rel);
+        self.withheld_search_cache.borrow_mut().remove(rel);
         // The index row (and possibly its plaintext body) is gone; do not
         // leave it recoverable from the WAL.
         self.index.checkpoint_truncate();
@@ -75,6 +76,7 @@ impl Core {
         }
         self.acked.remove(rel);
         self.decrypted.remove(rel);
+        self.withheld_search_cache.borrow_mut().remove(rel);
         self.index.checkpoint_truncate();
         Ok(true)
     }

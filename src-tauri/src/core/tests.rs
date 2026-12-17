@@ -2666,3 +2666,58 @@ fn encrypted_same_body_save_keeps_index_ciphertext_in_sync() {
     assert_eq!(row.nonce, file.crypto.unwrap().nonce);
     assert_eq!(c.search_limited("same secret", 10).len(), 1);
 }
+
+#[test]
+fn source_url_matches_through_both_fts_and_short_like_branches() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("正文里没有网址".into()), None).unwrap();
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            source_url: Some("https://x.io/p".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Two chars take the LIKE branch; three+ take the FTS trigram branch.
+    assert_eq!(c.search("x.").len(), 1);
+    assert_eq!(c.search("x.io").len(), 1);
+}
+
+#[test]
+fn withheld_search_text_is_cached_and_invalidated_on_change_and_lock() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("pw").unwrap();
+    let token = "ghp_abcdefghijklmnopqrstuvwx1234567890";
+    let rec = c.create(Some(format!("secret {token}")), None).unwrap();
+    assert_eq!(c.search_limited("ghp_abcd", 10).len(), 1);
+    assert!(c.withheld_search_cache.borrow().contains_key(&rec.rel_path));
+
+    let next = "ghp_zyxwvutsrqponmlkjihgfedcba0987654321";
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            body: Some(format!("secret {next}")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !c.withheld_search_cache.borrow().contains_key(&rec.rel_path),
+        "a save must invalidate the cached search text"
+    );
+    assert!(c.search_limited("ghp_abcd", 10).is_empty());
+    assert_eq!(c.search_limited("ghp_zyxw", 10).len(), 1);
+    assert!(c.withheld_search_cache.borrow().contains_key(&rec.rel_path));
+
+    c.lock();
+    assert!(
+        c.withheld_search_cache.borrow().is_empty(),
+        "locking must drop cached secret plaintext"
+    );
+    // The fallback still works after locking; it rebuilds lazily.
+    assert_eq!(c.search_limited("ghp_zyxw", 10).len(), 1);
+}

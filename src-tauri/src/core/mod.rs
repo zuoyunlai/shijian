@@ -1,6 +1,7 @@
 // Core service: all business logic above the Tauri command layer, testable
 // without Tauri. Commands in `commands.rs` are thin wrappers around this.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -258,6 +259,15 @@ pub struct ScanHealthDto {
     pub undecryptable: usize,
 }
 
+/// Lowercased searchable text for one unencrypted secret note. Kept in memory
+/// only: the SQLite index never stores these bodies, and the cache is dropped
+/// when the note changes or the vault locks.
+#[derive(Clone)]
+pub(super) struct WithheldSearchText {
+    body_lower: String,
+    title_lower: String,
+}
+
 /// File store plus SQLite index, kept consistent by this service.
 pub struct Core {
     pub store: NoteStore,
@@ -279,6 +289,9 @@ pub struct Core {
     /// relative path. Maintained by full rebuilds and incremental watcher
     /// reconciliation so a health snapshot never has to reread every note.
     skipped: BTreeMap<String, String>,
+    /// Lazy lowercased text of unencrypted secret notes for keyword search.
+    /// Cleared on lock, rebuild and root switch; a changed note drops its entry.
+    withheld_search_cache: RefCell<HashMap<String, WithheldSearchText>>,
 }
 
 impl From<TrashEntry> for TrashEntryDto {
