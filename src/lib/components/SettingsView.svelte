@@ -396,7 +396,7 @@ import { describeBackendError } from "#lib/errors.ts";
           aria-pressed={locale.current === lang}
           onclick={() => void changeLocale(lang as Locale)}
         >
-          {t(`locale.${lang}`)}
+          {t(lang === "zh" ? "locale.zh" : "locale.en")}
         </button>
       {/each}
     </div>

@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 
 use super::crypto::{VaultError, decrypt, encrypt};
 use super::file::{self, VAULT_FILE, VaultFile};
+use super::rekey::{PreparedConfig, RekeyJournal};
 
 const SUPPORTED_VERSION: u32 = 1;
 const KDF_ALG: &str = "argon2id";
@@ -47,6 +48,20 @@ fn same_vmk(a: &[u8; 32], b: &[u8; 32]) -> bool {
     diff == 0
 }
 
+/// Prepared VMK rotation: built entirely from disk reads + Argon2 derivations
+/// on a detached `Vault`, so the caller can compute it without holding the
+/// global Core mutex and then apply it idempotently.
+pub struct RotationPlan {
+    pub root: PathBuf,
+    pub vault_id: String,
+    pub old_generation: u64,
+    pub new_generation: u64,
+    pub old_vmk: Zeroizing<[u8; 32]>,
+    pub new_vmk: Zeroizing<[u8; 32]>,
+    pub active_config: PathBuf,
+    pub journal: RekeyJournal,
+}
+
 /// 单个数据目录的保险箱运行时状态。构造时不读文件；`root` 固定为初始目录。
 pub struct Vault {
     root: PathBuf,
@@ -63,6 +78,15 @@ impl Vault {
         Vault {
             root,
             key: None,
+            active_config: None,
+        }
+    }
+
+    /// A detached vault holding `key` (used to re-encrypt during VMK rotation).
+    pub fn with_key(root: PathBuf, key: Zeroizing<[u8; 32]>) -> Vault {
+        Vault {
+            root,
+            key: Some(key),
             active_config: None,
         }
     }
@@ -227,6 +251,155 @@ impl Vault {
         }
     }
 
+    /// The unlocked VMK, if any (cloned into `Zeroizing`).
+    pub fn current_key(&self) -> Option<Zeroizing<[u8; 32]>> {
+        self.key.clone()
+    }
+
+    pub fn active_config_path(&self) -> Option<PathBuf> {
+        self.active_config.clone()
+    }
+
+    /// Installs a rotated VMK after a successful (or resumed) migration.
+    pub fn install_key(&mut self, key: Zeroizing<[u8; 32]>, active_config: PathBuf) {
+        self.key = Some(key);
+        self.active_config = Some(active_config);
+    }
+
+    /// Builds a rotation plan that changes the master password **and** rotates
+    /// the VMK, re-wrapping the new VMK for every reachable copy of this vault
+    /// and (if bound) for the same recovery key. The caller then migrates all
+    /// ciphertexts and commits the plan; nothing is written here.
+    pub fn prepare_rotation(
+        &self,
+        old_secret: &str,
+        new_password: &str,
+        recovery_key: Option<&str>,
+    ) -> Result<RotationPlan, VaultError> {
+        if super::rekey::read_journal(&self.root)?.is_some() {
+            return Err(VaultError::RotationPending);
+        }
+        let configs = file::find_configs(&self.root);
+        if configs.is_empty() {
+            return Err(VaultError::NotConfigured);
+        }
+        let own_vmk = match &self.key {
+            Some(key) => key.clone(),
+            None => {
+                let mut scratch = self.snapshot();
+                scratch.unlock(old_secret)?;
+                scratch.key.ok_or(VaultError::Locked)?
+            }
+        };
+        let meta = read_meta(&self.root);
+        let new_vmk = super::crypto::random_key();
+        let old_generation = match &meta {
+            Some(meta) => meta.generation,
+            None => self
+                .active_config
+                .as_ref()
+                .and_then(|path| file::load(path).ok())
+                .and_then(|file| file.generation)
+                .unwrap_or(1),
+        };
+        let new_generation = old_generation.saturating_add(1);
+        let vault_id = meta
+            .as_ref()
+            .map(|meta| meta.vault_id.clone())
+            .or_else(|| {
+                self.active_config
+                    .as_ref()
+                    .and_then(|path| file::load(path).ok())
+                    .and_then(|file| file.vault_id)
+            })
+            .unwrap_or_else(file::new_vault_id);
+        let mut last = VaultError::WrongPassword;
+        let mut prepared: Vec<(PathBuf, VaultFile)> = Vec::new();
+        for path in configs {
+            let Ok(current) = file::load(&path) else {
+                last = VaultError::Corrupt;
+                continue;
+            };
+            if let Some(meta) = &meta {
+                let same_vault = current.vault_id.as_deref() == Some(meta.vault_id.as_str());
+                let same_generation = current.generation == Some(meta.generation);
+                if !same_vault || !same_generation {
+                    continue;
+                }
+            }
+            match file::unwrap_vmk_with_recovery(&current, old_secret) {
+                Ok(vmk) if same_vmk(&vmk, &own_vmk) => {
+                    let mut next = file::build_rotated_file(
+                        &current,
+                        new_password,
+                        &new_vmk,
+                        recovery_key,
+                        &own_vmk,
+                    )?;
+                    next.vault_id = Some(vault_id.clone());
+                    next.generation = Some(new_generation);
+                    prepared.push((path, next));
+                }
+                Ok(_) => { /* 另一套保险箱的副本，保持原样 */ }
+                Err(VaultError::WrongPassword) => last = VaultError::WrongPassword,
+                Err(VaultError::Corrupt) => last = VaultError::Corrupt,
+                Err(err) => return Err(err),
+            }
+        }
+        if prepared.is_empty() {
+            return Err(last);
+        }
+        let active_config = self
+            .active_config
+            .clone()
+            .filter(|active| prepared.iter().any(|(path, _)| path == active))
+            .unwrap_or_else(|| prepared[0].0.clone());
+        let journal_configs = prepared
+            .iter()
+            .map(|(path, file)| PreparedConfig {
+                file_name: path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(VAULT_FILE)
+                    .to_owned(),
+                file: file.clone(),
+            })
+            .collect();
+        let journal = RekeyJournal::new(
+            vault_id.clone(),
+            old_generation,
+            new_generation,
+            &own_vmk,
+            &new_vmk,
+            journal_configs,
+        )?;
+        Ok(RotationPlan {
+            root: self.root.clone(),
+            vault_id,
+            old_generation,
+            new_generation,
+            old_vmk: own_vmk,
+            new_vmk,
+            active_config,
+            journal,
+        })
+    }
+
+    /// Writes the authoritative identity/generation after a rotation commit.
+    pub(crate) fn commit_meta(
+        root: &Path,
+        vault_id: &str,
+        generation: u64,
+    ) -> Result<(), VaultError> {
+        write_meta(
+            root,
+            &VaultMeta {
+                vault_id: vault_id.to_owned(),
+                generation,
+            },
+        )
+    }
+
     /// Takes the unlocked key/active config from another instance (same root).
     pub fn adopt_unlocked(&mut self, other: &mut Vault) {
         if other.key.is_some() {
@@ -238,6 +411,7 @@ impl Vault {
     /// 重包裹 VMK 换用新密码。VMK 不变，已解锁状态保持有效。
     ///
     /// 冲突副本按修改时间从新到旧尝试，重包裹第一个能用旧密码解开的文件。
+    #[cfg(test)]
     pub fn change_password(&mut self, old: &str, new: &str) -> Result<(), VaultError> {
         let configs = file::find_configs(&self.root);
         if configs.is_empty() {
@@ -366,6 +540,15 @@ impl Vault {
     /// 当前目录下是否存在 `vault*.json`。
     pub fn is_configured(&self) -> bool {
         file::find_config(&self.root).is_some()
+    }
+
+    /// Whether the active vault configuration also carries a recovery wrap.
+    pub fn has_recovery(&self) -> bool {
+        self.active_config
+            .clone()
+            .or_else(|| file::find_config(&self.root))
+            .and_then(|path| file::load(&path).ok())
+            .is_some_and(|config| config.recovery.is_some())
     }
 
     /// 是否存在多个保险箱配置副本（网盘同步冲突）。

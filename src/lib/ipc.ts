@@ -176,6 +176,8 @@ export interface VaultStatus {
   unlocked: boolean;
   /** More than one `vault*.json` exists (a cloud-sync conflict copy). */
   multiple: boolean;
+  /** The active config also binds a recovery key (rotation must re-enter it). */
+  hasRecovery: boolean;
 }
 
 /** Editable fields. Omitted/`null` fields leave the stored value unchanged. */
@@ -347,6 +349,18 @@ export interface AppSettings {
 /** Where the API key currently lives; `locked` means the vault is locked. */
 export type AiKeyState = "stored" | "session" | "locked" | "none";
 
+/** i18n keys the backend uses for capability / image-skip reasons. */
+export type AiReasonKey =
+  | ""
+  | "ai.webUnsupportedProvider"
+  | "ai.webUnsupportedLocal"
+  | "ai.visionUnsupportedModel"
+  | "ai.visionUnsupportedProvider"
+  | "ai.visionUnsupportedLocal"
+  | "ai.imagesTooMany"
+  | "ai.imagesTooLarge"
+  | "ai.imagesUnreadable";
+
 /** Settings-screen view of the assistant's readiness. */
 export interface AiStatus {
   enabled: boolean;
@@ -366,7 +380,7 @@ export interface AiStatus {
   /** Whether the web-search switch can do anything for this provider. */
   searchSupported: boolean;
   /** i18n key explaining why it cannot; empty when it can. */
-  searchUnsupportedReason: string;
+  searchUnsupportedReason: AiReasonKey;
   /** Whether the provider reports how many searches ran. */
   searchCountSupported: boolean;
 }
@@ -392,16 +406,13 @@ export interface NoteCitation {
 
 export interface AiReply {
   content: string;
-  usage?: {
-    promptTokens?: number;
-    completionTokens?: number;
-  } | null;
+  usage: { promptTokens: number | null; completionTokens: number | null } | null;
   /** Sources cited by the answer; empty unless web search ran. */
-  citations?: Citation[];
+  citations: Citation[];
   /** How many searches the service actually ran for this turn. */
-  searches?: number;
+  searches: number;
   /** A search was attempted and did not produce results. */
-  searchFailed?: boolean;
+  searchFailed: boolean;
   skippedLocked: number;
   skippedEncrypted: number;
   truncated: boolean;
@@ -410,14 +421,14 @@ export interface AiReply {
   /** Images the model never saw: it cannot see images, or they were too big. */
   imagesSkipped: number;
   /** i18n key for why those images were skipped; empty when nothing was. */
-  imagesSkippedReason: string;
+  imagesSkippedReason: AiReasonKey;
   /** Note passages retrieved for "ask my notes"; empty outside that mode. */
   noteCitations: NoteCitation[];
   /** Retrieval mode: "" when off, else hybrid / semantic / keyword / none. */
   ragMode: string;
   /** Whether the retrieved sources included encrypted notes; saving such a
    * reply as a card must mirror that encryption. */
-  usedEncrypted?: boolean;
+  usedEncrypted: boolean;
 }
 
 export interface OrganizeResult {
@@ -786,8 +797,13 @@ export function vaultLock(): Promise<void> {
 export function vaultChangePassword(
   oldPassword: string,
   newPassword: string,
+  recoveryKey?: string,
 ): Promise<void> {
-  return invoke<void>("vault_change_password", { oldPassword, newPassword });
+  return invoke<void>("vault_change_password", {
+    oldPassword,
+    newPassword,
+    recoveryKey: recoveryKey ?? null,
+  });
 }
 
 /** Encrypts one note (requires an unlocked vault); returns the new record. */
@@ -910,18 +926,18 @@ export interface ScanHealth {
    * Set when the SQLite index cannot be read. The note files are fine; the
    * index is a rebuildable cache, so the fix is to rebuild it.
    */
-  indexError?: string | null;
+  indexError: string | null;
   /**
    * Set when the notes directory itself cannot be listed right now
    * (permissions, an unmounted cloud drive). The list then shows the last
    * known index; it must not be mistaken for "all notes deleted".
    */
-  scanError?: string | null;
+  scanError: string | null;
   /**
    * Encrypted files that are readable but fail to decrypt with the current
    * vault key. Counted only while the vault is unlocked.
    */
-  undecryptable?: number;
+  undecryptable: number;
 }
 
 export function scanHealth(): Promise<ScanHealth> {

@@ -33,7 +33,7 @@
    */
   const VIRTUAL_THRESHOLD = 40;
 
-  const CHIPS: { key: CategoryFilter; labelKey: string }[] = [
+const CHIPS = [
     { key: "all", labelKey: "noteList.all" },
     { key: "secret", labelKey: "noteList.secret" },
     { key: "link", labelKey: "noteList.link" },
@@ -41,7 +41,7 @@
     { key: "excerpt", labelKey: "noteList.excerpt" },
     { key: "pinned", labelKey: "noteList.pinned" },
     { key: "sourced", labelKey: "noteList.sourced" },
-  ];
+] as const;
 
   const visible = $derived(visibleNotes());
   /** The tag chip currently narrowing the list; `null` when a fixed chip is on. */

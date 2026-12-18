@@ -97,13 +97,17 @@ export async function lockVault(force = false): Promise<boolean> {
 export async function changeMasterPassword(
   oldPassword: string,
   newPassword: string,
+  recoveryKey?: string,
 ): Promise<boolean> {
   store.error = null;
   try {
-    await ipc.vaultChangePassword(oldPassword, newPassword);
+    await ipc.vaultChangePassword(oldPassword, newPassword, recoveryKey);
     return true;
   } catch (error) {
     store.error = describeError(error);
+    // A failed key rotation locks the vault backend-side so the next unlock
+    // can resume from the journal; mirror that state in the UI.
+    await refreshVaultStatus();
     return false;
   }
 }
@@ -180,4 +184,3 @@ export async function onVaultAutoLocked(): Promise<void> {
   await refreshVaultStatus();
   await refreshNotes();
 }
-

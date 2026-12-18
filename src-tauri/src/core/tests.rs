@@ -1026,7 +1026,8 @@ fn vault_status_tracks_lifecycle() {
         VaultStatus {
             configured: false,
             unlocked: false,
-            multiple: false
+            multiple: false,
+            has_recovery: false
         }
     );
     c.vault.configure("pw").unwrap();
@@ -1035,7 +1036,8 @@ fn vault_status_tracks_lifecycle() {
         VaultStatus {
             configured: true,
             unlocked: true,
-            multiple: false
+            multiple: false,
+            has_recovery: false
         }
     );
     c.vault.lock();
@@ -1044,7 +1046,8 @@ fn vault_status_tracks_lifecycle() {
         VaultStatus {
             configured: true,
             unlocked: false,
-            multiple: false
+            multiple: false,
+            has_recovery: false
         }
     );
 }
@@ -1066,7 +1069,8 @@ fn switching_root_locks_the_vault_for_the_new_directory() {
         VaultStatus {
             configured: false,
             unlocked: false,
-            multiple: false
+            multiple: false,
+            has_recovery: false
         }
     );
 }
@@ -2844,4 +2848,175 @@ fn withheld_search_text_is_cached_and_invalidated_on_change_and_lock() {
     );
     // The fallback still works after locking; it rebuilds lazily.
     assert_eq!(c.search_limited("ghp_zyxw", 10).len(), 1);
+}
+
+/// Changing the master password rotates the VMK and re-encrypts every
+/// ciphertext (notes, history, trash, attachments). Recovery stays bound; a
+/// missing/wrong recovery key refuses before touching anything.
+#[test]
+fn password_rotation_rekeys_notes_history_trash_and_attachments() {
+    const RECOVERY: &str = "ABCDEF-GHJKMNPQ-RSTUVW-234567";
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure_with_recovery("old-pw", RECOVERY).unwrap();
+
+    let rec = c.create(None, None).unwrap();
+    let rel = rec.rel_path.clone();
+    save_body(&mut c, &rel, "first secret");
+    c.encrypt_note(&rel).unwrap();
+    save_body(&mut c, &rel, "second secret");
+    let id = c.store.load(&rel).unwrap().id;
+
+    // Encrypted attachment: write a plaintext file into the note's attachment
+    // directory, then let encrypt_note's retry path seal it.
+    let att_dir = c.store.attachments_dir(&id).unwrap();
+    std::fs::create_dir_all(&att_dir).unwrap();
+    std::fs::write(att_dir.join("pic.txt"), b"attachment-secret").unwrap();
+    c.encrypt_note(&rel).unwrap();
+    let enc_path = att_dir.join("pic.txt.enc");
+    assert!(enc_path.is_file());
+    let old_attachment_bytes = std::fs::read(&enc_path).unwrap();
+
+    // A second encrypted note that gets trashed (its file keeps ciphertext).
+    let trashed = c.create(Some("trash secret".into()), None).unwrap();
+    c.encrypt_note(&trashed.rel_path).unwrap();
+    let trashed_path = c.store.abs_path(&trashed.rel_path);
+    c.delete(&trashed.rel_path).unwrap();
+    let trash_file = std::fs::read_dir(d.path().join(".trash"))
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    assert!(trash_file.is_file());
+    assert!(!trashed_path.exists());
+
+    let old_note_raw = std::fs::read_to_string(d.path().join(&rel)).unwrap();
+    let old_config = std::fs::read(d.path().join("vault.json")).unwrap();
+    let old_meta = std::fs::read_to_string(d.path().join(".vault-meta.json")).unwrap();
+
+    // A bound recovery key must be re-entered; otherwise nothing is written.
+    assert!(matches!(
+        c.vault.prepare_rotation("old-pw", "new-pw", None),
+        Err(crate::vault::crypto::VaultError::RecoveryKeyRequired)
+    ));
+    assert!(matches!(
+        c.vault
+            .prepare_rotation("old-pw", "new-pw", Some("WRONG-KEY")),
+        Err(crate::vault::crypto::VaultError::WrongRecoveryKey)
+    ));
+    assert_eq!(
+        std::fs::read(d.path().join("vault.json")).unwrap(),
+        old_config
+    );
+
+    let plan = c
+        .vault
+        .prepare_rotation("old-pw", "new-pw", Some(RECOVERY))
+        .unwrap();
+    let old_vmk = plan.old_vmk.clone();
+    let new_vmk = plan.new_vmk.clone();
+    assert_ne!(old_vmk.as_ref(), new_vmk.as_ref());
+    c.apply_rotation(plan).unwrap();
+    assert!(!d.path().join(".vault-rekey.json").exists());
+    assert_ne!(
+        std::fs::read_to_string(d.path().join(".vault-meta.json")).unwrap(),
+        old_meta
+    );
+
+    // Note ciphertext changed and is sealed under the new key only.
+    let new_note_raw = std::fs::read_to_string(d.path().join(&rel)).unwrap();
+    assert_ne!(old_note_raw, new_note_raw);
+    let disk_note = c.store.load(&rel).unwrap();
+    let crypto = disk_note.crypto.clone().unwrap();
+    let aad = super::note_aad_v2(&disk_note.id);
+    let old_vault = crate::vault::Vault::with_key(d.path().to_path_buf(), old_vmk.clone());
+    let new_vault = crate::vault::Vault::with_key(d.path().to_path_buf(), new_vmk.clone());
+    assert!(
+        old_vault
+            .decrypt_text(&aad, &crypto.nonce, &disk_note.body)
+            .is_err()
+    );
+    assert_eq!(
+        new_vault
+            .decrypt_text(&aad, &crypto.nonce, &disk_note.body)
+            .unwrap()
+            .as_str(),
+        "second secret"
+    );
+    // Attachment bytes changed and decrypt with the new key only.
+    let new_attachment_bytes = std::fs::read(&enc_path).unwrap();
+    assert_ne!(old_attachment_bytes, new_attachment_bytes);
+
+    // History snapshots decrypt under the new key and remain readable.
+    let history = c.note_history(&rel).unwrap();
+    assert!(!history.is_empty());
+    for version in &history {
+        let snapshot = c.read_note_version(&rel, &version.version).unwrap();
+        assert!(!snapshot.locked && snapshot.encrypted);
+    }
+
+    // New password and the same recovery key both open the vault, now with the new VMK.
+    let mut via_password = crate::vault::Vault::new(d.path().to_path_buf());
+    via_password.unlock("new-pw").unwrap();
+    let mut via_recovery = crate::vault::Vault::new(d.path().to_path_buf());
+    via_recovery.unlock(RECOVERY).unwrap();
+    assert_eq!(
+        via_password.current_key().unwrap().as_ref(),
+        via_recovery.current_key().unwrap().as_ref()
+    );
+    assert_eq!(via_password.current_key().unwrap().as_ref(), &*new_vmk);
+
+    // Old password no longer unlocks; restoring the old config is rejected by
+    // the authoritative generation.
+    let mut old_pw = crate::vault::Vault::new(d.path().to_path_buf());
+    assert!(old_pw.unlock("old-pw").is_err());
+    std::fs::write(d.path().join("vault.json"), &old_config).unwrap();
+    let mut rolled_back = crate::vault::Vault::new(d.path().to_path_buf());
+    assert!(rolled_back.unlock("old-pw").is_err());
+
+    // The old config write above overwrote vault.json in this temp dir, but
+    // the previous Core `c` still holds the rotated VMK: verify notes, history
+    // and trash are readable under the new key.
+    assert_eq!(c.get(&rel).unwrap().body, "second secret");
+    assert!(
+        !c.read_note_version(&rel, &history[0].version)
+            .unwrap()
+            .body
+            .is_empty()
+    );
+    assert!(trash_file.is_file());
+}
+
+/// A crash after migrating some/all ciphertexts but before the new config is
+/// committed is healed on the next unlock with the old password: the journal
+/// yields the new VMK, the migration resumes idempotently, and the new config
+/// (with the new password) is committed.
+#[test]
+fn interrupted_rotation_resumes_on_unlock() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("old-pw").unwrap();
+    let rec = c.create(Some("before crash".into()), None).unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+    save_body(&mut c, &rec.rel_path, "after edit");
+
+    let plan = c.vault.prepare_rotation("old-pw", "new-pw", None).unwrap();
+    let old_vault = crate::vault::Vault::with_key(d.path().to_path_buf(), plan.old_vmk.clone());
+    let new_vault = crate::vault::Vault::with_key(d.path().to_path_buf(), plan.new_vmk.clone());
+    // Simulate: journal written + data re-encrypted, then crash before commit.
+    crate::vault::rekey::write_journal(d.path(), &plan.journal).unwrap();
+    c.migrate_ciphertexts(&old_vault, &new_vault).unwrap();
+    assert!(d.path().join(".vault-rekey.json").exists());
+
+    // Old config still on disk; unlocking with the old password resumes.
+    c.vault.lock();
+    c.unlock("old-pw").unwrap();
+    assert!(!d.path().join(".vault-rekey.json").exists());
+    assert_eq!(c.get(&rec.rel_path).unwrap().body, "after edit");
+    // The committed config now opens with the new password, not the old one.
+    let mut v = crate::vault::Vault::new(d.path().to_path_buf());
+    v.unlock("new-pw").unwrap();
+    let mut old = crate::vault::Vault::new(d.path().to_path_buf());
+    assert!(old.unlock("old-pw").is_err());
 }

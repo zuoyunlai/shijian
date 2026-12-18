@@ -39,12 +39,12 @@
     secretMasked?: boolean;
   };
 
-  const CATEGORY_CHIPS = [
+const CATEGORY_CHIPS = [
     { value: "", labelKey: "review.categoryAuto" },
     { value: "note", labelKey: "noteList.note" },
     { value: "link", labelKey: "noteList.link" },
     { value: "secret", labelKey: "noteList.secret" },
-  ];
+] as const;
 
   const now = new Date();
   /** Collapsed is the default; only an explicit expansion lasts the day. */

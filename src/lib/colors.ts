@@ -3,13 +3,13 @@
  *  their own paper. */
 
 import type { NoteRecord } from "./ipc";
-import { t } from "./i18n.svelte";
+import { t, type TranslationKey } from "./i18n.svelte";
 
 export interface NoteColor {
   /** Stored front-matter value (`Note.color`); one of the seven palette keys. */
   key: string;
   /** i18n key for the swatch tooltip / aria-label. */
-  labelKey: string;
+  labelKey: TranslationKey;
 }
 
 export const NOTE_COLORS: readonly NoteColor[] = [

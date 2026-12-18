@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import type { NoteSummary } from "#lib/ipc.ts";
   import { colorFor } from "#lib/colors.ts";
   import {
@@ -38,6 +38,7 @@
   let busy = $state(false);
   let root: HTMLDivElement | undefined = $state();
   let triggerEl: HTMLButtonElement | undefined = $state();
+  let popoverEl: HTMLDivElement | undefined = $state();
   /** Whether the menu is open only because the pointer is over it. */
   let openedByHover = $state(false);
   let hoverOpenTimer: ReturnType<typeof setTimeout> | null = null;
@@ -104,6 +105,76 @@
     }
     if (!open) updatePosition();
     open = !open;
+    if (open) {
+      openedByHover = false;
+      void focusMenuItem(0);
+    }
+  }
+
+  /** Focusable controls in the popover, in DOM order (roving with arrows). */
+  function menuItems(): HTMLElement[] {
+    if (!popoverEl) return [];
+    return Array.from(
+      popoverEl.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+  }
+
+  async function focusMenuItem(index: number): Promise<void> {
+    await tick();
+    const items = menuItems();
+    if (items.length === 0) {
+      popoverEl?.focus();
+      return;
+    }
+    const wrapped = ((index % items.length) + items.length) % items.length;
+    items[wrapped].focus();
+  }
+
+  function closeAndReturnFocus(): void {
+    open = false;
+    openedByHover = false;
+    triggerEl?.focus();
+  }
+
+  function onTriggerKeyDown(event: KeyboardEvent): void {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    if (!open) {
+      updatePosition();
+      open = true;
+      openedByHover = false;
+    }
+    // Wait a tick for the popover to render, then focus first/last control.
+    void focusMenuItem(event.key === "ArrowUp" ? -1 : 0);
+  }
+
+  function onMenuKeyDown(event: KeyboardEvent): void {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeAndReturnFocus();
+      return;
+    }
+    if (event.key === "Tab") {
+      // Leaving the menu moves focus on; close it like a native menu button.
+      open = false;
+      openedByHover = false;
+      return;
+    }
+    const items = menuItems();
+    if (items.length === 0) return;
+    const current = items.indexOf(document.activeElement as HTMLElement);
+    const from = current === -1 ? 0 : current;
+    let next: number | null = null;
+    if (event.key === "ArrowDown") next = from + 1;
+    else if (event.key === "ArrowUp") next = from - 1;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = items.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    items[((next % items.length) + items.length) % items.length].focus();
   }
 
   // Close on outside press or Escape; only listens while the menu is open.
@@ -115,7 +186,11 @@
       }
     }
     function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") open = false;
+      if (event.key === "Escape") {
+        open = false;
+        openedByHover = false;
+        if (root?.contains(document.activeElement)) triggerEl?.focus();
+      }
     }
     function onScrollOrResize(): void {
       updatePosition();
@@ -251,15 +326,24 @@
     aria-haspopup="menu"
     aria-expanded={open}
     onclick={toggle}
+    onkeydown={onTriggerKeyDown}
   >
     <Icon name="more" size={16} />
   </button>
 
   {#if open}
-    <div class="popover" role="menu" style={popoverStyle}>
+    <div
+      class="popover"
+      role="menu"
+      tabindex="-1"
+      bind:this={popoverEl}
+      onkeydown={onMenuKeyDown}
+      style={popoverStyle}
+    >
       {#if !locked}
         <ColorPalette
           current={colorFor(record).key}
+          menu
           onpick={(color) => void pickColor(color)}
         />
       {/if}
@@ -289,6 +373,8 @@
                 type="button"
                 class="cat-btn"
                 class:active={(record.note.categoryOverride ?? "") === opt.value}
+                role="menuitemradio"
+                aria-checked={(record.note.categoryOverride ?? "") === opt.value}
                 disabled={busy}
                 onclick={() => void setCategory(opt.value)}
               >

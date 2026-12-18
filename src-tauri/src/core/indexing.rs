@@ -63,6 +63,7 @@ impl Core {
             configured: self.vault.is_configured(),
             unlocked: self.vault.is_unlocked(),
             multiple: self.vault.has_multiple_configs(),
+            has_recovery: self.vault.has_recovery(),
         }
     }
 
@@ -617,19 +618,7 @@ impl Core {
             .crypto
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("加密便签缺少 crypto 参数"))?;
-        if crypto.alg != NOTE_CRYPTO_ALG {
-            anyhow::bail!("不支持的加密算法：{}", crypto.alg);
-        }
-        let aad = match crypto.aad_version {
-            Some(NOTE_AAD_V2) => note_aad_v2(&note.id),
-            None => {
-                if !is_safe_id(&note.id) || RESERVED_CROSS_DOMAIN_IDS.contains(&note.id.as_str()) {
-                    anyhow::bail!("加密便签标识无效");
-                }
-                note.id.as_bytes().to_vec()
-            }
-            Some(other) => anyhow::bail!("不支持的加密版本：{other}"),
-        };
+        let aad = note_body_aad(note, crypto)?;
         self.vault
             .decrypt_text(&aad, &crypto.nonce, &note.body)
             .map_err(|err| anyhow::anyhow!("解密便签失败：{err}"))

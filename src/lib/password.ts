@@ -6,12 +6,14 @@
 
 export type PasswordStrength = "empty" | "weak" | "fair" | "strong";
 
+import type { TranslationKey } from "./i18n.svelte";
+
 export interface PasswordAssessment {
   strength: PasswordStrength;
   /** A short, human reason — what specifically is wrong or right. */
   reason: string;
   /** Translation key for `reason` (the UI must use this, not the Chinese text). */
-  reasonKey: string;
+  reasonKey: TranslationKey;
 }
 
 /** Passwords that are still the most common ones in the wild. */
@@ -103,7 +105,7 @@ function assessPasswordRaw(
   };
 }
 
-const REASON_KEYS: Record<string, string> = {
+const REASON_KEYS: Record<string, TranslationKey> = {
   "还没有输入主密码": "password.empty",
   "这是最常见的密码之一，请换一个": "password.common",
   "太短了，至少 8 个字符": "password.tooShort",

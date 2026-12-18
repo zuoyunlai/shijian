@@ -9,7 +9,7 @@
 // to a translation key. Anything unknown keeps its original text, because a
 // precise unknown error beats a vague translation.
 
-import { t } from "./i18n.svelte";
+import { t, type TranslationKey } from "./i18n.svelte";
 
 /**
  * Backend error → i18n key.
@@ -17,7 +17,7 @@ import { t } from "./i18n.svelte";
  * The key is matched as a substring of the backend message, so a message that
  * carries extra context still lands on the right sentence.
  */
-const PATTERNS: Array<[string, string]> = [
+const PATTERNS: Array<[string, TranslationKey]> = [
   ["保险箱已锁定", "error.vaultLocked"],
   ["尚未设置保险箱密码", "error.vaultNotConfigured"],
   ["密码错误", "error.wrongPassword"],
@@ -53,6 +53,9 @@ const PATTERNS: Array<[string, string]> = [
   ["便签过长", "error.noteTooLong"],
   ["便签在打开后已被外部修改", "error.staleNote"],
   ["该操作只能在主面板执行", "error.mainOnly"],
+  ["密钥轮换未完成", "error.rekeyIncomplete"],
+  ["此保险箱绑定了恢复密钥", "error.recoveryKeyRequired"],
+  ["恢复密钥不正确", "error.wrongRecoveryKey"],
   ["设置文件损坏且无法恢复数据目录", "error.settingsCorrupt"],
   ["设置文件这次没能读出来", "error.settingsUnreadable"],
   ["嵌入配置已变更", "error.embeddingChanged"],

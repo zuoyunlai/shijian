@@ -556,7 +556,9 @@ pub async fn vault_set_password(
             None => scratch.configure(password.as_str()).map_err(vault_message),
         };
         result?;
-        crate::lock(&state.core).adopt_unlocked(scratch);
+        crate::lock(&state.core)
+            .adopt_unlocked(scratch)
+            .map_err(vault_message)?;
         crate::touch_activity(state);
         Ok(())
     })
@@ -581,7 +583,9 @@ pub async fn vault_unlock(
         let password = zeroize::Zeroizing::new(password);
         let mut scratch = crate::vault::Vault::new(root);
         scratch.unlock(password.as_str()).map_err(vault_message)?;
-        crate::lock(&state.core).adopt_unlocked(scratch);
+        crate::lock(&state.core)
+            .adopt_unlocked(scratch)
+            .map_err(vault_message)?;
         crate::touch_activity(state);
         Ok(())
     })
@@ -601,26 +605,51 @@ pub async fn vault_lock(app: tauri::AppHandle) {
     crate::work::close(&app);
 }
 
-/// 修改主密码：只重新包裹 VMK，不重加密任何便签。
+/// 修改主密码并**轮换 VMK**：新 VMK 需要重加密所有密文（便签、历史、
+/// 回收站、附件、AI 密钥）。恢复密钥绑定时必须同时提供它，才能把新 VMK
+/// 重新包给同一把恢复密钥；否则下一步用户忘了新密码就会永久丢数据。
 #[tauri::command]
 pub async fn vault_change_password(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     old_password: String,
     new_password: String,
+    recovery_key: Option<String>,
 ) -> Result<(), String> {
     require_main(&window)?;
     if new_password.chars().count() < MIN_PASSWORD_LEN {
         return Err(format!("主密码至少需要 {MIN_PASSWORD_LEN} 个字符"));
     }
-    // Two derivations in a row.
+    // Argon2 derivations run on a detached snapshot off the Core lock; only
+    // the re-encryption/commit phase holds it.
     run_blocking(app, move |state| {
         let old_password = zeroize::Zeroizing::new(old_password);
         let new_password = zeroize::Zeroizing::new(new_password);
-        let mut scratch = crate::lock(&state.core).vault.snapshot();
-        scratch
-            .change_password(old_password.as_str(), new_password.as_str())
-            .map_err(vault_message)
+        let recovery_key = recovery_key.map(zeroize::Zeroizing::new);
+        let snapshot = crate::lock(&state.core).vault.snapshot();
+        let plan = snapshot
+            .prepare_rotation(
+                old_password.as_str(),
+                new_password.as_str(),
+                recovery_key.as_ref().map(|key| key.as_str()),
+            )
+            .map_err(vault_message)?;
+        match crate::lock(&state.core).apply_rotation(plan) {
+            Ok(()) => {
+                crate::touch_activity(state);
+                Ok(())
+            }
+            Err(err) => {
+                // Mixed old/new ciphertexts must not be served as if healthy:
+                // lock the vault so the next unlock resumes from the journal.
+                crate::lock(&state.core).lock();
+                crate::lock(&state.ai_session).clear();
+                Err(format!(
+                    "密钥轮换未完成，保险箱已锁定；请重新解锁以自动恢复。{}",
+                    vault_message(err)
+                ))
+            }
+        }
     })
     .await
 }

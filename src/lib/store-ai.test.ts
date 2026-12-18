@@ -81,6 +81,7 @@ function fullReply(content: string): AiReply {
     imagesSkipped: 0,
     imagesSkippedReason: "",
     ragMode: "",
+    usedEncrypted: false,
   } as AiReply;
 }
 

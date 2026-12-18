@@ -48,8 +48,8 @@ function record(
   };
 }
 
-const vaultUnlocked = { configured: false, unlocked: true, multiple: false };
-const vaultLocked = { configured: true, unlocked: false, multiple: false };
+const vaultUnlocked = { configured: false, unlocked: true, multiple: false, hasRecovery: false };
+const vaultLocked = { configured: true, unlocked: false, multiple: false, hasRecovery: false };
 
 describe("scanDueTodos", () => {
   beforeEach(() => {

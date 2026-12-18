@@ -219,6 +219,21 @@ fn map_vault_error(err: VaultError) -> AiKeyError {
     }
 }
 
+/// Re-encrypts `ai.json.enc` from the old VMK to the new one during vault key
+/// rotation. Idempotent: a file already decryptable with the new key is kept.
+pub fn rekey(root: &Path, old_vault: &Vault, new_vault: &Vault) -> Result<(), AiKeyError> {
+    if !root.join(AI_FILE).exists() {
+        return Ok(());
+    }
+    if read_roles(root, new_vault).is_ok() {
+        return Ok(());
+    }
+    let Some(roles) = read_roles(root, old_vault)? else {
+        return Ok(());
+    };
+    write_roles(root, new_vault, &roles)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +263,32 @@ mod tests {
         assert!(!raw.contains("apiKey"));
         let back = load_role(dir.path(), &vault, "chat").unwrap().unwrap();
         assert_eq!(back.api_key.as_str(), "sk-test-secret");
+    }
+
+    #[test]
+    fn rekey_moves_stored_keys_to_the_new_vmk_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::new(dir.path().to_path_buf());
+        vault.configure("pw").unwrap();
+        save_stored(
+            dir.path(),
+            &vault,
+            "chat",
+            &key("deepseek", "https://api.deepseek.com/v1", "sk-rekey-secret"),
+        )
+        .unwrap();
+        let old_vault = Vault::with_key(dir.path().to_path_buf(), vault.current_key().unwrap());
+        let new_raw = crate::vault::crypto::random_key();
+        let new_vault = Vault::with_key(dir.path().to_path_buf(), new_raw);
+        rekey(dir.path(), &old_vault, &new_vault).unwrap();
+        // Old VMK can no longer read the file; new VMK can.
+        assert!(load_role(dir.path(), &old_vault, "chat").is_err());
+        let back = load_role(dir.path(), &new_vault, "chat").unwrap().unwrap();
+        assert_eq!(back.api_key.as_str(), "sk-rekey-secret");
+        // Running again keeps the already-migrated file intact.
+        rekey(dir.path(), &old_vault, &new_vault).unwrap();
+        let again = load_role(dir.path(), &new_vault, "chat").unwrap().unwrap();
+        assert_eq!(again.api_key.as_str(), "sk-rekey-secret");
     }
 
     #[test]

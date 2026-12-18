@@ -57,7 +57,7 @@ export interface AiChatMeta {
   searchFailed: boolean;
   /** Images the model never saw, and why (an i18n key). */
   imagesSkipped: number;
-  imagesSkippedReason: string;
+    imagesSkippedReason: ipc.AiReasonKey;
   /** Retrieval mode for "ask my notes": "" off, else semantic / keyword / none. */
   ragMode: string;
 }

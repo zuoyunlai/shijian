@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env node
+#!/usr/bin/env node
 /**
  * Local mirror of .github/workflows/build.yml.
  *
@@ -108,6 +108,11 @@ const steps = [
   {
     name: "DTO contract",
     cmd: "node scripts/check-contract.mjs",
+    blocking: true,
+  },
+  {
+    name: "Tauri app command ACL",
+    cmd: "node scripts/check-acl.mjs",
     blocking: true,
   },
   ...(quick

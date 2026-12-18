@@ -43,6 +43,12 @@ pub enum VaultError {
     WeakRecoveryKey,
     #[error("改密未完成：{remaining} 个配置副本写入失败，请重试")]
     PartialPasswordChange { remaining: usize },
+    #[error("此保险箱绑定了恢复密钥；改密会轮换主密钥，请输入恢复密钥以重绑新密钥")]
+    RecoveryKeyRequired,
+    #[error("恢复密钥不正确，无法重绑新密钥")]
+    WrongRecoveryKey,
+    #[error("上一轮密钥轮换尚未完成：请重新解锁以自动完成恢复，完成前不能再次改密")]
+    RotationPending,
     #[error("读写失败：{0}")]
     Io(#[from] std::io::Error),
 }

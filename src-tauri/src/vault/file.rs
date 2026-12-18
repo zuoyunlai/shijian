@@ -183,30 +183,37 @@ pub fn unwrap_vmk_with_recovery(
 ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
     match unwrap_vmk(file, candidate) {
         Ok(vmk) => Ok(vmk),
-        Err(VaultError::WrongPassword) => {
-            let Some(recovery) = &file.recovery else {
-                return Err(VaultError::WrongPassword);
-            };
-            let salt: [u8; 16] = decode_fixed(&recovery.salt)?;
-            let nonce: [u8; 12] = decode_fixed(&recovery.wrap_nonce)?;
-            let wrapped = STANDARD
-                .decode(&recovery.wrapped_key)
-                .map_err(|_| VaultError::Corrupt)?;
-            if wrapped.len() != WRAPPED_KEY_LEN {
-                return Err(VaultError::Corrupt);
-            }
-            // 恢复密钥用自己记录的 KDF 参数派生，缺省（旧文件）回退到文件当前参数（V6）。
-            // 该参数同样来自不可信文件，必须与顶层参数走同一套范围校验，
-            // 否则被篡改的 tCost/mCost 会让一次解锁永远跑不完。
-            let params = recovery.kdf_params.unwrap_or(file.kdf_params);
-            validate_kdf_params(&params)?;
-            // 同 wrap_with_recovery_key：规范化结果是密钥材料，用 `Zeroizing` 擦除（#4）。
-            let normalized = Zeroizing::new(normalize_recovery_key(candidate));
-            let kek = derive_kek(normalized.as_str(), &salt, &params)?;
-            unwrap_key(&kek, &nonce, &wrapped)
-        }
+        Err(VaultError::WrongPassword) => unwrap_recovery_only(file, candidate),
         Err(err) => Err(err),
     }
+}
+
+/// Opens the vault through the recovery-key wrap only (never the password
+/// wrap), so a rotation can verify the recovery key against the old VMK.
+pub fn unwrap_recovery_only(
+    file: &VaultFile,
+    recovery_key: &str,
+) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+    let Some(recovery) = &file.recovery else {
+        return Err(VaultError::WrongPassword);
+    };
+    let salt: [u8; 16] = decode_fixed(&recovery.salt)?;
+    let nonce: [u8; 12] = decode_fixed(&recovery.wrap_nonce)?;
+    let wrapped = STANDARD
+        .decode(&recovery.wrapped_key)
+        .map_err(|_| VaultError::Corrupt)?;
+    if wrapped.len() != WRAPPED_KEY_LEN {
+        return Err(VaultError::Corrupt);
+    }
+    // 恢复密钥用自己记录的 KDF 参数派生，缺省（旧文件）回退到文件当前参数（V6）。
+    // 该参数同样来自不可信文件，必须与顶层参数走同一套范围校验，
+    // 否则被篡改的 tCost/mCost 会让一次解锁永远跑不完。
+    let params = recovery.kdf_params.unwrap_or(file.kdf_params);
+    validate_kdf_params(&params)?;
+    // 同 wrap_with_recovery_key：规范化结果是密钥材料，用 `Zeroizing` 擦除（#4）。
+    let normalized = Zeroizing::new(normalize_recovery_key(recovery_key));
+    let kek = derive_kek(normalized.as_str(), &salt, &params)?;
+    unwrap_key(&kek, &nonce, &wrapped)
 }
 
 /// 改密第一阶段：解出 VMK 并**在内存中**生成新文件内容，不写盘。
@@ -215,6 +222,7 @@ pub fn unwrap_vmk_with_recovery(
 /// 「解包→写盘」在第二个副本写失败时会留下分裂状态：一部分副本认新密码、其余
 /// 仍认旧密码，用户既可能被旧副本挡在门外，也可能以为改成了而实际没有（#5）。
 /// 因此先把每个能解开的副本都在内存里准备好，全部成功后再逐个原子写入。
+#[cfg(test)]
 pub fn prepare_password_change(path: &Path, old: &str, new: &str) -> Result<VaultFile, VaultError> {
     let file = load(path)?;
     let vmk = unwrap_vmk_with_recovery(&file, old)?;
@@ -236,6 +244,7 @@ pub fn prepare_password_change(path: &Path, old: &str, new: &str) -> Result<Vaul
 }
 
 /// 改密第二阶段：把第一阶段准备好的内容原子写入该副本。
+#[cfg(test)]
 pub fn commit_password_change(path: &Path, prepared: &VaultFile) -> Result<(), VaultError> {
     store(path, prepared)
 }
@@ -262,6 +271,52 @@ pub fn add_recovery_key_at(
         file.generation = Some(generation);
     }
     store(path, &file)
+}
+
+/// Builds a rotated vault config for `new_password` and `new_vmk`.
+///
+/// `old_file` only supplies the vault identity, whether a recovery key was
+/// bound, and its legacy KDF parameters (used when the recovery wrap lacked
+/// its own). If a recovery key is bound, the caller must supply it so the new
+/// VMK can be wrapped for recovery too; otherwise the recovery key would stop
+/// working after the rotation.
+pub fn build_rotated_file(
+    old_file: &VaultFile,
+    new_password: &str,
+    new_vmk: &[u8; 32],
+    recovery_key: Option<&str>,
+    old_vmk: &[u8; 32],
+) -> Result<VaultFile, VaultError> {
+    let recovery = if old_file.recovery.is_some() {
+        let Some(recovery_key) = recovery_key.map(str::trim).filter(|key| !key.is_empty()) else {
+            return Err(VaultError::RecoveryKeyRequired);
+        };
+        let opened = unwrap_recovery_only(old_file, recovery_key)
+            .map_err(|_| VaultError::WrongRecoveryKey)?;
+        let mut diff = 0u8;
+        for index in 0..32 {
+            diff |= opened[index] ^ old_vmk[index];
+        }
+        if diff != 0 {
+            return Err(VaultError::WrongRecoveryKey);
+        }
+        Some(wrap_with_recovery_key(
+            recovery_key,
+            new_vmk,
+            &old_file.kdf_params,
+        )?)
+    } else {
+        None
+    };
+    let mut file = build_file(new_password, new_vmk, KdfParams::default(), recovery)?;
+    file.vault_id = old_file.vault_id.clone();
+    file.generation = old_file.generation;
+    Ok(file)
+}
+
+/// Writes a prepared vault config atomically (used by rotation commit/resume).
+pub(crate) fn write_config(path: &Path, file: &VaultFile) -> Result<(), VaultError> {
+    store(path, file)
 }
 
 /// 生成新的保险箱身份（16 字节随机数的十六进制形式）。

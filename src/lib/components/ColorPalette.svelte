@@ -5,7 +5,9 @@
   let {
     current = null,
     onpick,
-  }: { current?: string | null; onpick: (color: string) => void } = $props();
+    menu = false,
+  }: { current?: string | null; onpick: (color: string) => void; menu?: boolean } =
+    $props();
 </script>
 
 <div class="palette" role="group" aria-label={t("color.noteColor")}>
@@ -16,7 +18,9 @@
       class:active={current === color.key}
       title={colorLabel(color)}
       aria-label={colorLabel(color)}
-      aria-pressed={current === color.key}
+      role={menu ? "menuitemradio" : undefined}
+      aria-checked={menu ? current === color.key : undefined}
+      aria-pressed={menu ? undefined : current === color.key}
       onclick={() => onpick(color.key)}
     >
       {#if current === color.key}

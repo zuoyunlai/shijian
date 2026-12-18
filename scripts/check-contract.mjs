@@ -13,7 +13,7 @@ import { join } from "node:path";
 
 const root = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
 
-/** Fields declared inside `export interface Name { … }`. */
+/** Fields declared inside `export interface Name { … }` (name, optional, type). */
 function tsFields(source, name) {
   const start = source.search(new RegExp(`export (interface|type) ${name}[ =]`));
   if (start === -1) throw new Error(`ipc.ts 中没有声明 ${name}`);
@@ -32,8 +32,10 @@ function tsFields(source, name) {
   }
   const body = source.slice(open + 1, end);
   const fields = [];
-  for (const match of body.matchAll(/^\s{2}([a-zA-Z_][a-zA-Z0-9_]*)\??:/gm)) {
-    fields.push(match[1]);
+  for (const line of body.split(/\r?\n/)) {
+    const match = line.match(/^\s{2}([a-zA-Z_][a-zA-Z0-9_]*)(\?)?:\s*(.*?);?\s*$/);
+    if (!match) continue;
+    fields.push({ name: match[1], optional: match[2] === "?", type: match[3].trim() });
   }
   return fields;
 }
@@ -59,22 +61,89 @@ function rustFields(source, name) {
   const camel = /rename_all\s*=\s*"camelCase"/.test(source.slice(Math.max(0, struct - 300), struct));
   const fields = [];
   let skippedNext = false;
+  let conditionalNext = false;
+  let pendingAttr = "";
   for (const line of body.split("\n")) {
-    const field = line.match(/^\s+pub ([a-z_][a-z0-9_]*):/);
-    if (field) {
-      const name = camel ? field[1].replace(/_([a-z])/g, (_, c) => c.toUpperCase()) : field[1];
-      if (!skippedNext) fields.push(name);
-      skippedNext = false;
+    const trimmed = line.trim();
+    // serde attributes may span several lines (e.g. `#[serde(\n default,\n
+    // skip_serializing_if = "Option::is_none"\n)]`); collect the whole block.
+    if (pendingAttr !== "" || trimmed.startsWith("#[serde(")) {
+      pendingAttr += ` ${trimmed}`;
+      if (pendingAttr.includes(")]")) {
+        if (/(^|[^\w])skip(?:_serializing|_deserializing)?(?=[,\s)])/.test(pendingAttr)) {
+          skippedNext = true;
+        }
+        if (/skip_serializing_if\s*=/.test(pendingAttr)) conditionalNext = true;
+        pendingAttr = "";
+      } else if (trimmed.startsWith("#[serde(") && !trimmed.includes(")]")) {
+        pendingAttr = pendingAttr.trim();
+      }
       continue;
     }
-    // `#[serde(skip)]` / `skip_serializing` removes a field from the wire;
-    // `skip_serializing_if` only omits it conditionally, so the field still
-    // belongs to the contract.
-    if (/^\s*#\[serde\([^)]*(skip|skip_serializing|skip_deserializing)\b(?![_])/.test(line)) {
-      skippedNext = true;
+    const field = line.match(/^\s+pub ([a-z_][a-z0-9_]*):\s*(.+?),?\s*$/);
+    if (field) {
+      const name = camel ? field[1].replace(/_([a-z])/g, (_, c) => c.toUpperCase()) : field[1];
+      if (!skippedNext) {
+        fields.push({
+          name,
+          type: field[2].trim(),
+          optional: /^Option</.test(field[2].trim()) || conditionalNext,
+        });
+      }
+      skippedNext = false;
+      conditionalNext = false;
+      continue;
     }
   }
   return fields;
+}
+
+function isNullableTs(type) {
+  return /\bnull\b|\bundefined\b/.test(type);
+}
+
+/** Coarse wire-type kind of a TS declaration (nullable unions stripped). */
+function tsKind(type) {
+  const base = type
+    .replace(/\bnull\b|\bundefined\b/g, "")
+    .replace(/^\s*\|\s*|\s*\|\s*$/g, "")
+    .trim();
+  if (/^readonly\s+/.test(base)) return "array";
+  if (/\[\]$/.test(base) || /^Array</.test(base) || /^readonly\s+\[/.test(type)) return "array";
+  if (/\bstring\b/.test(base) && !/\bnumber\b/.test(base)) return "string";
+  if (/\bnumber\b/.test(base) && !/\bstring\b/.test(base)) return "number";
+  if (/\bboolean\b/.test(base)) return "boolean";
+  if (/^Record</.test(base) || /^\{/.test(base)) return "object";
+  return null;
+}
+
+/** Coarse wire-type kind of a Rust field type (Option<>/Vec<> unwrapped one level). */
+function rustKind(type) {
+  let base = type.replace(/\s+/g, " ").trim();
+  const strip = (prefix) => {
+    if (!base.startsWith(prefix) || !base.endsWith(">")) return;
+    // Strip an outer Option<…> / Vec<…> only when its `>` really closes at the end.
+    let depth = 0;
+    for (let i = prefix.length - 1; i < base.length; i++) {
+      if (base[i] === "<") depth++;
+      else if (base[i] === ">") {
+        depth--;
+        if (depth === 0) {
+          if (i === base.length - 1) base = base.slice(prefix.length, -1).trim();
+          return;
+        }
+      }
+    }
+  };
+  strip("Option<");
+  if (/^Vec</.test(base)) return "array";
+  if (base === "String" || base === "&str" || base === "&'static str" || /^Cow<str>$/.test(base)) {
+    return "string";
+  }
+  if (/^(u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64)$/.test(base)) return "number";
+  if (base === "bool") return "boolean";
+  if (/^(HashMap|BTreeMap)</.test(base)) return "object";
+  return null;
 }
 
 const ipc = readFileSync(join(root, "src/lib/ipc.ts"), "utf8");
@@ -154,9 +223,28 @@ for (const pair of pairs) {
   const rust = rustFields(pair.source, pair.rustName ?? pair.name);
   // The frontend reads every field the backend sends; a field it declares
   // that the backend never sends is a lie in the type.
-  const missingInTs = rust.filter((field) => !ts.includes(field));
-  const extraInTs = ts.filter((field) => !rust.includes(field));
-  if (missingInTs.length > 0 || extraInTs.length > 0) {
+  const tsByName = new Map(ts.map((field) => [field.name, field]));
+  const rustByName = new Map(rust.map((field) => [field.name, field]));
+  const missingInTs = rust.filter((field) => !tsByName.has(field.name)).map((f) => f.name);
+  const extraInTs = ts.filter((field) => !rustByName.has(field.name)).map((f) => f.name);
+  const typeErrors = [];
+  for (const [name, rustField] of rustByName) {
+    const tsField = tsByName.get(name);
+    if (!tsField) continue;
+    const nullableTs = tsField.optional || isNullableTs(tsField.type);
+    if (rustField.optional && !nullableTs) {
+      typeErrors.push(`${name}: Rust 可省略/Option，TS 却声明为必填（运行时会收到 null 或 undefined）`);
+    }
+    if (!rustField.optional && tsField.optional) {
+      typeErrors.push(`${name}: Rust 必定序列化，TS 却标了 ?`);
+    }
+    const rk = rustKind(rustField.type);
+    const tk = tsKind(tsField.type);
+    if (rk && tk && rk !== tk) {
+      typeErrors.push(`${name}: 类型不一致（Rust ${rustField.type} ≈ ${rk}，TS ${tsField.type} ≈ ${tk}）`);
+    }
+  }
+  if (missingInTs.length > 0 || extraInTs.length > 0 || typeErrors.length > 0) {
     failures++;
     console.error(`${pair.name} 契约不一致：`);
     if (missingInTs.length > 0) {
@@ -165,8 +253,9 @@ for (const pair of pairs) {
     if (extraInTs.length > 0) {
       console.error(`  前端声明了、后端不发送：${extraInTs.join(", ")}`);
     }
+    for (const error of typeErrors) console.error(`  ${error}`);
   } else {
-    console.log(`${pair.name}: ${rust.length} 个字段一致`);
+    console.log(`${pair.name}: ${rust.length} 个字段一致（名称/可空/基础类型）`);
   }
 }
 

@@ -10,18 +10,28 @@ impl Core {
         let mut scratch = self.vault.snapshot();
         scratch.unlock(password)?;
         self.vault.adopt_unlocked(&mut scratch);
-        self.on_unlocked();
+        self.on_unlocked()?;
         Ok(())
     }
 
     /// Installs a vault already unlocked off-lock (see `commands::vault_unlock`)
     /// and refreshes the caches derived from the VMK.
-    pub fn adopt_unlocked(&mut self, mut vault: Vault) {
+    pub fn adopt_unlocked(&mut self, mut vault: Vault) -> Result<(), VaultError> {
         self.vault.adopt_unlocked(&mut vault);
-        self.on_unlocked();
+        self.on_unlocked()
     }
 
-    fn on_unlocked(&mut self) {
+    fn on_unlocked(&mut self) -> Result<(), VaultError> {
+        // If a previous VMK rotation crashed part-way, finish it before
+        // populating any cache: the library may hold a mix of old-key and
+        // new-key ciphertexts until the journal is resolved.
+        let resumed = match self.finish_pending_rotation() {
+            Ok(resumed) => resumed,
+            Err(err) => {
+                self.lock();
+                return Err(err);
+            }
+        };
         self.populate_decrypted();
         // Snapshots taken before a note was encrypted (or by an older build)
         // may still hold plaintext on disk; now that the VMK is available,
@@ -35,6 +45,10 @@ impl Core {
         for id in ids {
             self.encrypt_plaintext_history(&id);
         }
+        if resumed {
+            self.rebuild_index_full();
+        }
+        Ok(())
     }
 
     /// Locks the vault and drops every decrypted body from memory.
@@ -298,5 +312,264 @@ impl Core {
             self.record_write(path);
         }
         Ok(())
+    }
+
+    /// Applies a prepared VMK rotation: journal → re-encrypt all ciphertexts →
+    /// commit new vault configs/meta → install the new key → rebuild caches.
+    /// Idempotent after a crash (see [`Self::finish_pending_rotation`]).
+    pub fn apply_rotation(
+        &mut self,
+        plan: crate::vault::state::RotationPlan,
+    ) -> Result<(), VaultError> {
+        let root = plan.root.clone();
+        crate::vault::rekey::write_journal(&root, &plan.journal)?;
+        let old_vault = Vault::with_key(root.clone(), plan.old_vmk.clone());
+        let new_vault = Vault::with_key(root.clone(), plan.new_vmk.clone());
+        self.migrate_ciphertexts(&old_vault, &new_vault)?;
+        self.write_rotation_configs(&root, &plan.journal)?;
+        self.vault
+            .install_key(plan.new_vmk.clone(), plan.active_config.clone());
+        crate::vault::rekey::remove_journal(&root)?;
+        self.on_unlocked()?;
+        self.rebuild_index_full();
+        Ok(())
+    }
+
+    /// Completes an interrupted rotation, if any. Returns whether work was
+    /// resumed. The current vault key may be either the old VMK (config not
+    /// committed yet) or the new one (new config already landed).
+    pub(crate) fn finish_pending_rotation(&mut self) -> Result<bool, VaultError> {
+        let root = self.store.root().to_path_buf();
+        let Some(journal) = crate::vault::rekey::read_journal(&root)? else {
+            return Ok(false);
+        };
+        let current = self.vault.current_key().ok_or(VaultError::Locked)?;
+        let (old_vmk, new_vmk, upgraded_to_new) =
+            if let Ok(new_bytes) = journal.new_key_by_old.open(&current) {
+                (current.clone(), key_from_bytes(new_bytes)?, true)
+            } else if let Ok(old_bytes) = journal.old_key_by_new.open(&current) {
+                (key_from_bytes(old_bytes)?, current.clone(), false)
+            } else {
+                return Err(VaultError::Corrupt);
+            };
+        let old_vault = Vault::with_key(root.clone(), old_vmk);
+        let new_vault = Vault::with_key(root.clone(), new_vmk.clone());
+        self.migrate_ciphertexts(&old_vault, &new_vault)?;
+        self.write_rotation_configs(&root, &journal)?;
+        crate::vault::rekey::remove_journal(&root)?;
+        if upgraded_to_new {
+            let active = self
+                .vault
+                .active_config_path()
+                .filter(|path| {
+                    journal.configs.iter().any(|config| {
+                        path.file_name().and_then(|name| name.to_str())
+                            == Some(config.file_name.as_str())
+                    })
+                })
+                .unwrap_or_else(|| root.join(&journal.configs[0].file_name));
+            self.vault.install_key(new_vmk, active);
+        }
+        Ok(true)
+    }
+
+    fn write_rotation_configs(
+        &self,
+        root: &std::path::Path,
+        journal: &crate::vault::rekey::RekeyJournal,
+    ) -> Result<(), VaultError> {
+        for config in &journal.configs {
+            crate::vault::file::write_config(&root.join(&config.file_name), &config.file)?;
+        }
+        Vault::commit_meta(root, &journal.vault_id, journal.new_generation)
+    }
+
+    /// Re-encrypts every VMK-sealed blob (notes, history, trash, attachments,
+    /// AI keys) from `old` to `new`. A blob already decryptable with `new` is
+    /// left untouched, which makes the pass safe to resume.
+    pub(crate) fn migrate_ciphertexts(
+        &mut self,
+        old: &Vault,
+        new: &Vault,
+    ) -> Result<(), VaultError> {
+        let root = self.store.root().to_path_buf();
+        // 1. Current notes.
+        let (loaded, skipped) = self.store.load_all();
+        if !skipped.is_empty() {
+            // A note we cannot read might still hold old-key ciphertext. Do not
+            // switch keys while a readable-looking old file could be missed.
+            return Err(VaultError::Io(std::io::Error::other(format!(
+                "有 {} 个便签文件读不出来，已中止密钥轮换",
+                skipped.len()
+            ))));
+        }
+        for loaded_note in loaded {
+            let rel = loaded_note.rel_path.clone();
+            let mut note = loaded_note.note;
+            if !rekey_note(&mut note, old, new)? {
+                continue;
+            }
+            self.store
+                .save(&rel, &note)
+                .map_err(|err| VaultError::Io(std::io::Error::other(err.to_string())))?;
+            let written = self.store.abs_path(&rel);
+            self.record_write(written);
+        }
+        // 2. History snapshots.
+        if let Ok(entries) = std::fs::read_dir(root.join(".history")) {
+            for entry in entries.flatten() {
+                if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                    continue;
+                }
+                let id = entry.file_name().to_string_lossy().into_owned();
+                if !is_safe_id(&id) {
+                    continue;
+                }
+                for version in self.store.list_history(&id) {
+                    let Ok(mut note) = self.store.read_history(&id, &version.name) else {
+                        continue;
+                    };
+                    if !rekey_note(&mut note, old, new)? {
+                        continue;
+                    }
+                    self.store
+                        .save_history_note(&id, &version.name, &note)
+                        .map_err(|err| VaultError::Io(std::io::Error::other(err.to_string())))?;
+                    if let Some(dir) = self.store.history_dir(&id) {
+                        self.record_write(dir.join(&version.name));
+                    }
+                }
+            }
+        }
+        // 3. Trashed notes (encrypted files waiting to be restored).
+        let trash_dir = root.join(".trash");
+        if let Ok(entries) = std::fs::read_dir(&trash_dir) {
+            for entry in entries.flatten() {
+                if !entry
+                    .file_type()
+                    .map(|kind| kind.is_file())
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let path = entry.path();
+                let Ok(raw) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let Ok(mut note) = crate::note::parse(&raw) else {
+                    continue;
+                };
+                if !rekey_note(&mut note, old, new)? {
+                    continue;
+                }
+                let serialized = crate::note::serialize(&note);
+                crate::fsutil::atomic_write(&path, serialized.as_bytes())?;
+                self.record_write(path);
+            }
+        }
+        // 4. Encrypted attachments, both in `attachments/` and in `.trash/`
+        // attachment directories (`{id}.{timestamp}`).
+        let mut enc_files = Vec::new();
+        collect_enc_files(&root.join("attachments"), &mut enc_files);
+        if let Ok(entries) = std::fs::read_dir(&trash_dir) {
+            for entry in entries.flatten() {
+                if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                    collect_enc_files(&entry.path(), &mut enc_files);
+                }
+            }
+        }
+        for path in enc_files {
+            let Some(parent) = path.parent() else {
+                continue;
+            };
+            let Some(dir_name) = parent.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let id = dir_name.split('.').next().unwrap_or("");
+            if !is_safe_id(id) {
+                continue;
+            }
+            let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let Some(original) = file_name.strip_suffix(".enc") else {
+                continue;
+            };
+            let aad = attachment_aad(id, original);
+            let raw = std::fs::read(&path)?;
+            let Some((nonce, ciphertext)) = split_encrypted(&raw) else {
+                return Err(VaultError::Corrupt);
+            };
+            if new.decrypt_bytes(aad.as_bytes(), nonce, ciphertext).is_ok() {
+                continue;
+            }
+            let plaintext = old
+                .decrypt_bytes(aad.as_bytes(), nonce, ciphertext)
+                .map_err(|_| VaultError::Corrupt)?;
+            let (new_nonce, new_ciphertext) =
+                new.encrypt_bytes(aad.as_bytes(), plaintext.as_slice())?;
+            crate::fsutil::atomic_write(&path, &encrypted_payload(&new_nonce, &new_ciphertext))?;
+            self.record_write(path);
+        }
+        // 5. Stored AI API keys (`ai.json.enc`).
+        crate::ai::config::rekey(&root, old, new)
+            .map_err(|err| VaultError::Io(std::io::Error::other(err.to_string())))?;
+        Ok(())
+    }
+}
+
+fn key_from_bytes(bytes: Zeroizing<Vec<u8>>) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+    let array: [u8; 32] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| VaultError::Corrupt)?;
+    Ok(Zeroizing::new(array))
+}
+
+/// Re-seals one encrypted note in place. Returns false for plaintext notes and
+/// for notes already sealed under the new key.
+fn rekey_note(note: &mut Note, old: &Vault, new: &Vault) -> Result<bool, VaultError> {
+    if !note.encrypted {
+        return Ok(false);
+    }
+    let Some(crypto) = note.crypto.clone() else {
+        return Err(VaultError::Corrupt);
+    };
+    let aad = note_body_aad(note, &crypto).map_err(|_| VaultError::Corrupt)?;
+    if new.decrypt_text(&aad, &crypto.nonce, &note.body).is_ok() {
+        return Ok(false);
+    }
+    let plaintext = old
+        .decrypt_text(&aad, &crypto.nonce, &note.body)
+        .map_err(|_| VaultError::Corrupt)?;
+    let (nonce, ciphertext) = new.encrypt_text(&aad, plaintext.as_str())?;
+    note.crypto = Some(NoteCrypto {
+        alg: crypto.alg,
+        nonce,
+        aad_version: crypto.aad_version,
+    });
+    note.body = ciphertext;
+    Ok(true)
+}
+
+fn collect_enc_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            collect_enc_files(&path, out);
+        } else if file_type.is_file()
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".enc"))
+        {
+            out.push(path);
+        }
     }
 }

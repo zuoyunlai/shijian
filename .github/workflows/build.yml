@@ -1,4 +1,4 @@
-﻿name: build
+name: build
 
 on:
   push:
@@ -83,6 +83,8 @@ jobs:
       - run: node scripts/check-version.mjs
       - run: node scripts/check-i18n.mjs
       - run: node scripts/check-contract.mjs
+      - name: Tauri app command ACL
+        run: node scripts/check-acl.mjs
       # 状态锁必须统一走 crate::lock，catch_unwind 必须标注：一次性把 C9 那类
       # 「锁中毒后静默降级」挡在合并前。
       - run: node scripts/check-panic-paths.mjs

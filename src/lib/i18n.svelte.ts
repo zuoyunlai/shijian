@@ -398,6 +398,8 @@ const dict = {
     recoveryKeyPlaceholder: { zh: "恢复密钥（大小写和连字符均可忽略）", en: "Recovery key (case and hyphens do not matter)" },
     unlockRecoveryHint: { zh: "粘贴恢复密钥即可解锁；解锁后可以设置新的主密码。", en: "Paste the recovery key to unlock; you can set a new master password afterwards." },
     oldPasswordRecoveryHint: { zh: "忘记主密码时，「当前主密码」可以直接填恢复密钥。", en: "If you forgot the master password, enter the recovery key as the current password." },
+    recoveryKeyForRotation: { zh: "用于轮换的恢复密钥", en: "Recovery key for rotation" },
+    rotationRecoveryHint: { zh: "改密会生成新的主密钥并重新加密所有加密便签、历史版本、回收站、附件与已保存的 AI 密钥。请再次输入恢复密钥，以便把新主密钥重新绑定给同一恢复密钥。", en: "Changing the password creates a new vault key and re-encrypts every encrypted note, history version, trashed note, attachment and stored AI key. Re-enter the recovery key so the new vault key can be wrapped for the same recovery key." },
     multipleConfigs: { zh: "检测到多个保险箱配置副本（可能来自网盘冲突），已使用最新的可解锁文件。", en: "Multiple vault configuration copies found (likely a cloud-sync conflict); the newest decryptable one is in use." },
     password: { zh: "主密码", en: "Master password" },
     confirmPassword: { zh: "确认主密码", en: "Confirm password" },
@@ -791,10 +793,29 @@ const dict = {
     settingsUnreadable: { zh: "设置文件这次没能读出来（可能被杀毒软件或云盘占用），为避免覆盖原有配置，暂不保存。请重启应用后再改。", en: "The settings file could not be read (another program may be holding it). Saving is paused to avoid overwriting it; restart the app and try again." },
     embeddingChanged: { zh: "嵌入配置已变更，本轮语义索引结果已丢弃；请按新配置重建索引。", en: "The embedding configuration changed, so this semantic-index run was discarded. Rebuild the index with the new configuration." },
     workWindowOnly: { zh: "大窗只能保存当前正在编辑的便签。", en: "The work window can only save the note it is currently editing." },
+    rekeyIncomplete: { zh: "密钥轮换未完成，保险箱已锁定；请重新解锁以自动恢复。", en: "The key rotation did not finish and the vault is locked. Unlock again to finish the recovery automatically." },
+    recoveryKeyRequired: { zh: "此保险箱绑定了恢复密钥；改密会轮换主密钥，请输入恢复密钥以重绑新密钥。", en: "This vault has a recovery key bound. Changing the password rotates the vault key, so enter the recovery key to re-wrap the new key." },
+    wrongRecoveryKey: { zh: "恢复密钥不正确，无法重绑新密钥。", en: "That recovery key is not correct, so the new vault key cannot be wrapped for it." },
     emptyNote: { zh: "便签内容为空", en: "The note is empty." },
     noteTooLong: { zh: "便签太长了", en: "The note is too long." },
   },
 } as const;
+
+/** Every dot-separated leaf key of `dict`; a typo in `t()` is now a type error. */
+type LeafPaths<T> = {
+  [K in keyof T & string]: T[K] extends { zh: infer Z; en: infer E }
+    ? Z extends string | ((...args: never[]) => string)
+      ? E extends string | ((...args: never[]) => string)
+        ? K
+        : never
+      : T[K] extends object
+        ? `${K}.${LeafPaths<T[K]>}`
+        : never
+    : T[K] extends object
+      ? `${K}.${LeafPaths<T[K]>}`
+      : never;
+}[keyof T & string];
+export type TranslationKey = LeafPaths<typeof dict>;
 
 type DictLeaf = { zh: string | ((...args: never[]) => string); en: string | ((...args: never[]) => string) };
 
@@ -819,7 +840,7 @@ export function setLocale(next: Locale): void {
 }
 
 /** Look up a translation. Supports string values and functions (for interpolation). */
-export function t(path: string, ...args: unknown[]): string {
+export function t(path: TranslationKey, ...args: unknown[]): string {
   const leaf = resolve(dict, path);
   if (!leaf) return path;
   const value = leaf[locale.current];

@@ -40,6 +40,8 @@
   let oldPassword = $state("");
   let newPassword = $state("");
   let newPassword2 = $state("");
+  /** Only needed while a recovery key is bound: rotation re-wraps the new VMK. */
+  let rotationRecoveryKey = $state("");
   let confirmingDecrypt = $state(false);
   /** The recovery key the user must keep: it opens the vault without the password. */
   let recoveryKey = $state<string | null>(null);
@@ -164,12 +166,17 @@
       return;
     }
     busy = true;
-    const ok = await changeMasterPassword(oldPassword, newPassword);
+    const ok = await changeMasterPassword(
+      oldPassword,
+      newPassword,
+      rotationRecoveryKey.trim() || undefined,
+    );
     busy = false;
     if (ok) {
       oldPassword = "";
       newPassword = "";
       newPassword2 = "";
+      rotationRecoveryKey = "";
       changing = false;
       message = t("vault.changed");
     } else {
@@ -365,6 +372,17 @@
           autocomplete="current-password"
         />
         <span class="hint">{t("vault.oldPasswordRecoveryHint")}</span>
+        {#if store.vaultStatus?.hasRecovery}
+          <span class="hint">{t("vault.rotationRecoveryHint")}</span>
+          <input
+            class="input"
+            type="password"
+            bind:value={rotationRecoveryKey}
+            placeholder={t("vault.recoveryKeyPlaceholder")}
+            aria-label={t("vault.recoveryKeyForRotation")}
+            autocomplete="off"
+          />
+        {/if}
         <input
           class="input"
           type="password"
@@ -391,7 +409,11 @@
           <button
             type="button"
             class="primary"
-            disabled={busy || !oldPassword || !newPassword || !newPassword2}
+            disabled={busy ||
+              !oldPassword ||
+              !newPassword ||
+              !newPassword2 ||
+              (!!store.vaultStatus?.hasRecovery && !rotationRecoveryKey.trim())}
             onclick={() => void submitChange()}
           >
             {busy ? t("vault.changing") : t("vault.changeAction")}

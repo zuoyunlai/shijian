@@ -130,6 +130,9 @@ pub struct VaultStatus {
     pub unlocked: bool,
     /// More than one `vault*.json` exists (a cloud-sync conflict copy).
     pub multiple: bool,
+    /// The active vault config also binds a recovery key (password rotation
+    /// must re-enter it so the new VMK can be wrapped for recovery too).
+    pub has_recovery: bool,
 }
 
 /// Outcome of a batch encryption or decryption run. `encrypted` counts the
@@ -415,6 +418,23 @@ fn attachment_aad(id: &str, name: &str) -> String {
 
 fn note_aad_v2(id: &str) -> Vec<u8> {
     format!("note:v2:{id}").into_bytes()
+}
+
+/// Validates the note's crypto metadata and returns the AAD it was sealed with.
+pub(super) fn note_body_aad(note: &Note, crypto: &NoteCrypto) -> Result<Vec<u8>> {
+    if crypto.alg != NOTE_CRYPTO_ALG {
+        anyhow::bail!("不支持的加密算法：{}", crypto.alg);
+    }
+    match crypto.aad_version {
+        Some(NOTE_AAD_V2) => Ok(note_aad_v2(&note.id)),
+        None => {
+            if !is_safe_id(&note.id) || RESERVED_CROSS_DOMAIN_IDS.contains(&note.id.as_str()) {
+                anyhow::bail!("加密便签标识无效");
+            }
+            Ok(note.id.as_bytes().to_vec())
+        }
+        Some(other) => anyhow::bail!("不支持的加密版本：{other}"),
+    }
 }
 
 /// On-disk form of an encrypted attachment: base64 nonce, newline, ciphertext.

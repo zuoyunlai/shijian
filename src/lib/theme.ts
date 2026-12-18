@@ -3,11 +3,11 @@
 // to the document root as CSS attributes and keeps "system" live.
 
 import type { PaletteId, ThemeMode } from "./ipc";
-import { t } from "./i18n.svelte";
+import { t, type TranslationKey } from "./i18n.svelte";
 
 export interface PaletteDefinition {
   id: PaletteId;
-  labelKey: string;
+  labelKey: TranslationKey;
 }
 
 export const PALETTES: readonly PaletteDefinition[] = [
@@ -18,7 +18,7 @@ export const PALETTES: readonly PaletteDefinition[] = [
   { id: "violet", labelKey: "theme.violet" },
 ];
 
-export const THEME_MODES: readonly { id: ThemeMode; labelKey: string }[] = [
+export const THEME_MODES: readonly { id: ThemeMode; labelKey: TranslationKey }[] = [
   { id: "light", labelKey: "theme.light" },
   { id: "dark", labelKey: "theme.dark" },
   { id: "system", labelKey: "theme.system" },
@@ -30,7 +30,7 @@ export function paletteLabel(palette: PaletteDefinition): string {
 }
 
 /** Theme-mode label resolved through the current locale. */
-export function themeModeLabel(mode: { id: ThemeMode; labelKey: string }): string {
+export function themeModeLabel(mode: { id: ThemeMode; labelKey: TranslationKey }): string {
   return t(mode.labelKey);
 }
 
