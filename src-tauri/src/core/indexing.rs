@@ -1,5 +1,62 @@
 use super::*;
 
+/// Index rows collected from disk during a rebuild, before they replace the
+/// live index in one transaction.
+pub(crate) struct RebuildScan {
+    skipped: Vec<crate::store::SkippedFile>,
+    loaded_paths: HashSet<String>,
+    rows: Vec<(String, Note, String, String, String)>,
+    acked_from_disk: HashSet<String>,
+}
+
+impl RebuildScan {
+    fn new() -> Self {
+        Self {
+            skipped: Vec::new(),
+            loaded_paths: HashSet::new(),
+            rows: Vec::new(),
+            acked_from_disk: HashSet::new(),
+        }
+    }
+
+    fn push_skipped(&mut self, file: crate::store::SkippedFile) {
+        self.skipped.push(file);
+    }
+
+    fn push_loaded(&mut self, loaded: crate::store::LoadedNote) {
+        let crate::store::LoadedNote { rel_path, mut note } = loaded;
+        self.loaded_paths.insert(rel_path.clone());
+        if note.duplicate_ack {
+            self.acked_from_disk.insert(rel_path.clone());
+        }
+        // Encrypted bodies never reach the text columns of SQLite, not even
+        // in a rebuild: the row keeps its metadata, the ciphertext in its own
+        // columns, and a per-note sentinel hash so masked notes are not all
+        // seen as the same content. Keeping the ciphertext is what lets an
+        // unlock rebuild the search cache without reading the file again.
+        if note.encrypted {
+            let sentinel = format!("encrypted:{rel_path}");
+            self.rows
+                .push((rel_path, note, "secret".to_owned(), String::new(), sentinel));
+            return;
+        }
+        let category = effective_category(&note).to_owned();
+        // A note filed as a secret keeps no body in the index either, even in
+        // a rebuild (the index is the file the plaintext would otherwise
+        // survive in).
+        if body_withheld(&note, &category) {
+            let sentinel = withheld_hash(&rel_path);
+            note.body.clear();
+            self.rows
+                .push((rel_path, note, category, String::new(), sentinel));
+            return;
+        }
+        let norm_body = normalize_body(&note.body);
+        let hash = content_hash(&note.body);
+        self.rows.push((rel_path, note, category, norm_body, hash));
+    }
+}
+
 impl Core {
     pub fn vault_status(&self) -> VaultStatus {
         VaultStatus {
@@ -35,12 +92,32 @@ impl Core {
     }
 
     fn rebuild_index_inner(&mut self, preserve_unreadable: bool) {
+        if !self.can_rebuild(preserve_unreadable) {
+            return;
+        }
+        let (loaded, skipped) = self.store.load_all();
+        let mut scan = RebuildScan::new();
+        for file in skipped {
+            scan.push_skipped(file);
+        }
+        for loaded_note in loaded {
+            scan.push_loaded(loaded_note);
+        }
+        if preserve_unreadable && !scan.skipped.is_empty() {
+            self.preserve_skipped_rows(&mut scan);
+        }
+        self.apply_rebuild_scan(scan);
+    }
+
+    /// Guards shared by every rebuild entry point: never replace the index
+    /// with an empty scan when the notes directory itself is unavailable.
+    pub(crate) fn can_rebuild(&self, preserve_unreadable: bool) -> bool {
         if !self.store.notes_dir_readable() {
             // Replacing the index with an empty scan would present "all notes
             // deleted". Keep the last known state until the directory is
             // readable again.
             eprintln!("便签目录暂时无法读取，保留现有索引");
-            return;
+            return false;
         }
         if preserve_unreadable && !self.store.notes_dir_exists() && !self.index.list(1).is_empty() {
             // The folder is gone right now but the index knows about notes
@@ -48,128 +125,93 @@ impl Core {
             // rows: a missing directory is indistinguishable from "the drive
             // has not been mounted yet".
             eprintln!("便签目录不存在，保留现有索引");
-            return;
+            return false;
         }
+        true
+    }
 
-        let (loaded, skipped) = self.store.load_all();
-        self.skipped = skipped
+    /// Keeps the previous row of every file that still exists on disk but
+    /// could not be read this round (cloud placeholder, transient IO error,
+    /// invalid UTF-8). Rows whose file is gone do not survive.
+    fn preserve_skipped_rows(&self, scan: &mut RebuildScan) {
+        let skipped_paths: HashSet<&str> = scan
+            .skipped
+            .iter()
+            .map(|file| file.rel_path.as_str())
+            .collect();
+        // A row whose file cannot be read right now still owns the
+        // ciphertext indexed earlier; a rebuild must not drop it, or the
+        // note would become unsearchable after the next unlock.
+        let preserved_encrypted: HashMap<String, crate::index::EncryptedRow> = self
+            .index
+            .encrypted_rows()
+            .into_iter()
+            .map(|row| (row.rel_path.clone(), row))
+            .collect();
+        // Only files that still exist but could not be read this round
+        // keep their row. A row whose file is gone (deleted or renamed
+        // outside the app) must not survive.
+        for indexed in self.index.list_all() {
+            if scan.loaded_paths.contains(&indexed.rel_path)
+                || !skipped_paths.contains(indexed.rel_path.as_str())
+            {
+                continue;
+            }
+            if indexed.note.encrypted {
+                let rel_path = indexed.rel_path;
+                let mut note = indexed.note;
+                if let Some(encrypted) = preserved_encrypted.get(&rel_path) {
+                    note.body.clone_from(&encrypted.ciphertext);
+                    note.crypto = Some(NoteCrypto {
+                        alg: encrypted.alg.clone(),
+                        nonce: encrypted.nonce.clone(),
+                        aad_version: encrypted.aad_version,
+                    });
+                }
+                let sentinel = format!("encrypted:{rel_path}");
+                scan.rows
+                    .push((rel_path, note, "secret".to_owned(), String::new(), sentinel));
+                continue;
+            }
+            // The unreadable file may be a secret note whose plaintext the
+            // previous version indexed: keep its row, but not its body.
+            if body_withheld(&indexed.note, &indexed.category) {
+                let rel_path = indexed.rel_path;
+                let mut note = indexed.note;
+                note.body.clear();
+                let sentinel = withheld_hash(&rel_path);
+                scan.rows
+                    .push((rel_path, note, indexed.category, String::new(), sentinel));
+                continue;
+            }
+            let norm_body = normalize_body(&indexed.note.body);
+            scan.rows.push((
+                indexed.rel_path,
+                indexed.note,
+                indexed.category,
+                norm_body,
+                indexed.content_hash,
+            ));
+        }
+    }
+
+    /// Swaps the freshly scanned rows into the index in one transaction and
+    /// brings every dependent cache in line.
+    pub(crate) fn apply_rebuild_scan(&mut self, scan: RebuildScan) {
+        self.skipped = scan
+            .skipped
             .iter()
             .map(|file| (file.rel_path.clone(), file.reason.clone()))
             .collect();
         self.withheld_search_cache.borrow_mut().clear();
-        let acked_from_disk: HashSet<String> = loaded
-            .iter()
-            .filter(|file| file.note.duplicate_ack)
-            .map(|file| file.rel_path.clone())
-            .collect();
-        let mut loaded_paths: HashSet<String> = HashSet::with_capacity(loaded.len());
-        let mut rows: Vec<(String, Note, String, String, String)> = loaded
-            .into_iter()
-            .map(|loaded_note| {
-                loaded_paths.insert(loaded_note.rel_path.clone());
-                let mut note = loaded_note.note;
-                // Encrypted bodies never reach the text columns of SQLite, not
-                // even in a rebuild: the row keeps its metadata, the ciphertext
-                // in its own columns, and a per-note sentinel hash so masked
-                // notes are not all seen as the same content. Keeping the
-                // ciphertext is what lets an unlock rebuild the search cache
-                // without reading the file again.
-                if note.encrypted {
-                    let sentinel = format!("encrypted:{}", loaded_note.rel_path);
-                    return (
-                        loaded_note.rel_path,
-                        note,
-                        "secret".to_owned(),
-                        String::new(),
-                        sentinel,
-                    );
-                }
-                let category = effective_category(&note).to_owned();
-                // A note filed as a secret keeps no body in the index either,
-                // even in a rebuild (the index is the file the plaintext would
-                // otherwise survive in).
-                if body_withheld(&note, &category) {
-                    let sentinel = withheld_hash(&loaded_note.rel_path);
-                    note.body.clear();
-                    return (
-                        loaded_note.rel_path,
-                        note,
-                        category,
-                        String::new(),
-                        sentinel,
-                    );
-                }
-                let norm_body = normalize_body(&note.body);
-                let hash = content_hash(&note.body);
-                (loaded_note.rel_path, note, category, norm_body, hash)
-            })
-            .collect();
-
-        if preserve_unreadable && !skipped.is_empty() {
-            let skipped_paths: HashSet<&str> =
-                skipped.iter().map(|file| file.rel_path.as_str()).collect();
-            // A row whose file cannot be read right now still owns the
-            // ciphertext indexed earlier; a rebuild must not drop it, or the
-            // note would become unsearchable after the next unlock.
-            let preserved_encrypted: HashMap<String, crate::index::EncryptedRow> = self
-                .index
-                .encrypted_rows()
-                .into_iter()
-                .map(|row| (row.rel_path.clone(), row))
-                .collect();
-            // Only files that still exist but could not be read this round
-            // keep their row. A row whose file is gone (deleted or renamed
-            // outside the app) must not survive.
-            for indexed in self.index.list_all() {
-                if loaded_paths.contains(&indexed.rel_path)
-                    || !skipped_paths.contains(indexed.rel_path.as_str())
-                {
-                    continue;
-                }
-                if indexed.note.encrypted {
-                    let rel_path = indexed.rel_path;
-                    let mut note = indexed.note;
-                    if let Some(encrypted) = preserved_encrypted.get(&rel_path) {
-                        note.body.clone_from(&encrypted.ciphertext);
-                        note.crypto = Some(NoteCrypto {
-                            alg: encrypted.alg.clone(),
-                            nonce: encrypted.nonce.clone(),
-                            aad_version: encrypted.aad_version,
-                        });
-                    }
-                    let sentinel = format!("encrypted:{rel_path}");
-                    rows.push((rel_path, note, "secret".to_owned(), String::new(), sentinel));
-                    continue;
-                }
-                // The unreadable file may be a secret note whose plaintext the
-                // previous version indexed: keep its row, but not its body.
-                if body_withheld(&indexed.note, &indexed.category) {
-                    let rel_path = indexed.rel_path;
-                    let mut note = indexed.note;
-                    note.body.clear();
-                    let sentinel = withheld_hash(&rel_path);
-                    rows.push((rel_path, note, indexed.category, String::new(), sentinel));
-                    continue;
-                }
-                let norm_body = normalize_body(&indexed.note.body);
-                rows.push((
-                    indexed.rel_path,
-                    indexed.note,
-                    indexed.category,
-                    norm_body,
-                    indexed.content_hash,
-                ));
-            }
-        }
-
         // One transaction for the whole rebuild: thousands of per-note
         // commits froze the panel for seconds under the global lock.
-        self.index.rebuild_all(&rows);
+        self.index.rebuild_all(&scan.rows);
         // The old table content (including plaintext rows of notes deleted
         // while the app was closed) is gone from the main database; flush it
         // out of the WAL as well.
         self.index.checkpoint_truncate();
-        self.acked.extend(acked_from_disk);
+        self.acked.extend(scan.acked_from_disk);
         // Notes that vanished or became encrypted must not leave vectors behind.
         self.index.prune_vectors();
         // The unlocked search cache must match what is on disk.

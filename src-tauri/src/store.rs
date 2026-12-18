@@ -189,6 +189,11 @@ impl NoteStore {
         Self { root }
     }
 
+    /// Data root this store reads from and writes to.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn notes_dir(&self) -> PathBuf {
         self.root.join(NOTES_DIR)
     }
@@ -335,16 +340,13 @@ impl NoteStore {
         format!("{NOTES_DIR}/{id}.md")
     }
 
-    /// Reads every `notes/*.md`. Unreadable or unparsable files are reported as
-    /// `SkippedFile` instead of failing the whole scan.
-    pub fn load_all(&self) -> (Vec<LoadedNote>, Vec<SkippedFile>) {
-        let mut loaded = Vec::new();
-        let mut skipped = Vec::new();
-
+    /// Lists every `notes/*.md` store-relative path, sorted. Only directory
+    /// entries are touched: no note file is opened or parsed.
+    pub fn note_files(&self) -> Vec<String> {
+        let mut files = Vec::new();
         let Ok(entries) = std::fs::read_dir(self.notes_dir()) else {
-            return (loaded, skipped);
+            return files;
         };
-
         for entry in entries.flatten() {
             let path = entry.path();
             if !path.is_file() || path.extension() != Some(OsStr::new("md")) {
@@ -353,31 +355,61 @@ impl NoteStore {
             let Some(file_name) = path.file_name() else {
                 continue;
             };
-            let rel_path = format!("{NOTES_DIR}/{}", file_name.to_string_lossy());
+            files.push(format!("{NOTES_DIR}/{}", file_name.to_string_lossy()));
+        }
+        files.sort();
+        files
+    }
 
-            match std::fs::read(&path) {
-                Err(err) => skipped.push(SkippedFile {
-                    rel_path,
+    /// Reads and parses one note listed by [`Self::note_files`]. Unreadable or
+    /// unparsable files come back as `SkippedFile` instead of failing the scan.
+    pub fn load_for_scan(&self, rel_path: &str) -> Result<LoadedNote, SkippedFile> {
+        let path = match self.resolve_note_path(rel_path) {
+            Ok(path) => path,
+            Err(err) => {
+                return Err(SkippedFile {
+                    rel_path: rel_path.to_owned(),
                     reason: err.to_string(),
+                });
+            }
+        };
+        match std::fs::read(&path) {
+            Err(err) => Err(SkippedFile {
+                rel_path: rel_path.to_owned(),
+                reason: err.to_string(),
+            }),
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Err(_) => Err(SkippedFile {
+                    rel_path: rel_path.to_owned(),
+                    reason: "invalid UTF-8".into(),
                 }),
-                Ok(bytes) => match String::from_utf8(bytes) {
-                    Err(_) => skipped.push(SkippedFile {
-                        rel_path,
-                        reason: "invalid UTF-8".into(),
+                Ok(raw) => match parse(&raw) {
+                    Ok(note) => Ok(LoadedNote {
+                        rel_path: rel_path.to_owned(),
+                        note,
                     }),
-                    Ok(raw) => match parse(&raw) {
-                        Ok(note) => loaded.push(LoadedNote { rel_path, note }),
-                        Err(err) => skipped.push(SkippedFile {
-                            rel_path,
-                            reason: err.to_string(),
-                        }),
-                    },
+                    Err(err) => Err(SkippedFile {
+                        rel_path: rel_path.to_owned(),
+                        reason: err.to_string(),
+                    }),
                 },
+            },
+        }
+    }
+
+    /// Reads every `notes/*.md`. Unreadable or unparsable files are reported as
+    /// `SkippedFile` instead of failing the whole scan.
+    pub fn load_all(&self) -> (Vec<LoadedNote>, Vec<SkippedFile>) {
+        let mut loaded = Vec::new();
+        let mut skipped = Vec::new();
+
+        for rel_path in self.note_files() {
+            match self.load_for_scan(&rel_path) {
+                Ok(note) => loaded.push(note),
+                Err(file) => skipped.push(file),
             }
         }
 
-        loaded.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-        skipped.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
         (loaded, skipped)
     }
 
