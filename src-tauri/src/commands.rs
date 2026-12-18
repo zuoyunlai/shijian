@@ -1,5 +1,10 @@
 // Thin Tauri command wrappers: lock the app state, delegate to `Core`, and
 // surface errors to the frontend as strings.
+//
+// Commands that remain synchronous only read or update in-memory state and
+// return immediately (no disk/network I/O, safe on the main thread). Anything
+// that touches disk, derives a key or walks the library is `async` and goes
+// through `run_blocking` so it never freezes the panel, tray or hotkey.
 
 use std::path::PathBuf;
 
@@ -521,8 +526,11 @@ pub async fn vault_unlock(app: tauri::AppHandle, password: String) -> Result<(),
 }
 
 #[tauri::command]
-pub fn vault_lock(app: tauri::AppHandle, state: State<'_, AppState>) {
-    crate::lock(&state.core).lock();
+pub async fn vault_lock(app: tauri::AppHandle) {
+    // `Core::lock` drops the decrypted cache and checkpoints/truncates the
+    // index WAL, which is disk I/O; keep it off the main thread.
+    run_blocking(app.clone(), |state| crate::lock(&state.core).lock()).await;
+    let state = app.state::<AppState>();
     // Locking the vault must also drop every role's in-memory key.
     crate::lock(&state.ai_session).clear();
     *crate::lock(&state.last_activity) = None;
@@ -685,11 +693,8 @@ fn merge_settings_payload(old: &AppSettings, incoming: AppSettings) -> AppSettin
 }
 
 #[tauri::command]
-pub fn save_settings(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    settings: AppSettings,
-) -> Result<(), String> {
+pub async fn save_settings(app: tauri::AppHandle, settings: AppSettings) -> Result<(), String> {
+    let state = app.state::<AppState>();
     // The settings file could not be read at startup, so the in-memory copy is
     // defaults. Writing it back would destroy the user's real configuration.
     if state
@@ -787,7 +792,22 @@ pub fn save_settings(
         return Err(err);
     }
 
-    if let Err(err) = settings::save(&settings::settings_path(), &merged) {
+    // Writing settings.json touches the disk and may be held up by antivirus
+    // or a cloud-sync mount, so it runs on a worker thread.
+    let save_path = settings::settings_path();
+    let to_save = merged.clone();
+    let saved: Result<(), String> =
+        match tauri::async_runtime::spawn_blocking(move || settings::save(&save_path, &to_save))
+            .await
+        {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => Err(err.to_string()),
+            Err(err) => {
+                eprintln!("后台任务失败：{err}");
+                Err(WORKER_FAILED.to_owned())
+            }
+        };
+    if let Err(err) = saved {
         if lan_enabled {
             crate::stop_lan_capture(&app);
         }
@@ -798,7 +818,7 @@ pub fn save_settings(
         if autostart_changed {
             let _ = crate::set_autostart(&app, old.autostart);
         }
-        return Err(err.to_string());
+        return Err(err);
     }
 
     // The old combinations are already released; nothing left to unregister.
@@ -1116,23 +1136,115 @@ fn same_or_inside(base: &std::path::Path, target: &std::path::Path) -> bool {
     target == base || target.starts_with(&base)
 }
 
+/// Message shown when a worker thread panics or is cancelled.
+pub(crate) const WORKER_FAILED: &str =
+    "后台任务失败，请重试 / Background task failed, please retry";
+
+/// How a command's return type reacts when its worker thread fails.
+///
+/// Commands that already return `Result` surface the error; commands whose
+/// type has a sensible empty value fall back to it. Either way a panicking
+/// body fails only that one call instead of poisoning future joins with a
+/// re-`panic!` (the old behaviour crashed the release build on the next call
+/// with a non-`Clone` `JoinError`, and on unwind builds wedged the caller).
+pub(crate) trait FromJoinError {
+    fn from_join_error(message: String) -> Self;
+}
+
+impl<T> FromJoinError for Result<T, String> {
+    fn from_join_error(message: String) -> Self {
+        Err(message)
+    }
+}
+
+impl<T> FromJoinError for Vec<T> {
+    fn from_join_error(_message: String) -> Self {
+        Vec::new()
+    }
+}
+
+impl<T> FromJoinError for Option<T> {
+    fn from_join_error(_message: String) -> Self {
+        None
+    }
+}
+
+impl FromJoinError for () {
+    fn from_join_error(_message: String) {}
+}
+
+impl FromJoinError for NotePage {
+    fn from_join_error(_message: String) -> Self {
+        NotePage {
+            items: Vec::new(),
+            total: 0,
+        }
+    }
+}
+
+impl FromJoinError for ReviewDigest {
+    fn from_join_error(_message: String) -> Self {
+        ReviewDigest {
+            day: String::new(),
+            captured: Vec::new(),
+            todos: Vec::new(),
+            older: Vec::new(),
+            weekly: None,
+        }
+    }
+}
+
+impl FromJoinError for ScanHealthDto {
+    fn from_join_error(message: String) -> Self {
+        ScanHealthDto {
+            total: 0,
+            readable: 0,
+            skipped: Vec::new(),
+            scan_error: Some(message),
+            index_error: None,
+            undecryptable: 0,
+        }
+    }
+}
+
+impl FromJoinError for crate::core::InboxImportReport {
+    fn from_join_error(_message: String) -> Self {
+        Self::default()
+    }
+}
+
+/// Maps a `JoinHandle` result to the command's return type without panicking.
+fn join_outcome<R: FromJoinError>(outcome: Result<R, impl std::fmt::Display>) -> R {
+    match outcome {
+        Ok(value) => value,
+        Err(err) => {
+            eprintln!("后台任务失败：{err}");
+            R::from_join_error(WORKER_FAILED.to_owned())
+        }
+    }
+}
+
 /// Runs a blocking command body on a worker thread.
 ///
 /// Tauri runs a synchronous command on the main thread, so a command that
 /// derives a key, walks the whole library or copies a database would freeze
 /// the panel, the tray and the global hotkey while it works. The body still
 /// takes the same locks; it simply does not run on the UI thread.
-async fn run_blocking<F, R>(app: tauri::AppHandle, body: F) -> R
+///
+/// A panicking or cancelled worker is reported as a failed call (an `Err` for
+/// `Result` commands, an empty fallback for the rest) instead of re-panicking.
+pub(crate) async fn run_blocking<F, R>(app: tauri::AppHandle, body: F) -> R
 where
     F: FnOnce(&AppState) -> R + Send + 'static,
-    R: Send + 'static,
+    R: FromJoinError + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        body(&state)
-    })
-    .await
-    .unwrap_or_else(|err| panic!("后台任务失败：{err}"))
+    join_outcome(
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = app.state::<AppState>();
+            body(&state)
+        })
+        .await,
+    )
 }
 #[cfg(test)]
 mod tests {
@@ -1160,6 +1272,31 @@ mod tests {
         let result =
             tauri::async_runtime::block_on(scan_data_dir(missing.to_string_lossy().into_owned()));
         assert_eq!(result.note_count, 0);
+    }
+
+    #[test]
+    fn panicking_worker_returns_error_instead_of_repanicking() {
+        // A panicking body must fail only this call: `Result` commands get
+        // `Err(WORKER_FAILED)`, and value commands fall back to empty.
+        let failed: Result<Vec<String>, String> = join_outcome(tauri::async_runtime::block_on(
+            tauri::async_runtime::spawn_blocking(|| -> Result<Vec<String>, String> {
+                panic!("injected worker panic");
+            }),
+        ));
+        assert_eq!(failed, Err(WORKER_FAILED.to_owned()));
+
+        let empty: Vec<String> = join_outcome(tauri::async_runtime::block_on(
+            tauri::async_runtime::spawn_blocking(|| -> Vec<String> {
+                panic!("injected worker panic");
+            }),
+        ));
+        assert!(empty.is_empty());
+
+        // The worker thread is gone, but the runtime and process are healthy.
+        let ok = join_outcome(tauri::async_runtime::block_on(
+            tauri::async_runtime::spawn_blocking(|| -> Result<u8, String> { Ok(7) }),
+        ));
+        assert_eq!(ok, Ok(7));
     }
 
     #[test]

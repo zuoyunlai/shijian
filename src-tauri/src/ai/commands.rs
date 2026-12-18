@@ -454,75 +454,85 @@ fn role_endpoint(ai: &AiSettings, role: &str) -> (String, String) {
 /// 保存某个角色的 API key。密钥与该角色*当前*的 `provider` + `base_url`
 /// 绑定；`remember` 需要已配置且解锁的保险箱，否则只留在本次会话的内存里。
 #[tauri::command]
-pub fn ai_set_key(
-    state: State<'_, AppState>,
+pub async fn ai_set_key(
+    app: tauri::AppHandle,
     role: Option<String>,
     key: String,
     remember: bool,
 ) -> Result<AiStatus, String> {
     let role = parse_role(role)?;
-    let ai = current_settings(&state);
-    if role_uses_chat(&ai, &role) {
-        return Err(USE_CHAT_HINT.into());
-    }
-    let (provider, base_url) = role_endpoint(&ai, &role);
-    let key = zeroize::Zeroizing::new(key);
-    let secret = key.trim();
-    if secret.is_empty() {
-        if !keyless(&provider) {
-            return Err("请输入 API key".into());
+    // Saving the stored key encrypts and writes ai.json.enc (disk I/O), so the
+    // whole read-modify-write runs on a worker thread.
+    crate::commands::run_blocking(app, move |state| {
+        let ai = current_settings(state);
+        if role_uses_chat(&ai, &role) {
+            return Err(USE_CHAT_HINT.into());
         }
-        // 无需密钥的服务商（Ollama / 自定义）：空 key 等同“不使用密钥”。只清
-        // 该角色的会话副本；remember 时连同落盘副本一起清掉。
-        crate::lock(&state.ai_session).remove(&role);
+        let (provider, base_url) = role_endpoint(&ai, &role);
+        let key = zeroize::Zeroizing::new(key);
+        let secret = key.trim();
+        if secret.is_empty() {
+            if !keyless(&provider) {
+                return Err("请输入 API key".into());
+            }
+            // 无需密钥的服务商（Ollama / 自定义）：空 key 等同“不使用密钥”。只清
+            // 该角色的会话副本；remember 时连同落盘副本一起清掉。
+            crate::lock(&state.ai_session).remove(&role);
+            if remember {
+                let root = crate::lock(&state.root).clone();
+                {
+                    let core = crate::lock(&state.core);
+                    if !core.vault.is_configured() || !core.vault.is_unlocked() {
+                        return Err(REMEMBER_HINT.into());
+                    }
+                    config::clear_stored(&root, &core.vault, &role)
+                        .map_err(|err| format!("清除 AI 密钥失败：{err}"))?;
+                }
+            }
+            return Ok(status(state));
+        }
+        let ai_key = AiKey {
+            provider,
+            base_url: normalize_base_url(&base_url),
+            api_key: zeroize::Zeroizing::new(secret.to_string()),
+        };
+
         if remember {
             let root = crate::lock(&state.root).clone();
-            {
-                let core = crate::lock(&state.core);
-                if !core.vault.is_configured() || !core.vault.is_unlocked() {
-                    return Err(REMEMBER_HINT.into());
-                }
-                config::clear_stored(&root, &core.vault, &role)
-                    .map_err(|err| format!("清除 AI 密钥失败：{err}"))?;
+            let core = crate::lock(&state.core);
+            if !core.vault.is_configured() || !core.vault.is_unlocked() {
+                return Err(REMEMBER_HINT.into());
             }
+            config::save_stored(&root, &core.vault, &role, &ai_key)
+                .map_err(|err| err.to_string())?;
+            drop(core);
+            // The key now lives on disk; drop any older session copy so requests
+            // immediately use the newly saved key.
+            crate::lock(&state.ai_session).remove(&role);
+        } else {
+            crate::lock(&state.ai_session).insert(role, ai_key);
         }
-        return Ok(status(&state));
-    }
-    let ai_key = AiKey {
-        provider,
-        base_url: normalize_base_url(&base_url),
-        api_key: zeroize::Zeroizing::new(secret.to_string()),
-    };
 
-    if remember {
-        let root = crate::lock(&state.root).clone();
-        let core = crate::lock(&state.core);
-        if !core.vault.is_configured() || !core.vault.is_unlocked() {
-            return Err(REMEMBER_HINT.into());
-        }
-        config::save_stored(&root, &core.vault, &role, &ai_key).map_err(|err| err.to_string())?;
-        drop(core);
-        // The key now lives on disk; drop any older session copy so requests
-        // immediately use the newly saved key.
-        crate::lock(&state.ai_session).remove(&role);
-    } else {
-        crate::lock(&state.ai_session).insert(role, ai_key);
-    }
-
-    Ok(status(&state))
+        Ok(status(state))
+    })
+    .await
 }
 
 /// 清空某个角色的会话密钥与落盘密钥。
 #[tauri::command]
-pub fn ai_clear_key(state: State<'_, AppState>, role: Option<String>) -> Result<(), String> {
+pub async fn ai_clear_key(app: tauri::AppHandle, role: Option<String>) -> Result<(), String> {
     let role = parse_role(role)?;
-    crate::lock(&state.ai_session).remove(&role);
-    let root = crate::lock(&state.root).clone();
-    let core = crate::lock(&state.core);
-    config::clear_stored(&root, &core.vault, &role).map_err(|err| match err {
-        config::AiKeyError::Locked => "保险箱已锁定".into(),
-        other => format!("清除 AI 密钥失败：{other}"),
+    // Removing the stored key rewrites ai.json.enc on disk.
+    crate::commands::run_blocking(app, move |state| {
+        crate::lock(&state.ai_session).remove(&role);
+        let root = crate::lock(&state.root).clone();
+        let core = crate::lock(&state.core);
+        config::clear_stored(&root, &core.vault, &role).map_err(|err| match err {
+            config::AiKeyError::Locked => "保险箱已锁定".into(),
+            other => format!("清除 AI 密钥失败：{other}"),
+        })
     })
+    .await
 }
 
 /// 解析某个角色当前可用的 key：按 [`key_roles`] 顺序先会话后落盘；无需密钥
