@@ -760,6 +760,7 @@ const dict = {
     migrationVault: { zh: "目标目录已有另一套保险箱密码，请先解密全部便签或换一个空目录", en: "The target folder already holds another vault password. Decrypt every note first, or pick an empty folder." },
     dataDirFailed: { zh: "创建数据目录失败", en: "Could not create the data directory." },
     migrationFailed: { zh: "迁移便签失败", en: "The notes could not be migrated." },
+    deleteFailed: { zh: "删除便签失败：无法移入回收站，请稍后重试。文件可能正被同步盘或杀毒软件占用，或没有写入权限。", en: "Could not delete the note: it could not be moved to the trash. Try again shortly — file-sync or antivirus software may be holding it, or the folder may not be writable." },
     clipboardFailed: { zh: "写入剪贴板失败", en: "Could not write to the clipboard." },
     clipboardEmpty: { zh: "没有可保存的文字：先选中文字再按剪藏热键（或按 Ctrl+C 复制后重试）", en: "There is no text to save. Select some text and press the clip hotkey again (or copy with Ctrl+C first)." },
     badCategory: { zh: "这个分类不存在", en: "That category does not exist." },

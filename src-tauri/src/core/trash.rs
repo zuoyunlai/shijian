@@ -8,9 +8,15 @@ impl Core {
         // Capture the id before the file moves so the attachment directory it
         // drags along is also treated as our own write.
         let id = self.store.load(rel).ok().map(|note| note.id);
-        self.store
-            .delete_to_trash(rel)
-            .with_context(|| format!("trash note {rel}"))?;
+        // A missing source is already the desired end state: another delete
+        // (or an external cleanup) may have won the race after we captured the
+        // id. Continue below so any stale index row is dropped too, instead of
+        // showing a failure for a note that is already gone.
+        if let Err(err) = self.store.delete_to_trash(rel)
+            && !err.is_not_found()
+        {
+            return Err(err).with_context(|| format!("trash note {rel}"));
+        }
         if let Some(dir) = id.and_then(|id| self.store.attachments_dir(&id)) {
             self.record_write(dir);
         }

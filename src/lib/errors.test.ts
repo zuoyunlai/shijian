@@ -36,4 +36,19 @@ describe("describeBackendError", () => {
     );
     setLocale("en");
   });
+
+  it("explains a failed move to the trash with a localized actionable hint", () => {
+    const raw =
+      "无法删除便签（移入回收站失败）：trash note notes/01MA4TNG3S071JH0PJKAPYXMYJ.md: store io error: 拒绝访问。 (os error 5)";
+    setLocale("zh");
+    const zh = describeBackendError(raw);
+    expect(zh).toContain("无法移入回收站");
+    expect(zh).toContain("同步盘或杀毒软件");
+    expect(zh).not.toContain("trash note");
+    setLocale("en");
+    const en = describeBackendError(raw);
+    expect(en).toContain("could not be moved to the trash");
+    expect(en).not.toContain("trash note");
+    setLocale("zh");
+  });
 });

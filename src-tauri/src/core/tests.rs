@@ -798,6 +798,39 @@ fn trash_retention_is_off_until_a_period_is_set() {
     assert_eq!(c.list_trash().len(), 1);
 }
 
+/// Deleting a note whose file is already gone must be a successful no-op for
+/// the caller, while still dropping any stale index row left behind.
+#[test]
+fn delete_missing_note_is_idempotent_and_drops_stale_index_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("already gone".into()), None).unwrap();
+
+    // Simulate another delete request having moved the file after this
+    // request read the note, but before its rename reached the store.
+    std::fs::remove_file(d.path().join(&rec.rel_path)).unwrap();
+
+    c.delete(&rec.rel_path).unwrap();
+    assert!(c.list().is_empty());
+    assert!(c.search("already gone").is_empty());
+}
+
+/// A second delete of the same path must not fail, nor move a second copy
+/// into the trash.
+#[test]
+fn delete_same_note_twice_is_idempotent() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+
+    c.delete(&rec.rel_path).unwrap();
+    c.delete(&rec.rel_path).unwrap();
+
+    assert!(c.list().is_empty());
+    assert_eq!(c.list_trash().len(), 1);
+    assert!(c.list_trash()[0].note.is_some());
+}
+
 /// With a period set, an old entry goes and a fresh one stays.
 #[test]
 fn trash_retention_removes_only_expired_entries() {

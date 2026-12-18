@@ -152,6 +152,15 @@ impl From<io::Error> for StoreError {
     }
 }
 
+impl StoreError {
+    /// True only for an actual "file does not exist" error. Invalid paths stay
+    /// errors, so callers can treat a missing note as already deleted without
+    /// also swallowing bad input.
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, StoreError::Io(err) if err.kind() == io::ErrorKind::NotFound)
+    }
+}
+
 impl From<NoteParseError> for StoreError {
     fn from(err: NoteParseError) -> Self {
         StoreError::Parse(err)

@@ -26,7 +26,16 @@ const MIN_PASSWORD_LEN: usize = 8;
 const CLIPBOARD_CLEAR_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn to_message(err: anyhow::Error) -> String {
-    err.to_string()
+    // `err.to_string()` prints only the outermost anyhow context, which is
+    // why a failed trash move surfaced as just `trash note notes/…md` with no
+    // OS cause. The alternate form keeps the whole chain: context: cause.
+    format!("{err:#}")
+}
+
+/// Prefix a delete failure with a stable, translatable phrase while keeping
+/// the underlying cause in the message for diagnostics.
+fn delete_error_message(err: anyhow::Error) -> String {
+    format!("无法删除便签（移入回收站失败）：{err:#}")
 }
 
 fn vault_message(err: VaultError) -> String {
@@ -238,7 +247,7 @@ pub async fn delete_note(app: tauri::AppHandle, rel_path: String) -> Result<(), 
     run_blocking(app, move |state| {
         crate::lock(&state.core)
             .delete(&rel_path)
-            .map_err(to_message)
+            .map_err(delete_error_message)
     })
     .await
 }
@@ -1326,5 +1335,20 @@ mod tests {
         assert_eq!(merged.data_dir.as_deref(), Some("D:/old"));
         assert_eq!(merged.ai.notice_acks, vec![accepted.clone()]);
         assert_eq!(merged.ai.notice_ack_for, Some(accepted));
+    }
+
+    #[test]
+    fn delete_errors_keep_the_underlying_cause_and_a_translatable_prefix() {
+        let err = anyhow::anyhow!("sharing violation (os error 32)")
+            .context("trash note notes/01MA4TNG3S071JH0PJKAPYXMYJ.md");
+        let generic = to_message(err);
+        assert!(generic.contains("trash note notes/01MA4TNG3S071JH0PJKAPYXMYJ.md"));
+        assert!(generic.contains("sharing violation (os error 32)"));
+
+        let err = anyhow::anyhow!("sharing violation (os error 32)")
+            .context("trash note notes/01MA4TNG3S071JH0PJKAPYXMYJ.md");
+        let delete = delete_error_message(err);
+        assert!(delete.starts_with("无法删除便签（移入回收站失败）："));
+        assert!(delete.contains("sharing violation (os error 32)"));
     }
 }

@@ -41,6 +41,7 @@ const PATTERNS: Array<[string, string]> = [
   ["目标目录已有另一套保险箱密码", "error.migrationVault"],
   ["创建数据目录失败", "error.dataDirFailed"],
   ["迁移便签失败", "error.migrationFailed"],
+  ["无法删除便签（移入回收站失败）", "error.deleteFailed"],
   ["写入剪贴板失败", "error.clipboardFailed"],
   // 剪贴板插件（arboard）在剪贴板为空或只有图片/文件时抛出的原始英文错误。
   ["clipboard contents were not available", "error.clipboardEmpty"],
