@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>拾笺 Windows 安装程序返回码说明 / Shijian Installer Exit Codes</title>
+<style>
+  body{font:16px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;max-width:760px;margin:40px auto;padding:0 20px;color:#1d1c1a;background:#faf9f5}
+  h1{font-size:24px;margin-bottom:4px}
+  h2{font-size:19px;margin-top:32px;border-bottom:1px solid #dcd8cf;padding-bottom:6px}
+  table{border-collapse:collapse;width:100%;margin:16px 0}
+  th,td{border:1px solid #dcd8cf;padding:8px 12px;text-align:left;vertical-align:top}
+  th{background:#f0eee8}
+  code{background:#eeece5;padding:1px 5px;border-radius:4px;font-size:14px}
+  .note{color:#5c5953;font-size:14px}
+</style>
+</head>
+<body>
+<h1>拾笺 Windows 安装程序返回码说明</h1>
+<p class="note">Shijian Windows Installer Exit Codes · 适用于 shijian_*_x64-setup.exe（NSIS）0.9.2 及之后版本</p>
+
+<h2>静默安装参数 / Silent install switch</h2>
+<p><code>/S</code>（NSIS 标准静默开关，区分大小写）</p>
+
+<h2>返回码 / Exit codes</h2>
+<table>
+  <thead>
+    <tr><th>返回码</th><th>含义</th><th>说明</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>0</code></td>
+      <td>安装成功 / Installation succeeded</td>
+      <td>安装或覆盖升级完成，不需要重启 / Installation or in-place upgrade completed; no restart required.</td>
+    </tr>
+    <tr>
+      <td><code>1</code></td>
+      <td>用户取消安装 / Cancelled by user</td>
+      <td>用户在安装界面点击取消或关闭窗口 / The user clicked Cancel or closed the installer window.</td>
+    </tr>
+    <tr>
+      <td><code>2</code></td>
+      <td>安装被脚本中止或失败 / Aborted by installer script or failed</td>
+      <td>
+        其他所有失败情形统一返回该码，包括但不限于：正在运行的拾笺无法被自动关闭、静默模式下禁止降级安装、
+        磁盘空间不足或文件写入失败、WebView2 运行时缺失且引导下载失败等。
+        <br>All other failures, including: the running app could not be closed automatically, downgrade blocked in silent mode,
+        insufficient disk space or file write failure, WebView2 runtime missing and bootstrap download failure.
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>补充说明 / Notes</h2>
+<ul>
+  <li>安装范围为当前用户（默认安装到 <code>%LOCALAPPDATA%\拾笺</code>），不需要管理员权限 / Per-user install (default <code>%LOCALAPPDATA%\拾笺</code>), no administrator rights required.</li>
+  <li>已安装旧版本时，安装新版本会原地升级并在成功后返回 <code>0</code> / When an older version is present, a newer installer upgrades in place and returns <code>0</code> on success.</li>
+  <li>安装过程不主动请求系统重启 / The installer does not request a system restart.</li>
+  <li>本说明适用于通过 Microsoft Store 分发的离线安装包直链 / This document covers the direct-download installer distributed through Microsoft Store.</li>
+</ul>
+</body>
+</html>
