@@ -120,10 +120,10 @@ pub fn atomic_copy(from: &Path, to: &Path) -> io::Result<()> {
 /// directory entry on Unix. Windows does not open directories for fsync.
 #[cfg(unix)]
 fn sync_parent(path: &Path) {
-    if let Some(parent) = path.parent() {
-        if let Ok(dir) = std::fs::File::open(parent) {
-            let _ = dir.sync_all();
-        }
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = std::fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
     }
 }
 
