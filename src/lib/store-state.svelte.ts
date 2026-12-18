@@ -184,7 +184,12 @@ export const store = $state({
     /** 「AI 找漏掉的待办」的候选：只在内存，接受前不写库，刷新即弃。 */
     todoCandidates: [] as TodoCandidate[],
     /** 最近一次扫描的统计；`null` 表示还没扫过。 */
-    todoScan: null as { scanned: number; skipped: number; failed: number } | null,
+    todoScan: null as {
+      scanned: number;
+      skipped: number;
+      failed: number;
+      truncated: number;
+    } | null,
     /** 扫描进行中：聊天与整理也会占用 `busy`，扫描状态要单独标出来。 */
     todoScanning: false,
     /** 「AI 找漏掉的待办」尚未确认内容外发，等待用户点同意。 */
@@ -213,6 +218,7 @@ export const store = $state({
       summary: string[];
       tags: string[];
       similar: NoteCitation[];
+      truncated?: boolean;
       /** 请求失败的原因；此时摘要、标签与相似便签都为空。 */
       error?: string | null;
     } | null,
@@ -324,4 +330,3 @@ export function cancelSemanticUpdates(): void {
   }
   pendingSemanticUpdates.clear();
 }
-

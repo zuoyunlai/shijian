@@ -6,6 +6,7 @@
     unlockVault,
   } from "#lib/stores.svelte.ts";
   import { t } from "#lib/i18n.svelte.ts";
+  import { trapFocus } from "#lib/focus.ts";
 
   let password = $state("");
   let useRecovery = $state(false);
@@ -60,6 +61,7 @@
       class="dialog"
       role="dialog"
       aria-modal="true"
+      use:trapFocus
       aria-label={t("vault.unlockTitle")}
     >
       <form class="form" onsubmit={(event) => void submit(event)}>

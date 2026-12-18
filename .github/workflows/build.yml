@@ -1,4 +1,4 @@
-name: build
+﻿name: build
 
 on:
   push:
@@ -6,6 +6,9 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -16,45 +19,55 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-22.04, macos-latest]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.100.1
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Release script tests
+        run: node --test scripts/minisign-verify.test.mjs scripts/make-latest-json.test.mjs scripts/check-panic-paths.test.mjs
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       # Release 关了 overflow-check 与 debug_assert，与 debug 测试是两条代码路径。
       # 只在 Linux 上跑一次，避免三份矩阵重复付出 release 编译时间。
       - name: cargo test (release)
         if: runner.os == 'Linux'
-        run: cargo test --release --manifest-path src-tauri/Cargo.toml
+        run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml
 
   lint:
     name: lint
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.100.1
         with:
           components: clippy, rustfmt
-      - uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -63,7 +76,7 @@ jobs:
       - run: npm run check
       # `--all-targets` lints the test code too; without it the workflow stayed
       # green while 17 errors sat in `#[cfg(test)]`.
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       # Blocking: the tree was normalised (eaa2431), so drift from here on is
       # a regression rather than a known state.
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
@@ -80,7 +93,9 @@ jobs:
       # `(a || b) && c`, which ran the audit twice on success and behaved
       # unpredictably on failure.
       - name: Install cargo-audit
-        uses: taiki-e/install-action@cargo-audit
+        uses: taiki-e/install-action@b1a876d7afccaaeecc95516ca36439b46005409f # cargo-audit
+        with:
+          tool: cargo-audit
       - name: Audit Rust dependencies
         # `cargo audit` has no --manifest-path; it reads Cargo.lock from the
         # working directory. It fails on vulnerabilities and only warns on
@@ -103,8 +118,10 @@ jobs:
     name: e2e
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -115,7 +132,7 @@ jobs:
 
   bundle:
     name: bundle (${{ matrix.name }})
-    needs: [test, lint]
+    needs: [test, lint, e2e]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -153,19 +170,23 @@ jobs:
               src-tauri/target/universal-apple-darwin/release/bundle/**/*.sig
               src-tauri/target/universal-apple-darwin/release/bundle/**/*.app.tar.gz
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.100.1
         with:
           targets: ${{ matrix.rust_targets }}
-      - uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -197,12 +218,12 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri build -- --bundles ${{ matrix.bundles }} ${{ matrix.extra }} ${{ steps.updater.outputs.args }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.path }}
           if-no-files-found: error
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.artifact }}-update
           path: ${{ matrix.update_path }}
@@ -220,8 +241,10 @@ jobs:
     steps:
       # The release notes come from CHANGELOG.md, so this job needs the repo
       # too — it used to only download the build artifacts.
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: artifacts
       - name: Normalize asset names
@@ -287,7 +310,7 @@ jobs:
             --dir dist \
             --repo "$GITHUB_REPOSITORY"
       - name: Publish release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           name: 拾笺 ${{ github.ref_name }}
           # The release notes come from CHANGELOG.md, so the page always says

@@ -839,8 +839,8 @@ fn trash_retention_removes_only_expired_entries() {
     let rec = c.create(Some("old".into()), None).unwrap();
     c.delete(&rec.rel_path).unwrap();
 
-    // Age the trashed file's mtime past the cutoff, the same clock
-    // `list_trash` reports as "deleted at".
+    // Age the deletion stamp (sidecar), which is the authoritative clock for
+    // retention — not the note file's mtime.
     let trashed = d.path().join(".trash");
     let entry = std::fs::read_dir(&trashed)
         .unwrap()
@@ -848,18 +848,59 @@ fn trash_retention_removes_only_expired_entries() {
         .next()
         .expect("a trashed note")
         .path();
-    let file = std::fs::File::options().write(true).open(&entry).unwrap();
-    file.set_times(
-        std::fs::FileTimes::new().set_modified(
-            std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86_400),
-        ),
-    )
-    .unwrap();
+    let trash_name = entry.file_name().unwrap().to_string_lossy().into_owned();
+    let stamp = d
+        .path()
+        .join(".trash-meta")
+        .join(format!("{trash_name}.deleted"));
+    let old_seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 40 * 86_400;
+    std::fs::write(&stamp, old_seconds.to_string()).unwrap();
 
     let fresh = c.create(Some("fresh".into()), None).unwrap();
     c.delete(&fresh.rel_path).unwrap();
 
     assert_eq!(c.purge_old_trash(30), 1);
+    assert_eq!(c.list_trash().len(), 1);
+}
+
+/// No trustworthy deletion stamp → automatic retention must skip the entry
+/// (its mtime may be years old, but the note may have been trashed seconds ago).
+#[test]
+fn trash_entry_without_stamp_is_never_auto_purged() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(Some("old body".into()), None).unwrap();
+    c.delete(&rec.rel_path).unwrap();
+
+    let entry = std::fs::read_dir(d.path().join(".trash"))
+        .unwrap()
+        .flatten()
+        .next()
+        .expect("a trashed note")
+        .path();
+    let trash_name = entry.file_name().unwrap().to_string_lossy().into_owned();
+    let stamp = d
+        .path()
+        .join(".trash-meta")
+        .join(format!("{trash_name}.deleted"));
+    std::fs::remove_file(&stamp).unwrap();
+    let file = std::fs::File::options().write(true).open(&entry).unwrap();
+    file.set_times(
+        std::fs::FileTimes::new().set_modified(
+            std::time::SystemTime::now() - std::time::Duration::from_secs(400 * 86_400),
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(
+        c.purge_old_trash(1),
+        0,
+        "unknown deletion time must block auto-purge"
+    );
     assert_eq!(c.list_trash().len(), 1);
 }
 
@@ -1980,6 +2021,49 @@ fn encrypted_versions_stay_ciphertext_on_disk() {
     assert!(locked.locked && locked.body.is_empty());
 }
 
+/// Snapshots taken while the note was still plaintext must be swept when the
+/// note is encrypted: otherwise an older version keeps the plaintext on disk
+/// and stays readable after the vault is locked.
+#[test]
+fn plaintext_versions_are_encrypted_and_masked_after_note_encryption() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let rec = c.create(None, None).unwrap();
+    save_body(&mut c, &rec.rel_path, "first secret");
+    save_body(&mut c, &rec.rel_path, "second secret");
+    let id = c.store.load(&rec.rel_path).unwrap().id;
+    let before = c.note_history(&rec.rel_path).unwrap();
+    assert!(
+        !before.is_empty(),
+        "plaintext edits should have created snapshots"
+    );
+
+    c.vault.configure("pw").unwrap();
+    c.encrypt_note(&rec.rel_path).unwrap();
+
+    // Every snapshot file on disk must be ciphertext now.
+    let history_dir = d.path().join(".history").join(&id);
+    for version in c.note_history(&rec.rel_path).unwrap() {
+        let raw = std::fs::read_to_string(history_dir.join(&version.version)).unwrap();
+        assert!(!raw.contains("first secret"), "plaintext leaked: {raw}");
+        assert!(!raw.contains("second secret"), "plaintext leaked: {raw}");
+    }
+
+    // Unlocked: versions are readable again (decrypted with the same VMK).
+    let unlocked = c
+        .read_note_version(&rec.rel_path, &before[0].version)
+        .unwrap();
+    assert!(unlocked.encrypted && !unlocked.locked);
+    assert!(unlocked.body == "second secret" || unlocked.body == "first secret");
+
+    // Locked: no version may hand out its body, even one that used to be plain.
+    c.vault.lock();
+    let locked = c
+        .read_note_version(&rec.rel_path, &before[0].version)
+        .unwrap();
+    assert!(locked.locked && locked.body.is_empty());
+}
+
 /// Restoring is just a save of the old text: the text being replaced becomes a
 /// version too, so the restore itself can be undone.
 #[test]
@@ -2042,9 +2126,16 @@ fn history_retention_keeps_the_newest_versions() {
         .unwrap();
     assert_eq!(newest.body, "v3", "the newest versions must survive");
 
-    // A one-byte budget removes everything: no version fits.
-    assert_eq!(c.store.prune_history(20, 0, 1), 2);
-    assert!(c.note_history(&rec.rel_path).unwrap().is_empty());
+    // A one-byte budget evicts the older version but never the newest one:
+    // the latest undo point is protected even when it alone exceeds the cap.
+    assert_eq!(c.store.prune_history(20, 0, 1), 1);
+    let kept = c.note_history(&rec.rel_path).unwrap();
+    assert_eq!(kept.len(), 1);
+    let newest = c
+        .read_note_version(&rec.rel_path, &kept[0].version)
+        .unwrap();
+    // The newest snapshot is the text that was current before the last save.
+    assert_eq!(newest.body, "v3");
 }
 
 // ---- index holds ciphertext (4.5 step 2) -----------------------------------

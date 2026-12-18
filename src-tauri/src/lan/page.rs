@@ -64,7 +64,7 @@ footer b{color:var(--warn);font-weight:600}
 
 <section id="pair">
   <label for="code">配对码 / Pairing code</label>
-  <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
+<input id="code" inputmode="text" autocapitalize="characters" autocorrect="off" spellcheck="false" autocomplete="one-time-code" maxlength="20" placeholder="ABCD-EFGH-JKMN">
   <button id="pair-btn" type="button">配对 / Pair</button>
 </section>
 
@@ -131,8 +131,8 @@ footer b{color:var(--warn);font-weight:600}
   }
 
   pairBtn.addEventListener("click", function () {
-    var code = (codeInput.value || "").replace(/\D/g, "");
-    if (code.length !== 6) { say("请输入 6 位配对码 / Enter the 6-digit code", "bad"); return; }
+var code = (codeInput.value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+if (code.length !== 12) { say("请输入 12 位配对码 / Enter the 12-character code", "bad"); return; }
     pairBtn.disabled = true;
     say("配对中… / Pairing…");
     post("/api/pair", { code: code }, false).then(function (result) {

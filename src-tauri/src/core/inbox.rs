@@ -121,6 +121,34 @@ impl Core {
             return report;
         }
 
+        let now = SystemTime::now();
+        // Stability is a per-file condition. Check it BEFORE loading the
+        // library: a file still being written (the common case for watcher
+        // retries and phone captures) must not force a full parse of every
+        // note on each debounce tick.
+        let mut stable_files: Vec<PathBuf> = Vec::new();
+        for path in files {
+            match std::fs::metadata(&path) {
+                Ok(metadata) => {
+                    let too_fresh = metadata.modified().ok().is_some_and(|modified| {
+                        now.duration_since(modified).unwrap_or(Duration::ZERO) < stable_after
+                    });
+                    if too_fresh {
+                        report.deferred += 1;
+                    } else {
+                        stable_files.push(path);
+                    }
+                }
+                Err(err) => report.issues.push(InboxIssue {
+                    file: file_label(&path),
+                    reason: format!("无法读取文件信息：{err}"),
+                }),
+            }
+        }
+        if stable_files.is_empty() {
+            return report;
+        }
+
         // Existing identities and import keys are collected once. A sweep may
         // import several files, so the sets grow as we go and a collision
         // inside the same batch is handled the same way as one with an older
@@ -136,8 +164,7 @@ impl Core {
             .filter_map(|file| file.note.import_key.clone())
             .collect();
 
-        let now = SystemTime::now();
-        for path in files {
+        for path in stable_files {
             let outcome =
                 self.import_inbox_file(&path, stable_after, now, &mut used_ids, &mut used_keys);
             match outcome {

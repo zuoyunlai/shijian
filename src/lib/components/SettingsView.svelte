@@ -19,7 +19,8 @@
     switchDataDir,
   } from "#lib/stores.svelte.ts";
   import { PALETTES, paletteAccent, THEME_MODES, paletteLabel, themeModeLabel } from "#lib/theme.ts";
-  import { t, locale, setLocale, type Locale } from "#lib/i18n.svelte.ts";
+import { t, locale, setLocale, type Locale } from "#lib/i18n.svelte.ts";
+import { describeBackendError } from "#lib/errors.ts";
   import {
     appVersion,
     checkForUpdate,
@@ -152,7 +153,7 @@
   let dirMessage = $state<string | null>(null);
 
   function describeError(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
+    return describeBackendError(error instanceof Error ? error.message : String(error));
   }
 
   async function startChangeDir(): Promise<void> {
@@ -313,6 +314,40 @@
     if (ok) trashPurgeDaysDirty = false;
   }
 
+  /** Local edits that only `save()` persists (appearance/language save on their own). */
+  const dirty = $derived.by(() => {
+    const s = store.settings;
+    if (!s || !initialized) return false;
+    return (
+      hotkey.trim() !== s.hotkey ||
+      clipHotkey.trim() !== s.clipHotkey ||
+      autostart !== s.autostart ||
+      captureSource !== s.captureSource ||
+      edge !== s.edge ||
+      collapseOnBlur !== s.collapseOnBlur ||
+      alwaysOnTop !== s.alwaysOnTop ||
+      trashPurgeDays !== s.trashPurgeDays ||
+      (noteFilenameTemplate.trim() || "{id}") !==
+        (s.noteFilenameTemplate?.trim() || "{id}")
+    );
+  });
+
+  /**
+   * Leaving via the top "back" button used to drop every local edit silently
+   * (the save button sits at the bottom of a long page). Persist first; if the
+   * save fails or hotkeys are invalid, stay on this screen with the error
+   * visible instead of returning to a state that looks saved but is not.
+   */
+  async function leaveSettings(): Promise<void> {
+    if (saving) return;
+    if (dirty) {
+      if (!hotkeyValid || !clipHotkeyValid || !hotkeysDistinct) return;
+      await save();
+      if (dirty) return;
+    }
+    closeSettings();
+  }
+
   // Appearance applies and persists immediately, independently of 保存.
   async function chooseTheme(mode: ThemeMode): Promise<void> {
     if (!store.settings) return;
@@ -344,7 +379,7 @@
 {:else}
 <div class="settings">
   <div class="bar">
-    <button type="button" class="back" onclick={() => closeSettings()}>
+      <button type="button" class="back" onclick={() => void leaveSettings()}>
       ‹ {t("settings.back")}
     </button>
     <h2>{t("settings.title")}</h2>

@@ -5,6 +5,7 @@
   import { renderAssistantMarkdown } from "#lib/editor.ts";
   import { copySensitive } from "#lib/ipc.ts";
   import { t } from "#lib/i18n.svelte.ts";
+  import AssistantMarkdown from "./AssistantMarkdown.svelte";
   import {
     acceptAiNotice,
     activeAiNotePath,
@@ -114,13 +115,29 @@
       store.settings.ai.noticeAckFor !== noticeFingerprintValue,
   );
 
-  // Follow the transcript (and the typing indicator) as it grows.
+  // Follow the transcript as it grows, but only when the user is already near
+  // the bottom: scrolling up to read earlier content must not be undone by
+  // every incoming delta. A newly sent message re-engages following.
+  let stickToBottom = $state(true);
+  let lastMessageCount = 0;
+  function onMessagesScroll(): void {
+    if (!messagesEl) return;
+    stickToBottom =
+      messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 80;
+  }
+
   $effect(() => {
     const list = store.ai.messages;
     void list.length;
     if (list.length > 0) void list[list.length - 1].content;
     void store.ai.busy;
-    if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
+    if (list.length !== lastMessageCount) {
+      lastMessageCount = list.length;
+      stickToBottom = true;
+    }
+    if (messagesEl && stickToBottom) {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
   });
 
   // A new result starts with no save/append acknowledgement.
@@ -515,7 +532,12 @@
     </div>
   {/if}
 
-  <div class="messages" bind:this={messagesEl} use:assistantLinks>
+  <div
+    class="messages"
+    bind:this={messagesEl}
+    use:assistantLinks
+    onscroll={onMessagesScroll}
+  >
     {#if messages.length === 0 && !composerDisabled}
       <p class="empty">{t("ai.empty")}</p>
     {/if}
@@ -524,7 +546,12 @@
         <div class="msg user">{message.content}</div>
       {:else}
         <div class="msg assistant">
-          {@html renderAssistantMarkdown(message.content)}
+          <AssistantMarkdown
+            content={message.content}
+            streaming={store.ai.busy &&
+              index === messages.length - 1 &&
+              message.content.length > 0}
+          />
           {#if store.ai.citations[index]?.length}
             <div class="cites">
               <span class="cites-label">{t("ai.sources")}</span>
@@ -688,6 +715,9 @@
           <span class="result-label">{t("ai.parseFailed")}</span>
           <pre class="raw">{result.raw}</pre>
         </div>
+      {/if}
+      {#if result.truncated}
+        <p class="result-text">{t("ai.truncated")}</p>
       {/if}
 
       <div class="result-actions">

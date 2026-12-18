@@ -10,6 +10,8 @@ export interface PasswordAssessment {
   strength: PasswordStrength;
   /** A short, human reason — what specifically is wrong or right. */
   reason: string;
+  /** Translation key for `reason` (the UI must use this, not the Chinese text). */
+  reasonKey: string;
 }
 
 /** Passwords that are still the most common ones in the wild. */
@@ -40,7 +42,9 @@ const SEQUENCES = ["abcdefgh", "12345678", "qwertyui", "asdfghjk", "zxcvbnm"];
  * Returns both a level and a reason so the UI can say *why* rather than only
  * showing a colour the user cannot act on.
  */
-export function assessPassword(password: string): PasswordAssessment {
+function assessPasswordRaw(
+  password: string,
+): Omit<PasswordAssessment, "reasonKey"> {
   const value = password.trim();
   if (!value) {
     return { strength: "empty", reason: "还没有输入主密码" };
@@ -97,6 +101,24 @@ export function assessPassword(password: string): PasswordAssessment {
     strength: "strong",
     reason: "很好，请把它抄在纸上或存进密码管理器",
   };
+}
+
+const REASON_KEYS: Record<string, string> = {
+  "还没有输入主密码": "password.empty",
+  "这是最常见的密码之一，请换一个": "password.common",
+  "太短了，至少 8 个字符": "password.tooShort",
+  "同一个字符重复太多": "password.repeated",
+  "包含连续键盘字符": "password.sequence",
+  "只用了单一类型的字符": "password.singleClass",
+  "可以，但 12 个以上更稳妥": "password.fairShort",
+  "够长，再加一类字符会更好": "password.fairClasses",
+  "重复字符较多": "password.fairRepeats",
+  "很好，请把它抄在纸上或存进密码管理器": "password.strong",
+};
+
+export function assessPassword(password: string): PasswordAssessment {
+  const raw = assessPasswordRaw(password);
+  return { ...raw, reasonKey: REASON_KEYS[raw.reason] ?? "password.fairShort" };
 }
 
 /** Whether the password may be used as a master password. */

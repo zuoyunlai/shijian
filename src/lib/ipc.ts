@@ -43,10 +43,11 @@ export interface Note {
   importKey?: string | null;
 }
 
-/** Serialized as `{ alg, nonce }` with nonce in base64. */
+/** Serialized with nonce in base64; `aadVersion` marks the domain-separated note AAD (v2). */
 export interface NoteCrypto {
   alg: string;
   nonce: string;
+  aadVersion?: number;
 }
 
 export interface NoteRecord {
@@ -429,6 +430,8 @@ export interface OrganizeResult {
 export interface OrganizeReply {
   result: OrganizeResult | null;
   raw: string;
+  /** The note exceeded the analysis limit and was cut at 6000 characters. */
+  truncated: boolean;
 }
 
 /** 从便签里抽出一条待办；`due` 只在模型给出真实日期时才有值。 */
@@ -440,6 +443,7 @@ export interface ExtractedTodo {
 export interface TodosReply {
   todos: ExtractedTodo[];
   raw: string;
+  truncated: boolean;
 }
 
 /** 批量扫描出的一条待办候选：还没写进任何便签。 */
@@ -458,6 +462,8 @@ export interface ScanTodosReply {
   skipped: number;
   /** 请求失败的便签数；其余便签照常扫描。 */
   failed: number;
+  /** Notes longer than the per-note limit that were analyzed truncated. */
+  truncated: number;
 }
 
 /** `kind` is `null` when the model's output could not be parsed. */
@@ -467,6 +473,7 @@ export interface ClassifyReply {
   excerpt: boolean;
   reason: string;
   raw: string;
+  truncated: boolean;
 }
 
 /**
@@ -483,6 +490,7 @@ export interface CaptureBlurb {
   tags: string[];
   /** Related notes from local hybrid retrieval; never sent with the chat request. */
   similar: NoteCitation[];
+  truncated: boolean;
 }
 
 /** Result of a paragraph-by-paragraph translation, merged into a new body. */
@@ -509,6 +517,8 @@ export interface SemanticStatus {
   modelKey: string;
   indexed: number;
   total: number;
+  /** Vectors from another embedding model/endpoint still exist: rebuild needed. */
+  stale: boolean;
 }
 
 /** Outcome of one index build/update run. */
@@ -852,7 +862,12 @@ export function lanStatus(): Promise<LanStatus> {
 
 /** Issues a fresh one-time code; devices already paired keep working. */
 export function lanNewPairingCode(): Promise<LanStatus> {
-  return invoke<LanStatus>("lan_new_pairing_code");
+    return invoke<LanStatus>("lan_new_pairing_code");
+}
+
+/** Revoke every paired phone/token (keeps the current pairing code). */
+export function lanRevokeSessions(): Promise<LanStatus> {
+    return invoke<LanStatus>("lan_revoke_sessions");
 }
 
 /** Native folder picker; `null` when the user cancels. */

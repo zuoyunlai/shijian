@@ -97,6 +97,7 @@ const libRs = readFileSync(join(root, "src-tauri/src/lib.rs"), "utf8");
 
 const pairs = [
   { name: "Note", source: noteRs },
+  { name: "NoteCrypto", source: noteRs },
   { name: "NoteRecord", source: coreRs },
   { name: "NoteSummary", source: coreRs },
   { name: "NotePage", source: coreRs },
@@ -116,6 +117,7 @@ const pairs = [
   { name: "AiReply", source: aiCommands },
   { name: "NoteCitation", source: aiCommands },
   { name: "OrganizeReply", source: aiCommands },
+  { name: "OrganizeResult", source: aiPrompt },
   { name: "TodosReply", source: aiCommands },
   { name: "ExtractedTodo", source: aiPrompt },
   { name: "TodoCandidate", source: aiCommands },
@@ -130,6 +132,8 @@ const pairs = [
   { name: "SntProbe", source: sntRs },
   { name: "SntFailure", source: sntRs },
   { name: "SntImportReport", source: sntRs },
+  { name: "BatchResult", source: coreRs },
+  { name: "SkippedFile", source: coreRs, rustName: "SkippedFileDto" },
   { name: "ClipboardExcerpt", source: commandsRs },
   { name: "ReviewDigest", source: reviewRs },
   { name: "ReviewCaptured", source: reviewRs },

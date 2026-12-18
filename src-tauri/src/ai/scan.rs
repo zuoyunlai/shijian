@@ -37,6 +37,8 @@ pub struct ScanOutcome<T> {
     pub skipped: usize,
     /// 请求失败的便签数；其余便签照常巡检。
     pub failed: usize,
+    /// Notes whose body exceeded `MAX_NOTE_CHARS` and were analyzed truncated.
+    pub truncated: usize,
 }
 
 /// 一次巡检的定义。字段是函数指针而非闭包：巡检是静态配置，没有捕获需求。
@@ -70,66 +72,74 @@ pub async fn run<T>(
         scanned: 0,
         skipped: 0,
         failed: 0,
+        truncated: 0,
     };
-    // 多取几倍候选：正文不达标的便签会被跳过，不能占满名额。
-    let targets = {
-        let core = crate::lock(&state.core);
-        pick_targets(&core, task.limit.saturating_mul(4), task.include_secret)
-    };
-    for rel_path in targets {
-        if outcome.scanned >= task.limit {
+    // Candidates are read in pages of paths only (no bodies): a fixed window
+    // of 4×limit used to stop forever once its recent entries were all
+    // skipped. Keep paging until enough notes were actually scanned or the
+    // index is exhausted.
+    let page_size = task.limit.saturating_mul(4).max(32);
+    let mut offset = 0usize;
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    'pages: loop {
+        let targets = {
+            let core = crate::lock(&state.core);
+            core.index
+                .list_scan_paths(page_size, offset, task.include_secret)
+        };
+        let got = targets.len();
+        for rel_path in targets {
+            if !visited.insert(rel_path.clone()) {
+                continue;
+            }
+            if outcome.scanned >= task.limit {
+                break 'pages;
+            }
+            // 锁内取正文并判定能不能发出去；await 期间不持锁。
+            let note = {
+                let core = crate::lock(&state.core);
+                core.get(&rel_path).ok().and_then(|record| {
+                    (rag_allowed(&record, policy) && (task.worth)(&record.body))
+                        .then(|| (record.note.source_title.clone(), record.body.clone()))
+                })
+            };
+            let Some((title, body)) = note else {
+                outcome.skipped += 1;
+                continue;
+            };
+            if body.chars().count() > policy::MAX_NOTE_CHARS {
+                outcome.truncated += 1;
+            }
+            outcome.scanned += 1;
+            // 超长正文只把前 MAX_NOTE_CHARS 喂给模型，避免撑爆上下文或被服务端截断；
+            // 本地 keep 判定仍用完整 body。
+            let prompt_body = policy::truncate_for_prompt(&body);
+            let messages = (task.prompt)(title.as_deref(), &prompt_body);
+            let items =
+                match send_chat(cfg, key, &messages, task.temperature, task.max_tokens).await {
+                    Ok(chat) => (task.parse)(&chat.content).unwrap_or_default(),
+                    // 单条失败不中断整轮：其余便签照常巡检。
+                    Err(_) => {
+                        outcome.failed += 1;
+                        continue;
+                    }
+                };
+            let title = display_title(title.as_deref()).to_string();
+            for item in items {
+                if !(task.keep)(&body, &item) {
+                    continue;
+                }
+                outcome.candidates.push(ScanHit {
+                    rel_path: rel_path.clone(),
+                    title: title.clone(),
+                    item,
+                });
+            }
+        }
+        if got < page_size {
             break;
         }
-        // 锁内取正文并判定能不能发出去；await 期间不持锁。
-        let note = {
-            let core = crate::lock(&state.core);
-            core.get(&rel_path).ok().and_then(|record| {
-                (rag_allowed(&record, policy) && (task.worth)(&record.body))
-                    .then(|| (record.note.source_title.clone(), record.body.clone()))
-            })
-        };
-        let Some((title, body)) = note else {
-            outcome.skipped += 1;
-            continue;
-        };
-        outcome.scanned += 1;
-        // 超长正文只把前 MAX_NOTE_CHARS 喂给模型，避免撑爆上下文或被服务端截断；
-        // 本地 keep 判定仍用完整 body。
-        let prompt_body = policy::truncate_for_prompt(&body);
-        let messages = (task.prompt)(title.as_deref(), &prompt_body);
-        let items = match send_chat(cfg, key, &messages, task.temperature, task.max_tokens).await {
-            Ok(chat) => (task.parse)(&chat.content).unwrap_or_default(),
-            // 单条失败不中断整轮：其余便签照常巡检。
-            Err(_) => {
-                outcome.failed += 1;
-                continue;
-            }
-        };
-        let title = display_title(title.as_deref()).to_string();
-        for item in items {
-            if !(task.keep)(&body, &item) {
-                continue;
-            }
-            outcome.candidates.push(ScanHit {
-                rel_path: rel_path.clone(),
-                title: title.clone(),
-                item,
-            });
-        }
+        offset += got;
     }
     outcome
-}
-
-/// 从索引里挑出候选便签：最近更新的在前。
-fn pick_targets(core: &crate::core::Core, limit: usize, include_secret: bool) -> Vec<String> {
-    core.index
-        .list_all()
-        .into_iter()
-        // category 由 effective_category 归一化成小写（"secret"），这里必须用小写
-        // 比较，否则大写 "Secret" 永远不等于 "secret"，私密便签会漏进巡检结果。
-        .filter(|note| include_secret || note.category != "secret")
-        .filter(|note| !note.rel_path.is_empty())
-        .take(limit)
-        .map(|note| note.rel_path)
-        .collect()
 }

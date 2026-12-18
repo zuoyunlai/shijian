@@ -27,6 +27,7 @@ impl Core {
         }
         self.acked.remove(rel);
         self.decrypted.remove(rel);
+        self.decrypted_hashes.remove(rel);
         self.withheld_search_cache.borrow_mut().remove(rel);
         // The index row (and possibly its plaintext body) is gone; do not
         // leave it recoverable from the WAL.
@@ -82,6 +83,7 @@ impl Core {
         }
         self.acked.remove(rel);
         self.decrypted.remove(rel);
+        self.decrypted_hashes.remove(rel);
         self.withheld_search_cache.borrow_mut().remove(rel);
         self.index.checkpoint_truncate();
         Ok(true)
@@ -129,7 +131,11 @@ impl Core {
             .store
             .list_trash()
             .into_iter()
-            .filter(|entry| entry.deleted_at < cutoff)
+            // Only entries with a trustworthy deletion stamp may be auto-purged.
+            // A missing stamp (stamp write failed, or a legacy entry) falls back
+            // to mtime for display only; deleting on that guess could purge a
+            // note the user just trashed.
+            .filter(|entry| entry.deletion_time_known && entry.deleted_at < cutoff)
             .map(|entry| entry.trash_name)
             .collect();
         let mut purged = 0usize;

@@ -4,7 +4,8 @@
   import { sntImport, sntProbe } from "#lib/ipc.ts";
   import type { SntImportReport, SntProbe } from "#lib/ipc.ts";
   import { refreshNotes } from "#lib/stores.svelte.ts";
-  import { t } from "#lib/i18n.svelte.ts";
+import { t } from "#lib/i18n.svelte.ts";
+import { describeBackendError } from "#lib/errors.ts";
 
   let { onback }: { onback: () => void } = $props();
 
@@ -15,7 +16,7 @@
   let error = $state<string | null>(null);
 
   function describeError(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
+    return describeBackendError(err instanceof Error ? err.message : String(err));
   }
 
   async function runProbe(): Promise<void> {

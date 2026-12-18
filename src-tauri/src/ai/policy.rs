@@ -90,6 +90,23 @@ impl OutboundPolicy {
         if is_blocked_secret(record) {
             return Admission::Secret;
         }
+        // Metadata leaves the machine together with the body (titles go into
+        // every prompt; classification/capture also send the source URL), so
+        // the same secret rules must cover them. A token pasted in a title or
+        // embedded in a URL query string is just as much a credential.
+        let title_secret = record
+            .note
+            .source_title
+            .as_deref()
+            .is_some_and(|title| is_secret(false, "", title));
+        let url_secret = record
+            .note
+            .source_url
+            .as_deref()
+            .is_some_and(url_carries_secret);
+        if title_secret || url_secret {
+            return Admission::Secret;
+        }
         if record.body.trim().is_empty() {
             return Admission::Empty;
         }
@@ -123,6 +140,92 @@ pub(crate) fn is_secret(secret: bool, category: &str, body: &str) -> bool {
 /// 未加密的密钥便签不得外发。加密便签由 `allow_encrypted` 单独管。
 pub(crate) fn is_blocked_secret(record: &NoteRecord) -> bool {
     !record.encrypted && is_secret(record.note.secret, &record.category, &record.body)
+}
+
+/// Whether a source URL carries credential-like material: a known token shape
+/// anywhere in it, userinfo in the authority, or a query parameter whose name
+/// is a common credential key (`token`, `api_key`, `sig`, `password`, …).
+///
+/// A URL is never sent raw: [`sanitize_outbound_url`] strips userinfo, query
+/// and fragment first. This predicate is the gate for "this note's URL looks
+/// sensitive, so do not send it to a third party at all".
+pub(crate) fn url_carries_secret(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some((_, rest)) = trimmed.split_once("://") else {
+        return false;
+    };
+    // `classify` treats a whole bare URL as `Link` before looking for tokens,
+    // so scan the part after the scheme (not itself a bare URL) instead.
+    if is_secret(false, "", rest) {
+        return true;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return true;
+    }
+    let Some((_, query)) = rest.split_once('?') else {
+        return false;
+    };
+    let query = query.split('#').next().unwrap_or(query);
+    query.split('&').any(|pair| {
+        let key = pair
+            .split('=')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        matches!(
+            key.as_str(),
+            "token"
+                | "access_token"
+                | "refresh_token"
+                | "id_token"
+                | "key"
+                | "api_key"
+                | "apikey"
+                | "access_key"
+                | "secret"
+                | "client_secret"
+                | "password"
+                | "passwd"
+                | "pwd"
+                | "sig"
+                | "signature"
+                | "auth"
+                | "authorization"
+                | "credential"
+                | "credentials"
+                | "session"
+                | "session_id"
+        )
+    })
+}
+
+/// What may leave the machine as a source link: `scheme://host[:port]/path`
+/// with userinfo, query string and fragment removed. Returns `None` for
+/// non-http(s) values.
+pub(crate) fn sanitize_outbound_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let host = authority
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(authority);
+    if host.is_empty() {
+        return None;
+    }
+    let remainder = &rest[authority_end..];
+    let path_end = remainder.find(['?', '#']).unwrap_or(remainder.len());
+    let path = &remainder[..path_end];
+    Some(format!("{}://{}{}", scheme, host, path))
 }
 
 /// 把单条便签正文截到 [`MAX_NOTE_CHARS`] 再喂给模型。巡检 / 分类 / 摘要等单条
@@ -250,5 +353,36 @@ mod tests {
             Err(EMPTY_REFUSAL.to_string())
         );
         assert_eq!(policy.gate(&record(false, false, false, "plain")), Ok(()));
+    }
+
+    #[test]
+    fn secrets_in_title_or_source_url_are_blocked_too() {
+        let policy = OutboundPolicy::default();
+        let mut rec = record(false, false, false, "clean body");
+        rec.note.source_title = Some("ghp_abcdefghijklmnopqrstuvwx1234567890".into());
+        assert_eq!(policy.admit(&rec), Admission::Secret);
+
+        let mut rec = record(false, false, false, "clean body");
+        rec.note.source_title = Some("普通标题".into());
+        rec.note.source_url = Some("https://example.com/a?access_token=abc123".into());
+        assert_eq!(policy.admit(&rec), Admission::Secret);
+
+        let mut rec = record(false, false, false, "clean body");
+        rec.note.source_url = Some("https://example.com/article?utm_source=feed".into());
+        assert_eq!(policy.admit(&rec), Admission::Admitted);
+    }
+
+    #[test]
+    fn outbound_urls_lose_userinfo_query_and_fragment() {
+        assert_eq!(
+            sanitize_outbound_url("https://user:pw@example.com:8443/a/b?token=x#part").as_deref(),
+            Some("https://example.com:8443/a/b")
+        );
+        assert_eq!(
+            sanitize_outbound_url("https://example.com").as_deref(),
+            Some("https://example.com")
+        );
+        assert!(sanitize_outbound_url("file:///etc/passwd").is_none());
+        assert!(sanitize_outbound_url("javascript:alert(1)").is_none());
     }
 }

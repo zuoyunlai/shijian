@@ -47,6 +47,9 @@ pub const MAX_NOTE_BYTES: usize = 8 * 1024;
 
 /// How long a session token survives without being used.
 pub(super) const TOKEN_IDLE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Hard ceiling on a session token's lifetime, regardless of use: a leaked
+/// token must not stay valid forever simply because it is used once a day.
+pub(super) const TOKEN_ABSOLUTE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// An unused pairing code expires after this long; the settings screen auto-
 /// rotates to a fresh one, so a shoulder-surfed or leaked code cannot be tried
@@ -57,6 +60,9 @@ pub(super) const PAIRING_TTL: Duration = Duration::from_secs(5 * 60);
 const PAIR_WINDOW: Duration = Duration::from_secs(10 * 60);
 const PAIR_MAX_PER_PEER: u32 = 5;
 const PAIR_MAX_TOTAL: u32 = 20;
+/// Wrong guesses allowed against ONE pairing code before it is invalidated and
+/// the desktop has to generate a new one.
+const PAIR_MAX_FAILURES_PER_CODE: u32 = 3;
 
 /// Note writes allowed per source address.
 const NOTE_WINDOW: Duration = Duration::from_secs(60);
@@ -94,6 +100,8 @@ struct Inner {
     pairing: Option<String>,
     /// When the current pairing code expires; `None` mirrors `pairing`.
     pairing_expires: Option<Instant>,
+    /// Wrong guesses against the current code (reset on rotation/new code).
+    pairing_failures: u32,
     tokens: Vec<SessionToken>,
     last_write: Option<SystemTime>,
     pair_attempts: HashMap<Ipv4Addr, Window>,
@@ -107,6 +115,7 @@ impl Inner {
         Self {
             pairing: Some(pairing),
             pairing_expires: Some(now + PAIRING_TTL),
+            pairing_failures: 0,
             tokens: Vec::new(),
             last_write: None,
             pair_attempts: HashMap::new(),
@@ -117,8 +126,10 @@ impl Inner {
 
     /// Drops tokens that went unused for [`TOKEN_IDLE_TTL`].
     fn prune(&mut self, now: Instant) {
-        self.tokens
-            .retain(|token| now.saturating_duration_since(token.last_used) <= TOKEN_IDLE_TTL);
+        self.tokens.retain(|token| {
+            now.saturating_duration_since(token.last_used) <= TOKEN_IDLE_TTL
+                && now.saturating_duration_since(token.issued_at) <= TOKEN_ABSOLUTE_TTL
+        });
     }
 
     /// Refresh the pairing code when the current one has expired, so the code
@@ -135,6 +146,7 @@ impl Inner {
         {
             self.pairing = Some(code);
             self.pairing_expires = Some(now + PAIRING_TTL);
+            self.pairing_failures = 0;
         }
     }
 }
@@ -142,6 +154,7 @@ impl Inner {
 struct SessionToken {
     value: String,
     last_used: Instant,
+    issued_at: Instant,
 }
 
 /// Sliding-window counter: records the timestamps of recent attempts and only
@@ -256,8 +269,19 @@ impl LanServer {
             let mut inner = crate::lock(&self.shared.inner);
             inner.pairing = Some(code);
             inner.pairing_expires = Some(now + PAIRING_TTL);
+            inner.pairing_failures = 0;
         }
         Ok(self.status())
+    }
+
+    /// Kicks every paired device out. The caller (settings screen) uses this
+    /// when the user suspects a device/token leaked; the pairing code is kept.
+    pub fn revoke_all_sessions(&self) -> LanStatus {
+        {
+            let mut inner = crate::lock(&self.shared.inner);
+            inner.tokens.clear();
+        }
+        self.status()
     }
 
     /// Stops accepting, closes the socket and waits for the thread to finish.
@@ -490,6 +514,12 @@ async fn pair(
         );
     }
     let Some(expected) = inner.pairing.clone() else {
+        if inner.pairing_failures >= PAIR_MAX_FAILURES_PER_CODE {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "配对码错误次数过多，已失效；请在桌面端重新生成 / Too many wrong attempts; generate a new code on the desktop",
+            );
+        }
         return error_response(
             StatusCode::CONFLICT,
             "配对码已被使用，请在桌面端生成新的 / This code was already used; generate a new one on the desktop",
@@ -509,6 +539,15 @@ async fn pair(
         );
     }
     if !constant_time_eq(payload.code.trim(), &expected) {
+        inner.pairing_failures = inner.pairing_failures.saturating_add(1);
+        if inner.pairing_failures >= PAIR_MAX_FAILURES_PER_CODE {
+            inner.pairing = None;
+            inner.pairing_expires = None;
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "配对码错误次数过多，已失效；请在桌面端重新生成 / Too many wrong attempts; generate a new code on the desktop",
+            );
+        }
         return error_response(StatusCode::FORBIDDEN, "配对码不正确 / Wrong pairing code");
     }
     let token = match random_token() {
@@ -520,6 +559,7 @@ async fn pair(
     inner.tokens.push(SessionToken {
         value: token.clone(),
         last_used: now,
+        issued_at: now,
     });
     json_response(StatusCode::OK, json!({ "ok": true, "token": token }))
 }
@@ -701,10 +741,24 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
     difference == 0
 }
 
-/// Six digits, drawn from the OS random source.
+/// 12 Crockford-style characters (A-Z without I/L/O + 2-9) drawn from the OS
+/// random source: about 59.5 bits, grouped visually in the page. A six-digit
+/// numeric code was guessable over a long-lived LAN exposure; even with rate
+/// limiting, a much larger space plus per-code invalidation removes that
+/// window.
 fn random_code() -> Result<String, String> {
-    let bytes = random_bytes::<4>()?;
-    Ok(format!("{:06}", u32::from_le_bytes(bytes) % 1_000_000))
+    const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    const LEN: usize = 12;
+    let mut out = String::with_capacity(LEN);
+    while out.len() < LEN {
+        for byte in random_bytes::<32>()? {
+            // 248 = 31 * 8: reject the biased tail so every character is uniform.
+            if byte < 248 && out.len() < LEN {
+                out.push(ALPHABET[(byte % ALPHABET.len() as u8) as usize] as char);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A 256-bit session token as lowercase hex.
@@ -737,6 +791,7 @@ pub(super) fn age_tokens_for_tests(server: &LanServer, age: Duration) {
     let mut inner = crate::lock(&server.shared.inner);
     for token in &mut inner.tokens {
         token.last_used = now.checked_sub(age).unwrap_or(now);
+        token.issued_at = now.checked_sub(age).unwrap_or(now);
     }
 }
 

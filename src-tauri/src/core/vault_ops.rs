@@ -4,15 +4,44 @@ impl Core {
     /// Unlocks the vault and fills the in-memory plaintext cache that search
     /// and duplicate detection use.
     pub fn unlock(&mut self, password: &str) -> Result<(), VaultError> {
-        self.vault.unlock(password)?;
-        self.populate_decrypted();
+        // Derive on a detached copy so Argon2 never runs while the caller
+        // holds the global Core mutex (a slow unlock used to freeze every
+        // note command for its whole duration).
+        let mut scratch = self.vault.snapshot();
+        scratch.unlock(password)?;
+        self.vault.adopt_unlocked(&mut scratch);
+        self.on_unlocked();
         Ok(())
+    }
+
+    /// Installs a vault already unlocked off-lock (see `commands::vault_unlock`)
+    /// and refreshes the caches derived from the VMK.
+    pub fn adopt_unlocked(&mut self, mut vault: Vault) {
+        self.vault.adopt_unlocked(&mut vault);
+        self.on_unlocked();
+    }
+
+    fn on_unlocked(&mut self) {
+        self.populate_decrypted();
+        // Snapshots taken before a note was encrypted (or by an older build)
+        // may still hold plaintext on disk; now that the VMK is available,
+        // sweep them so a later lock cannot leave an older version readable.
+        let ids: Vec<String> = self
+            .index
+            .encrypted_rows()
+            .into_iter()
+            .map(|row| row.note_id)
+            .collect();
+        for id in ids {
+            self.encrypt_plaintext_history(&id);
+        }
     }
 
     /// Locks the vault and drops every decrypted body from memory.
     pub fn lock(&mut self) {
         self.vault.lock();
         self.decrypted.clear();
+        self.decrypted_hashes.clear();
         self.withheld_search_cache.borrow_mut().clear();
         // Any plaintext still sitting in the index WAL belongs to a row that
         // is now inaccessible; flush it out of the WAL as well.
@@ -29,6 +58,7 @@ impl Core {
         if note.encrypted {
             // Retry path: finish any attachment conversion a previous run left.
             self.encrypt_attachments(&note.id)?;
+            self.encrypt_plaintext_history(&note.id);
             return self.record(rel.to_owned(), note);
         }
         // Convert attachments before the body: if one fails, the note is still
@@ -62,6 +92,10 @@ impl Core {
         // vector from the note's plaintext era is now invalid.
         self.index.remove_vector(rel);
         self.cache_decrypted(rel, &note);
+        // Older versions of this note were snapshotted while it was plaintext.
+        // Encrypt them with the same VMK/AAD before reporting success, so the
+        // note's history obeys the same locked/unlocked boundary as its body.
+        self.encrypt_plaintext_history(&note.id);
         self.record(rel.to_owned(), note)
     }
 

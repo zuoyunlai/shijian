@@ -18,12 +18,13 @@
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const root = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
 const sourceRoot = join(root, "src-tauri", "src");
 
-/** 交给 `crate::lock` 的四个状态字段。 */
-const STATE_LOCK = /\.(core|root|settings|ai_session)\s*\.\s*lock\(\)/;
+/** 交给 `crate::lock` 的四个状态字段（可跨行链式调用）。 */
+const STATE_LOCK = /\.(core|root|settings|ai_session)\s*\.\s*lock\(\)/g;
 const CATCH_UNWIND = /\bcatch_unwind\b/;
 const ALLOW_CATCH = /allow-catch-unwind/;
 /** `crate::lock` 的实现所在；只有它能直接取这四个锁。 */
@@ -42,34 +43,45 @@ function rustFiles(dir) {
   return found;
 }
 
-const violations = [];
-
-for (const file of rustFiles(sourceRoot)) {
-  const rel = relative(root, file).split(sep).join("/");
-  const lines = readFileSync(file, "utf8").split(/\r?\n/);
-  lines.forEach((line, index) => {
-    const where = `${rel}:${index + 1}`;
-    // 整行注释不参与判定：规则本身要在文档里被引用。
-    const trimmed = line.trimStart();
-    if (trimmed.startsWith("//")) return;
-
-    if (rel !== LOCK_IMPL && STATE_LOCK.test(line)) {
+/**
+ * Scan one Rust source text. Comments are masked (offsets preserved) so a
+ * multi-line chained `.core\n  .lock()` is still caught, while `//` docs that
+ * mention the rule are ignored.
+ */
+export function scanPanicPaths(rel, text) {
+  const violations = [];
+  const source = text.replace(/\/\/[^\n]*/g, (comment) => " ".repeat(comment.length));
+  if (rel !== LOCK_IMPL) {
+    for (const match of source.matchAll(STATE_LOCK)) {
+      const line = source.slice(0, match.index).split("\n").length;
       violations.push(
-        `${where}  直接对状态互斥量取锁；改用 crate::lock(&state.…)（中毒可恢复）`,
+        `${rel}:${line}  直接对状态互斥量取锁；改用 crate::lock(&state.…)（中毒可恢复）`,
       );
     }
+  }
+  text.split("\n").forEach((line, index) => {
+    if (line.trimStart().startsWith("//")) return;
     if (CATCH_UNWIND.test(line) && !ALLOW_CATCH.test(line)) {
       violations.push(
-        `${where}  catch_unwind 必须同行标注 allow-catch-unwind: <原因>，并记录吞掉的 panic`,
+        `${rel}:${index + 1}  catch_unwind 必须同行标注 allow-catch-unwind: <原因>，并记录吞掉的 panic`,
       );
     }
   });
+  return violations;
 }
 
-if (violations.length > 0) {
-  console.error("panic 路径静态检查失败：");
-  for (const violation of violations) console.error(`  ${violation}`);
-  process.exit(1);
+const isCli =
+  process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url;
+if (isCli) {
+  const violations = [];
+  for (const file of rustFiles(sourceRoot)) {
+    const rel = relative(root, file).split(sep).join("/");
+    violations.push(...scanPanicPaths(rel, readFileSync(file, "utf8")));
+  }
+  if (violations.length > 0) {
+    console.error("panic 路径静态检查失败：");
+    for (const violation of violations) console.error(`  ${violation}`);
+    process.exit(1);
+  }
+  console.log("panic 路径静态检查通过：状态锁统一走 crate::lock，无未标注的 catch_unwind");
 }
-
-console.log("panic 路径静态检查通过：状态锁统一走 crate::lock，无未标注的 catch_unwind");

@@ -160,6 +160,25 @@ for (const file of walk(srcDir)) {
   }
 }
 
+// Keys reached through lookup tables rather than a literal `t("...")` call:
+// error.patterns in errors.ts, password.* in password.ts, colour/theme/timeline
+// label tables. Any quoted `namespace.path` literal in these files counts as a
+// use, so a typo here still fails the gate.
+for (const relative of [
+  "lib/errors.ts",
+  "lib/password.ts",
+  "lib/colors.ts",
+  "lib/theme.ts",
+  "lib/timeline.ts",
+]) {
+  const text = readFileSync(join(srcDir, relative), "utf8");
+  for (const match of text.matchAll(
+    /["'`]((?:error|password|color|theme|timeline)\.[a-zA-Z0-9_.]+)["'`]/g,
+  )) {
+    used.add(match[1]);
+  }
+}
+
 const missing = [...used].filter((key) => !defined.has(key)).sort();
 if (missing.length > 0) {
   console.error("以下翻译键在词典中不存在：");

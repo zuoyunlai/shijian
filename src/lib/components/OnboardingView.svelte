@@ -3,7 +3,8 @@
   import { defaultDataDir, pickDirectory, scanDataDir } from "#lib/ipc.ts";
   import type { ScanResult } from "#lib/ipc.ts";
   import { switchDataDir, store } from "#lib/stores.svelte.ts";
-  import { t } from "#lib/i18n.svelte.ts";
+import { t } from "#lib/i18n.svelte.ts";
+import { describeBackendError } from "#lib/errors.ts";
 
   /** `文档/StickyNotes`, resolved by the backend; `null` when unavailable. */
   let defaultPath = $state<string | null>(null);
@@ -28,7 +29,7 @@
   });
 
   function describeError(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
+    return describeBackendError(error instanceof Error ? error.message : String(error));
   }
 
   async function loadDefault(): Promise<void> {

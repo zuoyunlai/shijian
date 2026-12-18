@@ -21,10 +21,13 @@ const tauri = JSON.parse(read("src-tauri/tauri.conf.json"));
 const cargo = read("src-tauri/Cargo.toml");
 
 const cargoVersion = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+const packageLock = JSON.parse(read("package-lock.json"));
 const versions = {
   "package.json": pkg.version,
   "src-tauri/tauri.conf.json": tauri.version,
   "src-tauri/Cargo.toml": cargoVersion,
+  "package-lock.json": packageLock.version,
+  'package-lock.json packages[""]': packageLock.packages?.[""]?.version,
 };
 
 const distinct = new Set(Object.values(versions));

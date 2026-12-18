@@ -929,6 +929,9 @@
         <span class="hint">
           {t("aiSettings.indexCount", semantic.indexed, semantic.total)}
         </span>
+        {#if semantic.stale}
+          <span class="hint error">{t("aiSettings.semanticStale")}</span>
+        {/if}
       {:else if semanticError}
         <span class="hint error">{semanticError}</span>
       {/if}

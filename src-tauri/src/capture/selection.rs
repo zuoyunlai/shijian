@@ -51,9 +51,32 @@ pub fn copy_foreground_selection() {
         return;
     }
 
-    wait_modifiers_released(MODIFIER_WAIT);
+    // Wait for the hotkey's modifiers to be released. If they are still held
+    // after the timeout, abort instead of injecting a Ctrl+C that could be
+    // combined with Alt/Shift/Win into a different, destructive shortcut.
+    if !wait_modifiers_released(MODIFIER_WAIT) {
+        return;
+    }
+    // Re-check the foreground window right before sending: the user may have
+    // switched apps (Alt-Tab) while we waited for the modifiers. Sending Ctrl+C
+    // to the wrong window could interrupt a terminal or trigger an unrelated
+    // shortcut in whatever app now has focus.
+    let current = unsafe { GetForegroundWindow() };
+    if current.0 != hwnd.0 {
+        return;
+    }
+    let mut current_pid = 0u32;
+    unsafe { GetWindowThreadProcessId(current, Some(&mut current_pid)) };
+    if current_pid != pid || current_pid == 0 || current_pid == unsafe { GetCurrentProcessId() } {
+        return;
+    }
+    if is_console_window(current) {
+        return;
+    }
     let before = unsafe { GetClipboardSequenceNumber() };
-    send_ctrl_c();
+    if !send_ctrl_c() {
+        return;
+    }
     let deadline = Instant::now() + CLIPBOARD_WAIT;
     while Instant::now() < deadline {
         if unsafe { GetClipboardSequenceNumber() } != before {
@@ -91,7 +114,7 @@ fn is_console_window(hwnd: windows::Win32::Foundation::HWND) -> bool {
 
 /// 等热键的修饰键松开，避免合成的 Ctrl+C 被仍按着的 Alt 变成热键本身。
 #[cfg(windows)]
-fn wait_modifiers_released(timeout: std::time::Duration) {
+fn wait_modifiers_released(timeout: std::time::Duration) -> bool {
     use std::time::Instant;
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
@@ -103,15 +126,16 @@ fn wait_modifiers_released(timeout: std::time::Duration) {
             .iter()
             .any(|vk| (unsafe { GetAsyncKeyState(*vk) } as u16) & 0x8000 != 0);
         if !held {
-            return;
+            return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    false
 }
 
 /// 模拟一次 Ctrl+C。
 #[cfg(windows)]
-fn send_ctrl_c() {
+fn send_ctrl_c() -> bool {
     use std::time::Duration;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
@@ -141,10 +165,15 @@ fn send_ctrl_c() {
     let up = [event(VK_C, true), event(VK_CONTROL, true)];
     let size = std::mem::size_of::<INPUT>() as i32;
     unsafe {
-        SendInput(&down, size);
+        let sent_down = SendInput(&down, size);
+        if sent_down != down.len() as u32 {
+            let _ = SendInput(&up, size);
+            return false;
+        }
         // 按下与抬起之间留一点时间，让目标应用在消息处理时读到 Ctrl 状态。
         std::thread::sleep(Duration::from_millis(12));
-        SendInput(&up, size);
+        let sent_up = SendInput(&up, size);
+        sent_up == up.len() as u32
     }
 }
 

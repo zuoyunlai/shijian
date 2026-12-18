@@ -209,12 +209,17 @@ impl Core {
         // The encrypted plaintext is already in hand: do not decrypt the
         // ciphertext a second time just to refresh the unlock-session cache.
         if let Some(text) = plaintext {
+            let hash = content_hash(text.as_str());
             self.decrypted.insert(rel.to_owned(), text);
+            self.decrypted_hashes.insert(rel.to_owned(), hash);
         } else if !note.encrypted {
             self.decrypted.remove(rel);
+            self.decrypted_hashes.remove(rel);
         } else if !self.decrypted.contains_key(rel) {
             if let Some(text) = old_plain {
+                let hash = content_hash(text.as_str());
                 self.decrypted.insert(rel.to_owned(), text);
+                self.decrypted_hashes.insert(rel.to_owned(), hash);
             } else {
                 self.cache_decrypted(rel, &note);
             }

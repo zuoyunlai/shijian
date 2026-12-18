@@ -6,6 +6,15 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use crate::core::{Core, NoteRecord};
 
+/// Serializes the DB write phase of `semantic_reindex` / `semantic_update`
+/// (and guards against an embedding-config switch landing mid-write). Held only
+/// around the local vector writes, never across network calls.
+static WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub async fn lock_writes() -> tokio::sync::MutexGuard<'static, ()> {
+    WRITE_LOCK.lock().await
+}
+
 #[cfg(test)]
 use super::vector;
 

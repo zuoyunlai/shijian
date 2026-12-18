@@ -279,6 +279,9 @@ pub struct Core {
     /// search and duplicate detection (the SQLite index never holds it).
     /// Cleared on lock.
     decrypted: HashMap<String, Zeroizing<String>>,
+    /// Content hash of each decrypted body, kept in lockstep with `decrypted`
+    /// so duplicate detection does not re-hash every unlocked note on each save.
+    decrypted_hashes: HashMap<String, String>,
     pub acked: HashSet<String>,
     /// Absolute paths this process wrote recently, used to ignore the watcher
     /// events our own saves generate.
@@ -289,6 +292,9 @@ pub struct Core {
     /// relative path. Maintained by full rebuilds and incremental watcher
     /// reconciliation so a health snapshot never has to reread every note.
     skipped: BTreeMap<String, String>,
+    /// Last full-rebuild write error (disk full / SQLite busy). Surfaced in
+    /// `ScanHealthDto.index_error` instead of pretending the index is healthy.
+    index_write_error: Option<String>,
     /// Lazy lowercased text of unencrypted secret notes for keyword search.
     /// Cleared on lock, rebuild and root switch; a changed note drops its entry.
     withheld_search_cache: RefCell<HashMap<String, WithheldSearchText>>,

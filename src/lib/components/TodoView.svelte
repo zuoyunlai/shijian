@@ -150,6 +150,9 @@
     {#if scan.failed > 0}
       {t("todo.scanFailed", scan.failed)}
     {/if}
+    {#if scan.truncated > 0}
+      {t("todo.scanTruncated", scan.truncated)}
+    {/if}
   </p>
 {/if}
 

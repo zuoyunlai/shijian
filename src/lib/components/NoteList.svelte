@@ -50,7 +50,7 @@
   const searching = $derived(store.query.trim().length > 0);
   const canLoadMore = $derived(
     !searching &&
-      store.view === "list" &&
+      (store.view === "list" || store.view === "timeline") &&
       store.notes.length < store.notesTotal,
   );
   /** Files on disk the last scan could not read (cloud placeholders, damage). */
@@ -197,9 +197,19 @@
 
   $effect(() => {
     if (!scrollEl) return;
-    viewportHeight = scrollEl.clientHeight;
-    scrollTop = scrollEl.scrollTop;
-    listTop = listEl?.offsetTop ?? 0;
+    const sync = (): void => {
+      if (!scrollEl) return;
+      viewportHeight = scrollEl.clientHeight;
+      scrollTop = scrollEl.scrollTop;
+      listTop = listEl?.offsetTop ?? 0;
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    // Window/panel resizes change the viewport height (and the list offset):
+    // recompute without waiting for the next scroll event.
+    const observer = new ResizeObserver(sync);
+    observer.observe(scrollEl);
+    return () => observer.disconnect();
   });
 
   // 便签被删除或被筛选掉后，高度缓存里的旧路径不再有人引用；不剪掉的话，

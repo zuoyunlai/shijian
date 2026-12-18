@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 /**
  * Local mirror of .github/workflows/build.yml.
  *
@@ -8,8 +8,9 @@
  * machine you are sitting at. That is what this script does, in the same order,
  * with the same blocking rules as CI:
  *
- *   lint job  : npm run check, cargo clippy -D warnings, cargo fmt --check (report only)
- *   test job  : npm test, cargo test
+ *   lint job  : npm run check, cargo clippy -D warnings, cargo fmt --check (blocking)
+ *   test job  : npm test, cargo test, cargo test --release, npm audit, cargo audit
+ *   e2e job   : npm run test:e2e (Playwright, Chromium)
  *   bundle job: npm run build (the frontend half; the installers need CI)
  *
  * Additional blocking gates kept in step with the workflow:
@@ -40,15 +41,20 @@ const steps = [
   { name: "npm run check", cmd: "npm run check", blocking: true },
   { name: "npm test", cmd: "npm test", blocking: true },
   {
+    name: "release script tests",
+    cmd: "node --test scripts/minisign-verify.test.mjs scripts/make-latest-json.test.mjs scripts/check-panic-paths.test.mjs",
+    blocking: true,
+  },
+  {
     name: "cargo test",
-    cmd: "cargo test --manifest-path src-tauri/Cargo.toml",
+    cmd: "cargo test --locked --manifest-path src-tauri/Cargo.toml",
     blocking: true,
   },
   {
     // Release 关掉了 overflow-check 与 debug_assert，与 debug 测试是两条路径；
     // 只在完整跑里执行，quick 迭代仍然只跑 debug。
     name: "cargo test --release",
-    cmd: "cargo test --release --manifest-path src-tauri/Cargo.toml",
+    cmd: "cargo test --release --locked --manifest-path src-tauri/Cargo.toml",
     blocking: true,
     quickSkip: true,
   },
@@ -56,13 +62,33 @@ const steps = [
     name: "cargo clippy -D warnings",
     // `--all-targets` also lints the test code; without it the CI stayed green
     // while 17 errors sat in `#[cfg(test)]`.
-    cmd: "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
+    cmd: "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
     blocking: true,
   },
   {
     name: "cargo fmt --check",
     cmd: "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
     blocking: true,
+  },
+  {
+    name: "npm audit (production)",
+    cmd: "npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org",
+    blocking: true,
+    quickSkip: true,
+  },
+  {
+    // Mirrors the workflow's `cargo install cargo-audit && cargo audit` step.
+    // Skipped in --quick so a fast edit loop does not need network/registry.
+    name: "cargo audit",
+    cmd: "cargo audit --file src-tauri/Cargo.lock",
+    blocking: true,
+    quickSkip: true,
+  },
+  {
+    name: "npm run test:e2e",
+    cmd: "npm run test:e2e",
+    blocking: true,
+    quickSkip: true,
   },
   {
     name: "version consistency",

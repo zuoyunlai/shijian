@@ -43,6 +43,14 @@ pub struct VaultFile {
     /// forgotten — without it, a forgotten password is permanent data loss.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<RecoveryWrap>,
+    /// 保险箱身份：同一套密文的所有配置副本共享同一个 id。目录里
+    /// 来自另一套保险箱的冲突副本（不同 id / 不同 VMK）不会被改密或采用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_id: Option<String>,
+    /// 配置代次：每次改密或轮换恢复密钥都会 +1，并与 `.vault-meta.json`
+    /// 中的权威代次比对，旧配置副本（云盘回滚/旧备份）无法再解锁。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
 }
 
 /// The recovery key's own wrapping of the VMK.
@@ -140,6 +148,13 @@ pub fn load(path: &Path) -> Result<VaultFile, VaultError> {
     let file: VaultFile = serde_json::from_slice(&bytes).map_err(|_| VaultError::Corrupt)?;
     // R6：参数来自不可信文件，先卡死范围，避免篡改的配置在解锁时耗尽内存。
     validate_kdf_params(&file.kdf_params)?;
+    if let Some(params) = file
+        .recovery
+        .as_ref()
+        .and_then(|wrap| wrap.kdf_params.as_ref())
+    {
+        validate_kdf_params(params)?;
+    }
     Ok(file)
 }
 
@@ -181,7 +196,10 @@ pub fn unwrap_vmk_with_recovery(
                 return Err(VaultError::Corrupt);
             }
             // 恢复密钥用自己记录的 KDF 参数派生，缺省（旧文件）回退到文件当前参数（V6）。
+            // 该参数同样来自不可信文件，必须与顶层参数走同一套范围校验，
+            // 否则被篡改的 tCost/mCost 会让一次解锁永远跑不完。
             let params = recovery.kdf_params.unwrap_or(file.kdf_params);
+            validate_kdf_params(&params)?;
             // 同 wrap_with_recovery_key：规范化结果是密钥材料，用 `Zeroizing` 擦除（#4）。
             let normalized = Zeroizing::new(normalize_recovery_key(candidate));
             let kek = derive_kek(normalized.as_str(), &salt, &params)?;
@@ -211,7 +229,10 @@ pub fn prepare_password_change(path: &Path, old: &str, new: &str) -> Result<Vaul
         }
         recovery
     });
-    build_file(new, &vmk, KdfParams::default(), recovery)
+    let mut next = build_file(new, &vmk, KdfParams::default(), recovery)?;
+    next.vault_id = file.vault_id.clone();
+    next.generation = file.generation;
+    Ok(next)
 }
 
 /// 改密第二阶段：把第一阶段准备好的内容原子写入该副本。
@@ -223,9 +244,42 @@ pub fn commit_password_change(path: &Path, prepared: &VaultFile) -> Result<(), V
 ///
 /// Used to add a recovery key to an existing vault, or to rotate it. The
 /// caller must already hold the VMK; `Vault` chooses the configuration file.
+#[cfg(test)]
 pub fn add_recovery_key(path: &Path, vmk: &[u8; 32], recovery_key: &str) -> Result<(), VaultError> {
+    add_recovery_key_at(path, vmk, recovery_key, None)
+}
+
+/// 同 [`add_recovery_key`]，可选写入新的配置代次（轮换恢复密钥时调用）。
+pub fn add_recovery_key_at(
+    path: &Path,
+    vmk: &[u8; 32],
+    recovery_key: &str,
+    generation: Option<u64>,
+) -> Result<(), VaultError> {
     let mut file = load(path)?;
     file.recovery = Some(wrap_with_recovery_key(recovery_key, vmk, &file.kdf_params)?);
+    if let Some(generation) = generation {
+        file.generation = Some(generation);
+    }
+    store(path, &file)
+}
+
+/// 生成新的保险箱身份（16 字节随机数的十六进制形式）。
+pub fn new_vault_id() -> String {
+    let key = random_key();
+    let mut id = String::with_capacity(32);
+    for byte in key.iter().take(16) {
+        use std::fmt::Write as _;
+        let _ = write!(id, "{byte:02x}");
+    }
+    id
+}
+
+/// 给面向旧版本写出的配置文件补上身份与代次（不加密封装）。
+pub fn stamp_identity(path: &Path, vault_id: &str, generation: u64) -> Result<(), VaultError> {
+    let mut file = load(path)?;
+    file.vault_id = Some(vault_id.to_owned());
+    file.generation = Some(generation);
     store(path, &file)
 }
 
@@ -291,6 +345,8 @@ fn build_file(
         wrap_nonce: STANDARD.encode(nonce),
         wrapped_key: STANDARD.encode(wrapped),
         recovery,
+        vault_id: None,
+        generation: None,
     })
 }
 
@@ -396,6 +452,22 @@ mod tests {
             unwrap_vmk_with_recovery(&file, RECOVERY).unwrap().as_ref(),
             vmk.as_ref()
         );
+    }
+
+    #[test]
+    fn oversized_recovery_kdf_params_are_rejected_at_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(VAULT_FILE);
+        create_with_recovery(&p, "master", RECOVERY).unwrap();
+        let mut file = load(&p).unwrap();
+        file.recovery.as_mut().unwrap().kdf_params = Some(KdfParams {
+            m_cost: 65_536,
+            t_cost: 10_000_000,
+            p_cost: 1,
+        });
+        std::fs::write(&p, serde_json::to_vec(&file).unwrap()).unwrap();
+        // 顶层参数仍然合法，恢复密钥自己的 KDF 参数越界也必须在派生之前拒绝。
+        assert!(matches!(load(&p), Err(VaultError::Corrupt)));
     }
 
     #[test]
@@ -519,6 +591,8 @@ mod tests {
                 wrap_nonce: STANDARD.encode([0u8; 12]),
                 wrapped_key: STANDARD.encode([0u8; 48]),
                 recovery: None,
+                vault_id: None,
+                generation: None,
             };
             std::fs::write(&p, serde_json::to_vec(&file).unwrap()).unwrap();
             assert!(

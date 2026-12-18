@@ -5,7 +5,10 @@ use jiff::tz::TimeZone;
 
 /// Default filename template: keeps the historical `<ULID>.md` path.
 pub const DEFAULT_FILENAME_TEMPLATE: &str = "{id}";
-const MAX_FILENAME_STEM_CHARS: usize = 96;
+/// Byte budget for the stem (Windows/`is_safe_note_filename` caps the whole
+/// name at 128 bytes). Counting bytes, not chars, keeps long CJK titles from
+/// silently falling back to the ULID name or overflowing after a `-2` suffix.
+const MAX_FILENAME_STEM_BYTES: usize = 96;
 
 /// Renders a new note's file stem (without `.md`) from the configured template.
 ///
@@ -46,7 +49,7 @@ pub fn render_note_stem(
 
     let mut stem = String::new();
     for ch in rendered.chars() {
-        if stem.chars().count() >= MAX_FILENAME_STEM_CHARS {
+        if stem.len() + ch.len_utf8() > MAX_FILENAME_STEM_BYTES {
             break;
         }
         if ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.') {
@@ -129,12 +132,17 @@ impl Core {
             &TimeZone::system(),
         );
         let mut rel = format!("notes/{stem}.md");
-        if !self.store.abs_path(&rel).exists() {
+        if crate::store::is_safe_note_filename(&format!("{stem}.md"))
+            && !self.store.abs_path(&rel).exists()
+        {
             return rel;
         }
         for n in 2..=9999 {
             rel = format!("notes/{stem}-{n}.md");
-            if !self.store.abs_path(&rel).exists() {
+            let candidate = format!("{stem}-{n}.md");
+            if crate::store::is_safe_note_filename(&candidate)
+                && !self.store.abs_path(&rel).exists()
+            {
                 return rel;
             }
         }
@@ -171,10 +179,12 @@ impl Core {
             index,
             vault: Vault::new(root.to_path_buf()),
             decrypted: HashMap::new(),
+            decrypted_hashes: HashMap::new(),
             acked: HashSet::new(),
             self_writes: HashMap::new(),
             filename_template: DEFAULT_FILENAME_TEMPLATE.to_string(),
             skipped: std::collections::BTreeMap::new(),
+            index_write_error: None,
             withheld_search_cache: RefCell::new(HashMap::new()),
         };
         // Rows written by an older version can still hold the plaintext of
@@ -214,6 +224,7 @@ impl Core {
         // it with a locked instance for the new root, dropping the old VMK.
         self.vault = Vault::new(root.to_path_buf());
         self.decrypted.clear();
+        self.decrypted_hashes.clear();
         self.acked.clear();
         // Paths under the previous root must not suppress events under the new one.
         self.self_writes.clear();
@@ -221,18 +232,24 @@ impl Core {
         self.withheld_search_cache.borrow_mut().clear();
         // Vectors belong to the old root's paths; the new index keeps the old
         // rows until the rebuild, so drop them explicitly first.
-        self.index.clear_vectors();
+        if !self.index.clear_vectors() {
+            self.index_write_error =
+                Some("旧数据目录的向量清理失败，请重试切换或重建索引。".into());
+        }
         // A deliberate root switch must not carry rows (or placeholder rows)
         // from the previous data directory. Clearing first also covers the
         // case where the new directory cannot be scanned right now.
-        self.index.clear();
+        if !self.index.clear() {
+            self.index_write_error =
+                Some("旧数据目录的索引清理失败，请重试切换或重建索引。".into());
+        }
         self.rebuild_index_full();
         Ok(())
     }
 
     pub fn list(&self) -> Vec<NoteRecord> {
         self.index
-            .list(LIST_LIMIT)
+            .list_all()
             .into_iter()
             .filter_map(|indexed| self.indexed_record(indexed))
             .collect()

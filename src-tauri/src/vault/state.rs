@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::crypto::{VaultError, decrypt, encrypt};
@@ -16,6 +17,35 @@ use super::file::{self, VAULT_FILE, VaultFile};
 const SUPPORTED_VERSION: u32 = 1;
 const KDF_ALG: &str = "argon2id";
 const WRAP_ALG: &str = "aes-256-gcm";
+/// Authoritative vault identity / generation, kept beside `vault*.json` but
+/// deliberately NOT named like one (`vault*.json` are all unlock candidates).
+const META_FILE: &str = ".vault-meta.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct VaultMeta {
+    vault_id: String,
+    generation: u64,
+}
+
+fn read_meta(root: &Path) -> Option<VaultMeta> {
+    let raw = std::fs::read(root.join(META_FILE)).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+fn write_meta(root: &Path, meta: &VaultMeta) -> Result<(), VaultError> {
+    let bytes = serde_json::to_vec_pretty(meta).map_err(|_| VaultError::Corrupt)?;
+    crate::fsutil::atomic_write(&root.join(META_FILE), &bytes).map_err(VaultError::Io)
+}
+
+/// Constant-time comparison of two VMKs (fixed 32-byte length).
+fn same_vmk(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for index in 0..32 {
+        diff |= a[index] ^ b[index];
+    }
+    diff == 0
+}
 
 /// 单个数据目录的保险箱运行时状态。构造时不读文件；`root` 固定为初始目录。
 pub struct Vault {
@@ -49,7 +79,19 @@ impl Vault {
             )));
         }
         let path = self.root.join(VAULT_FILE);
+        let vault_id = file::new_vault_id();
         file::create(&path, password)?;
+        if let Err(err) = file::stamp_identity(&path, &vault_id, 1) {
+            let _ = std::fs::remove_file(&path);
+            return Err(err);
+        }
+        let _ = write_meta(
+            &self.root,
+            &VaultMeta {
+                vault_id,
+                generation: 1,
+            },
+        );
         self.unlock_at(&path, password)
     }
 
@@ -69,7 +111,19 @@ impl Vault {
             )));
         }
         let path = self.root.join(VAULT_FILE);
+        let vault_id = file::new_vault_id();
         file::create_with_recovery(&path, password, recovery_key)?;
+        if let Err(err) = file::stamp_identity(&path, &vault_id, 1) {
+            let _ = std::fs::remove_file(&path);
+            return Err(err);
+        }
+        let _ = write_meta(
+            &self.root,
+            &VaultMeta {
+                vault_id,
+                generation: 1,
+            },
+        );
         self.unlock_at(&path, password)
     }
 
@@ -82,8 +136,10 @@ impl Vault {
         if configs.is_empty() {
             return Err(VaultError::NotConfigured);
         }
+        let meta = read_meta(&self.root);
         let mut saw_wrong_password = false;
         let mut saw_corrupt = false;
+        let mut saw_stale = false;
         for path in configs {
             let file = match file::load(&path) {
                 Ok(file) => file,
@@ -94,6 +150,17 @@ impl Vault {
                 Err(VaultError::NotConfigured) => continue,
                 Err(err) => return Err(err),
             };
+            // When the authoritative identity exists, only configs of that
+            // vault at its current generation may open it. A cloud-synced
+            // stale copy (old password / old recovery key) is ignored.
+            if let Some(meta) = &meta {
+                let same_vault = file.vault_id.as_deref() == Some(meta.vault_id.as_str());
+                let fresh = file.generation.unwrap_or(0) >= meta.generation;
+                if !same_vault || !fresh {
+                    saw_stale = true;
+                    continue;
+                }
+            }
             // R7：先校验格式头，未知格式报 Corrupt，避免被误报成密码错误。
             if check_supported(&file).is_err() {
                 saw_corrupt = true;
@@ -102,7 +169,31 @@ impl Vault {
             match file::unwrap_vmk_with_recovery(&file, password) {
                 Ok(vmk) => {
                     self.key = Some(vmk);
-                    self.active_config = Some(path);
+                    self.active_config = Some(path.clone());
+                    // Legacy vault without an identity: adopt the config that
+                    // just opened, stamp it and remember the identity so a
+                    // later restore of a different copy cannot take over.
+                    let (vault_id, generation) = match &meta {
+                        Some(meta) => (meta.vault_id.clone(), meta.generation),
+                        None => (
+                            file.vault_id.clone().unwrap_or_else(file::new_vault_id),
+                            file.generation.unwrap_or(1),
+                        ),
+                    };
+                    if file.vault_id.as_deref() != Some(vault_id.as_str())
+                        || file.generation != Some(generation)
+                    {
+                        let _ = file::stamp_identity(&path, &vault_id, generation);
+                    }
+                    if meta.is_none() {
+                        let _ = write_meta(
+                            &self.root,
+                            &VaultMeta {
+                                vault_id,
+                                generation,
+                            },
+                        );
+                    }
                     return Ok(());
                 }
                 Err(VaultError::WrongPassword) => saw_wrong_password = true,
@@ -112,7 +203,7 @@ impl Vault {
         }
         if saw_wrong_password {
             Err(VaultError::WrongPassword)
-        } else if saw_corrupt {
+        } else if saw_corrupt || saw_stale {
             Err(VaultError::Corrupt)
         } else {
             Err(VaultError::NotConfigured)
@@ -125,6 +216,25 @@ impl Vault {
         self.active_config = None;
     }
 
+    /// A detached copy of the runtime state for off-lock work (Argon2
+    /// derivations in `unlock` / `change_password` must not run while the
+    /// caller holds the global Core mutex).
+    pub fn snapshot(&self) -> Vault {
+        Vault {
+            root: self.root.clone(),
+            key: self.key.clone(),
+            active_config: self.active_config.clone(),
+        }
+    }
+
+    /// Takes the unlocked key/active config from another instance (same root).
+    pub fn adopt_unlocked(&mut self, other: &mut Vault) {
+        if other.key.is_some() {
+            self.key = other.key.take();
+            self.active_config = other.active_config.take();
+        }
+    }
+
     /// 重包裹 VMK 换用新密码。VMK 不变，已解锁状态保持有效。
     ///
     /// 冲突副本按修改时间从新到旧尝试，重包裹第一个能用旧密码解开的文件。
@@ -133,12 +243,57 @@ impl Vault {
         if configs.is_empty() {
             return Err(VaultError::NotConfigured);
         }
+        // We must know which VMK this vault owns before touching any copy.
+        if self.key.is_none() {
+            self.unlock(old)?;
+        }
+        let own_vmk = Zeroizing::new(self.key.as_ref().map(|key| **key).unwrap_or([0u8; 32]));
+        let meta = read_meta(&self.root);
+        let next_generation = meta
+            .as_ref()
+            .map(|meta| meta.generation.saturating_add(1))
+            .unwrap_or(1);
+        let vault_id = meta
+            .as_ref()
+            .map(|meta| meta.vault_id.clone())
+            .or_else(|| {
+                self.active_config
+                    .as_ref()
+                    .and_then(|path| file::load(path).ok())
+                    .and_then(|file| file.vault_id)
+            })
+            .unwrap_or_else(file::new_vault_id);
         let mut last = VaultError::WrongPassword;
-        // 第一阶段：把所有能用旧密码解开的副本都在内存里准备好，一个字节都不写。
+        // 第一阶段：把属于本保险箱（同一 VMK）、当前代次且能用旧密码解开的
+        // 副本都在内存里准备好，一个字节都不写。不同 VMK 的冲突副本属于
+        // 另一套保险箱，绝不改它的密码。
         let mut prepared = Vec::new();
         for path in configs {
-            match file::prepare_password_change(&path, old, new) {
-                Ok(next) => prepared.push((path, next)),
+            let Ok(current) = file::load(&path) else {
+                last = VaultError::Corrupt;
+                continue;
+            };
+            if let Some(meta) = &meta {
+                let same_vault = current.vault_id.as_deref() == Some(meta.vault_id.as_str());
+                let same_generation = current.generation == Some(meta.generation);
+                if !same_vault || !same_generation {
+                    continue;
+                }
+            }
+            match file::unwrap_vmk_with_recovery(&current, old) {
+                Ok(vmk) if same_vmk(&vmk, &own_vmk) => {
+                    match file::prepare_password_change(&path, old, new) {
+                        Ok(mut next) => {
+                            next.vault_id = Some(vault_id.clone());
+                            next.generation = Some(next_generation);
+                            prepared.push((path, next));
+                        }
+                        Err(VaultError::WrongPassword) => last = VaultError::WrongPassword,
+                        Err(VaultError::Corrupt) => last = VaultError::Corrupt,
+                        Err(err) => return Err(err),
+                    }
+                }
+                Ok(_) => { /* 另一套保险箱（不同 VMK）的副本：保持原样 */ }
                 Err(VaultError::WrongPassword) => last = VaultError::WrongPassword,
                 Err(VaultError::Corrupt) => last = VaultError::Corrupt,
                 Err(err) => return Err(err),
@@ -158,6 +313,13 @@ impl Vault {
         if failed > 0 {
             return Err(VaultError::PartialPasswordChange { remaining: failed });
         }
+        write_meta(
+            &self.root,
+            &VaultMeta {
+                vault_id,
+                generation: next_generation,
+            },
+        )?;
         Ok(())
     }
 
@@ -175,7 +337,26 @@ impl Vault {
             .active_config
             .clone()
             .ok_or(VaultError::NotConfigured)?;
-        file::add_recovery_key(&path, &vmk, recovery_key)
+        let meta = read_meta(&self.root);
+        let next_generation = meta
+            .as_ref()
+            .map(|meta| meta.generation.saturating_add(1))
+            .unwrap_or(1);
+        let vault_id = meta
+            .as_ref()
+            .map(|meta| meta.vault_id.clone())
+            .or_else(|| file::load(&path).ok().and_then(|file| file.vault_id))
+            .unwrap_or_else(file::new_vault_id);
+        file::add_recovery_key_at(&path, &vmk, recovery_key, Some(next_generation))?;
+        file::stamp_identity(&path, &vault_id, next_generation)?;
+        write_meta(
+            &self.root,
+            &VaultMeta {
+                vault_id,
+                generation: next_generation,
+            },
+        )?;
+        Ok(())
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -429,9 +610,10 @@ mod tests {
         let mut v = Vault::new(root.clone());
         v.configure("old-pw").unwrap();
 
-        // 第二个副本：同一把 VMK、同样的旧密码，模拟老版本复制出去的冲突文件。
+        // 第二个副本：同一份 vault.json 的拷贝（同一把 VMK、同样的旧密码），
+        // 模拟老版本/同步盘复制出去的冲突文件，改密时它也必须一起换。
         let copy = root.join("vault (conflict).json");
-        file::create(&copy, "old-pw").unwrap();
+        std::fs::copy(root.join(VAULT_FILE), &copy).unwrap();
 
         v.change_password("old-pw", "new-pw").unwrap();
 
@@ -448,6 +630,82 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    /// 目录里属于另一套保险箱（不同 VMK）的冲突副本只碰巧用了同一个旧密码，
+    /// 改密绝不能顺手改掉它。
+    #[test]
+    fn change_password_leaves_a_foreign_vmk_copy_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut v = Vault::new(root.clone());
+        v.configure("old-pw").unwrap();
+
+        let copy = root.join("vault (conflict).json");
+        file::create(&copy, "old-pw").unwrap();
+        let foreign_vmk = file::unwrap_vmk(&file::load(&copy).unwrap(), "old-pw").unwrap();
+
+        v.change_password("old-pw", "new-pw").unwrap();
+
+        let other = file::load(&copy).unwrap();
+        let still_there = file::unwrap_vmk(&other, "old-pw").unwrap();
+        assert_eq!(foreign_vmk.as_ref(), still_there.as_ref());
+        assert!(
+            file::unwrap_vmk(&other, "new-pw").is_err(),
+            "another vault's config must not be re-signed"
+        );
+        let ours = file::load(&root.join(VAULT_FILE)).unwrap();
+        assert!(file::unwrap_vmk(&ours, "new-pw").is_ok());
+        assert!(file::unwrap_vmk(&ours, "old-pw").is_err());
+    }
+
+    /// 改密后把旧配置（云盘回滚/旧备份）放回目录并让它的 mtime 更新：旧密码
+    /// 不能重新打开保险箱（旧代次的配置被权威代次拒绝）。
+    #[test]
+    fn a_restored_old_config_cannot_reopen_the_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut v = Vault::new(root.clone());
+        v.configure("old-pw").unwrap();
+        let old_bytes = std::fs::read(root.join(VAULT_FILE)).unwrap();
+
+        v.change_password("old-pw", "new-pw").unwrap();
+        let restored = root.join("vault (conflict).json");
+        std::fs::write(&restored, &old_bytes).unwrap();
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        set_mtime(&restored, future).unwrap();
+
+        let mut restarted = Vault::new(root.clone());
+        assert!(
+            restarted.unlock("old-pw").is_err(),
+            "the rolled-back copy must not accept the old password"
+        );
+        assert!(!restarted.is_unlocked());
+        restarted.unlock("new-pw").unwrap();
+        assert!(restarted.is_unlocked());
+    }
+
+    /// 轮换恢复密钥同样作废旧副本：旧恢复密钥在回滚副本里也不再能进门。
+    #[test]
+    fn rotating_the_recovery_key_invalidates_old_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let first = "ABCDEF-GHJKMNPQ-RSTUVW-234567";
+        let second = "ZYXWVU-TSRQPN-MKJHGF-EDCBAZ";
+        let mut v = Vault::new(root.clone());
+        v.configure_with_recovery("pw", first).unwrap();
+        let old_bytes = std::fs::read(root.join(VAULT_FILE)).unwrap();
+
+        v.add_recovery_key(second).unwrap();
+        let restored = root.join("vault (conflict).json");
+        std::fs::write(&restored, &old_bytes).unwrap();
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        set_mtime(&restored, future).unwrap();
+
+        let mut restarted = Vault::new(root.clone());
+        assert!(restarted.unlock(first).is_err());
+        restarted.unlock(second).unwrap();
+        assert!(restarted.is_unlocked());
     }
 
     #[test]

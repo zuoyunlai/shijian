@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
@@ -22,6 +22,11 @@ pub(crate) const INBOX_ARCHIVE_DIR: &str = ".inbox-archive";
 /// scanned directory, so writing a snapshot never triggers an index rebuild and
 /// no snapshot is ever listed or searched as a note.
 pub(crate) const HISTORY_DIR: &str = ".history";
+/// Sidecar directory holding each trashed note's deletion timestamp. Kept out
+/// of `.trash/` (so it is never listed as a note) and independent of the note
+/// file's mtime, which a read-only attribute / sync client can prevent us from
+/// rewriting.
+const TRASH_META_DIR: &str = ".trash-meta";
 
 /// Whether `id` is safe to use as a single path component under
 /// `attachments/`: non-empty, at most 64 chars, ASCII alphanumeric/`_`/`-`.
@@ -111,6 +116,9 @@ pub struct TrashEntry {
     pub trash_name: String,
     pub note: Option<Note>,
     pub deleted_at: SystemTime,
+    /// False when no trustworthy deletion stamp exists (legacy entry or the
+    /// stamp write failed). Automatic retention must never purge such entries.
+    pub deletion_time_known: bool,
 }
 
 /// One snapshot under `.history/{id}/`: the file name to pass back to
@@ -275,7 +283,17 @@ impl NoteStore {
         let notes = self.notes_dir();
         let canonical_notes = std::fs::canonicalize(&notes).unwrap_or_else(|_| notes.clone());
         let canonical_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        if path == notes || canonical_path == canonical_notes || path.is_dir() {
+        // Only events under `notes/` can affect the note index. Directory
+        // events in `attachments/` or `inbox/` used to trigger a full rebuild
+        // (and hold the global Core lock while parsing the whole library).
+        let inside_notes = path == notes.as_path()
+            || canonical_path == canonical_notes
+            || path.starts_with(&notes)
+            || canonical_path.starts_with(&canonical_notes);
+        if !inside_notes {
+            return WatchPath::Unrelated;
+        }
+        if path.is_dir() {
             return WatchPath::Rescan;
         }
         let Some(parent) = path.parent() else {
@@ -292,12 +310,9 @@ impl NoteStore {
             }
             return WatchPath::Unrelated;
         }
-        // A nested path or directory event inside notes/ cannot be mapped to
-        // one flat note file; fall back to a full reconciliation.
-        if path.starts_with(&notes) || canonical_parent.starts_with(&canonical_notes) {
-            return WatchPath::Rescan;
-        }
-        WatchPath::Unrelated
+        // A nested path inside notes/ cannot be mapped to one flat note file;
+        // fall back to a full reconciliation.
+        WatchPath::Rescan
     }
 
     /// Resolves a store-relative note path strictly within `notes/<file>.md`.
@@ -333,6 +348,39 @@ impl NoteStore {
 
     fn trash_dir(&self) -> PathBuf {
         self.root.join(TRASH_DIR)
+    }
+
+    fn trash_stamp_path(&self, trash_name: &str) -> Option<PathBuf> {
+        is_safe_single_name(trash_name).then(|| {
+            self.root
+                .join(TRASH_META_DIR)
+                .join(format!("{trash_name}.deleted"))
+        })
+    }
+
+    /// Remembers when a note entered the trash, independent of file mtime.
+    fn write_trash_stamp(&self, trash_name: &str) -> io::Result<()> {
+        let path = self
+            .trash_stamp_path(trash_name)
+            .ok_or_else(|| invalid_input(format!("invalid trash name: {trash_name}")))?;
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|delta| delta.as_secs())
+            .unwrap_or(0);
+        crate::fsutil::atomic_write(&path, seconds.to_string().as_bytes())
+    }
+
+    fn read_trash_stamp(&self, trash_name: &str) -> Option<SystemTime> {
+        let path = self.trash_stamp_path(trash_name)?;
+        let raw = std::fs::read_to_string(path).ok()?;
+        let seconds: u64 = raw.trim().parse().ok()?;
+        Some(UNIX_EPOCH + Duration::from_secs(seconds))
+    }
+
+    fn remove_trash_stamp(&self, trash_name: &str) {
+        if let Some(path) = self.trash_stamp_path(trash_name) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     /// Relative path a freshly created note is stored at.
@@ -459,6 +507,16 @@ impl NoteStore {
         })?;
         let destination = unique_target(&trash_dir, file_name);
         crate::fsutil::rename_with_retry(&source, &destination)?;
+        let destination_name = destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // The deletion timestamp is authoritative; mtime is only a display
+        // fallback. If the sidecar cannot be written, automatic retention
+        // treats the entry as "time unknown" and never purges it.
+        if let Err(err) = self.write_trash_stamp(&destination_name) {
+            eprintln!("记录回收站删除时间失败（该条目不会被自动清理） {destination_name}: {err}");
+        }
         // `rename` preserves the note's last-write mtime; stamp the deletion time
         // so the purge window measures time spent in the trash, not note age.
         // 盖时间戳失败不影响「文件已在回收站」这个事实，best-effort 即可——否则
@@ -507,14 +565,21 @@ impl NoteStore {
             let note = std::fs::read_to_string(&path)
                 .ok()
                 .and_then(|raw| parse(&raw).ok());
-            let deleted_at = entry
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .unwrap_or(UNIX_EPOCH);
+            let (deleted_at, deletion_time_known) = match self.read_trash_stamp(&trash_name) {
+                Some(stamped) => (stamped, true),
+                None => (
+                    entry
+                        .metadata()
+                        .and_then(|metadata| metadata.modified())
+                        .unwrap_or(UNIX_EPOCH),
+                    false,
+                ),
+            };
             entries.push(TrashEntry {
                 trash_name,
                 note,
                 deleted_at,
+                deletion_time_known,
             });
         }
 
@@ -581,6 +646,7 @@ impl NoteStore {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| trash_name.to_owned());
+        self.remove_trash_stamp(trash_name);
         Ok(format!("{NOTES_DIR}/{restored_name}"))
     }
 
@@ -602,6 +668,7 @@ impl NoteStore {
             .ok()
             .and_then(|raw| parse(&raw).ok());
         std::fs::remove_file(&path)?;
+        self.remove_trash_stamp(trash_name);
 
         if let Some(note) = note
             && is_safe_id(&note.id)
@@ -691,6 +758,15 @@ impl NoteStore {
         Ok(parse(&std::fs::read_to_string(path)?)?)
     }
 
+    /// Rewrites one snapshot in place (used to re-encrypt a plaintext version
+    /// after the current note itself is encrypted). Atomic so a crash never
+    /// leaves a half-written version behind.
+    pub fn save_history_note(&self, id: &str, name: &str, note: &Note) -> Result<(), StoreError> {
+        let path = self.resolve_history_path(id, name)?;
+        crate::fsutil::atomic_write(&path, serialize(note).as_bytes())?;
+        Ok(())
+    }
+
     /// Removes one snapshot file.
     pub fn purge_history_entry(&self, id: &str, name: &str) -> Result<(), StoreError> {
         std::fs::remove_file(self.resolve_history_path(id, name)?)?;
@@ -742,8 +818,14 @@ impl NoteStore {
 
         let mut doomed: Vec<(String, String)> = Vec::new();
         let mut retained: Vec<(String, HistoryVersion)> = Vec::new();
+        // Newest version per note, protected from the byte budget: the point
+        // of a byte cap is to drop the oldest history, never the latest undo.
+        let mut newest: HashSet<(String, String)> = HashSet::new();
         for (id, versions) in by_note {
             for (index, version) in versions.into_iter().enumerate() {
+                if index == 0 && per_note > 0 {
+                    newest.insert((id.clone(), version.name.clone()));
+                }
                 if index >= per_note {
                     doomed.push((id.clone(), version.name));
                 } else {
@@ -766,14 +848,21 @@ impl NoteStore {
             }
         }
 
-        within_age.sort_by_key(|entry| std::cmp::Reverse(entry.1.captured_at));
-        let mut total = 0u64;
+        // Evict OLDEST first until the retained set fits the budget. The old
+        // logic accumulated newest-first and skipped an over-budget entry,
+        // which could delete a recent version while keeping an older, smaller
+        // one from the same note.
+        within_age.sort_by_key(|entry| entry.1.captured_at);
+        let mut total: u64 = within_age.iter().map(|(_, version)| version.size).sum();
         for (id, version) in within_age {
-            if total.saturating_add(version.size) > max_total_bytes {
-                doomed.push((id, version.name));
-            } else {
-                total += version.size;
+            if total <= max_total_bytes {
+                break;
             }
+            if newest.contains(&(id.clone(), version.name.clone())) {
+                continue;
+            }
+            doomed.push((id, version.name));
+            total = total.saturating_sub(version.size);
         }
 
         let mut removed = 0;
@@ -850,6 +939,11 @@ impl NoteStore {
         // The trash travels too: a migration that silently empties the recovery
         // window loses notes the user could still have restored.
         copy_tree(&self.trash_dir(), &target.join(TRASH_DIR), &mut copied)?;
+        copy_tree(
+            &self.root.join(TRASH_META_DIR),
+            &target.join(TRASH_META_DIR),
+            &mut copied,
+        )?;
         // Version history follows as well: it is the other recovery window, and
         // leaving it behind would silently start every note's history over.
         copy_tree(
@@ -863,6 +957,14 @@ impl NoteStore {
         // The encrypted AI key file follows the notes too; it is only usable
         // with the vault configuration above.
         copy_ai_key_file(&self.root, target, &mut copied)?;
+        // The vault identity/generation is part of the state: without it the
+        // migrated directory could accept an old rolled-back config copy.
+        let vault_meta = self.root.join(".vault-meta.json");
+        let vault_meta_target = target.join(".vault-meta.json");
+        if vault_meta.is_file() && !vault_meta_target.exists() {
+            crate::fsutil::atomic_copy(&vault_meta, &vault_meta_target)?;
+            copied += 1;
+        }
         Ok(copied)
     }
 
@@ -1153,6 +1255,14 @@ fn copy_tree(source: &Path, target: &Path, copied: &mut usize) -> io::Result<()>
             // Atomic: a crash mid-copy must not leave a truncated file that
             // the next attempt would then skip (`!to.exists()`).
             crate::fsutil::atomic_copy(&from, &to)?;
+            // Keep the source mtime: retention/capture timestamps for
+            // `.trash` and `.history` are derived from it, and a migration
+            // must not reset every version to "just now".
+            if let Ok(modified) = std::fs::metadata(&from).and_then(|meta| meta.modified())
+                && let Ok(file) = std::fs::OpenOptions::new().write(true).open(&to)
+            {
+                let _ = file.set_times(std::fs::FileTimes::new().set_modified(modified));
+            }
             *copied += 1;
         }
     }

@@ -1,6 +1,41 @@
 use super::*;
 
 impl Core {
+    /// Plaintext byte size of an attachment without reading (or decrypting) it.
+    /// Used to enforce the outbound image budget BEFORE allocating the whole
+    /// file + base64 string.
+    pub fn attachment_plain_size(&self, rel: &str, name: &str) -> Result<u64> {
+        let note = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        if self.store.attachment_file(&note.id, name).is_none() {
+            anyhow::bail!("附件路径不安全：{name}");
+        }
+        let file_name = if note.encrypted {
+            format!("{name}.enc")
+        } else {
+            name.to_owned()
+        };
+        let path = self
+            .store
+            .attachment_file(&note.id, &file_name)
+            .expect("validated above");
+        let len = std::fs::metadata(&path)
+            .with_context(|| format!("stat attachment {}", path.display()))?
+            .len();
+        if !note.encrypted {
+            return Ok(len);
+        }
+        // Encrypted payload = base64 nonce line + '\n' + ciphertext, where the
+        // GCM tag is the last 16 bytes of the ciphertext.
+        Ok(len.saturating_sub(17 + 16))
+    }
+
+    /// Hard cap for any single attachment read: protects previews and AI
+    /// context building from allocating an arbitrarily large file.
+    const MAX_ATTACHMENT_READ_BYTES: u64 = 64 * 1024 * 1024;
+
     /// Stores a pasted image under `attachments/{id}/` as the next free
     /// `img-{n}.{ext}` and returns the Markdown snippet that references it.
     /// `ext` is whitelisted (lowercase); anything else is rejected. For an
@@ -67,6 +102,12 @@ impl Core {
                 .store
                 .attachment_file(&note.id, name)
                 .expect("validated above");
+            if std::fs::metadata(&path)
+                .map(|meta| meta.len() > Self::MAX_ATTACHMENT_READ_BYTES)
+                .unwrap_or(false)
+            {
+                anyhow::bail!("附件过大：{name}");
+            }
             return std::fs::read(&path)
                 .with_context(|| format!("read attachment {}", path.display()));
         }
@@ -76,6 +117,12 @@ impl Core {
             .store
             .attachment_file(&note.id, &enc_name)
             .ok_or_else(|| anyhow::anyhow!("附件路径不安全：{name}"))?;
+        if std::fs::metadata(&path)
+            .map(|meta| meta.len() > Self::MAX_ATTACHMENT_READ_BYTES + 64)
+            .unwrap_or(false)
+        {
+            anyhow::bail!("附件过大：{name}");
+        }
         let raw =
             std::fs::read(&path).with_context(|| format!("read attachment {}", path.display()))?;
         let Some((nonce, ciphertext)) = split_encrypted(&raw) else {

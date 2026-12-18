@@ -39,7 +39,16 @@
   let root: HTMLElement | undefined = $state();
 
   $effect(() => {
-    if (root) onmeasure?.(root);
+    if (!root) return;
+    const node = root;
+    onmeasure?.(node);
+    if (typeof ResizeObserver === "undefined") return;
+    // Card height changes when live data updates (longer preview/source,
+    // font/window size). Without observing the node, the virtual list keeps a
+    // stale height and cards overlap or leave gaps.
+    const observer = new ResizeObserver(() => onmeasure?.(node));
+    observer.observe(node);
+    return () => observer.disconnect();
   });
 
   /** `sourceTitle`, else the URL host, else the app name; `null` when no source. */

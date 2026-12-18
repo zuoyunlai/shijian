@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   askAi,
   cancelAiChat,
+  clearAiChat,
   cancelTodoNotice,
   confirmTodoNotice,
   dismissCaptureBlurb,
@@ -173,6 +174,37 @@ describe("askAi streaming", () => {
     expect(outcome).toBe("aborted");
     expect(store.ai.messages).toHaveLength(0);
   });
+
+  it("a stale request finishing after clearAiChat leaves the new turn intact", async () => {
+    let resolveOld: (reply: AiReply) => void = () => {};
+    mocks.aiChat.mockImplementationOnce(
+      () =>
+        new Promise<AiReply>((resolve) => {
+          resolveOld = resolve;
+        }),
+    );
+    const old = askAi("旧问题");
+    expect(store.ai.messages).toHaveLength(2);
+
+    // Clear the transcript (same path as switching AI context) while the old
+    // request is still in flight.
+    clearAiChat();
+    expect(store.ai.messages).toHaveLength(0);
+
+    mocks.aiChat.mockResolvedValueOnce(fullReply("新回答"));
+    await expect(askAi("新问题")).resolves.toBe("ok");
+    expect(store.ai.messages).toHaveLength(2);
+    expect(store.ai.messages[0].content).toBe("新问题");
+    expect(store.ai.messages[1].content).toBe("新回答");
+
+    // The old request now resolves late: it must clean up nothing from the
+    // new transcript.
+    resolveOld(fullReply("旧回答"));
+    await expect(old).resolves.toBe("aborted");
+    expect(store.ai.messages).toHaveLength(2);
+    expect(store.ai.messages[0].content).toBe("新问题");
+    expect(store.ai.messages[1].content).toBe("新回答");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -205,6 +237,7 @@ function blurb(overrides: Partial<CaptureBlurb> = {}): CaptureBlurb {
     summary: ["第一条要点"],
     tags: ["标签甲"],
     similar: [{ relPath: "notes/b.md", title: "旧便签", snippet: "片段" }],
+    truncated: false,
     ...overrides,
   };
 }

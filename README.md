@@ -36,7 +36,9 @@
 `shijian.json`（scoop）。清单不在仓库里留副本——哈希只有打包完成后才存在，存一份必然过期。
 
 ```powershell
-# winget：把 4 个 ZuoYunlai.Shijian*.yaml 放进同一目录后按路径安装
+# winget：先新建 winget 目录，把 Release 里的 4 个 ZuoYunlai.Shijian*.yaml 移进去
+New-Item -ItemType Directory -Force .\winget | Out-Null
+Move-Item .\ZuoYunlai.Shijian*.yaml .\winget\
 winget install --manifest .\winget
 # scoop
 scoop install .\shijian.json

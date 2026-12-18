@@ -244,7 +244,7 @@
     />
     {#if password.trim()}
       <span class="hint" class:weak={assessment.strength === "weak"}>
-        {assessment.reason}
+    {t(assessment.reasonKey)}
       </span>
     {/if}
     <input

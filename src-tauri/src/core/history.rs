@@ -71,6 +71,14 @@ impl Core {
     /// way `record` does for the note itself.
     pub fn read_note_version(&self, rel: &str, version: &str) -> Result<NoteVersionContent> {
         let id = self.note_id(rel)?;
+        // The current note decides the privacy boundary, not the snapshot's own
+        // front matter: a plaintext version taken before the note was
+        // encrypted must not stay readable while the vault is locked.
+        let current_encrypted = self
+            .store
+            .load(rel)
+            .map(|current| current.encrypted)
+            .unwrap_or(false);
         let entry = self
             .store
             .list_history(&id)
@@ -82,9 +90,13 @@ impl Core {
             .read_history(&id, version)
             .with_context(|| format!("read history version {version}"))?;
 
+        let unlocked = self.vault.is_unlocked();
         let mut locked = false;
-        let body = if note.encrypted {
-            if self.vault.is_unlocked() {
+        let body = if current_encrypted && !unlocked {
+            locked = true;
+            String::new()
+        } else if note.encrypted {
+            if unlocked {
                 self.decrypt_note_body(&note)
                     .with_context(|| format!("decrypt history version {version}"))?
                     .to_string()
@@ -104,6 +116,45 @@ impl Core {
             encrypted: note.encrypted,
             locked,
         })
+    }
+
+    /// Re-encrypts every plaintext snapshot of one note with the current VMK.
+    ///
+    /// Snapshots are byte copies of the note at the time of each edit, so the
+    /// ones taken before the note was encrypted still hold plaintext. Encrypting
+    /// the note must therefore sweep its `.history/{id}` directory as well, or
+    /// the "locked" body survives in an older version. Best effort: a version
+    /// that cannot be parsed/written is left alone and retried on the next unlock.
+    pub(super) fn encrypt_plaintext_history(&mut self, id: &str) -> usize {
+        if !self.vault.is_unlocked() || !is_safe_id(id) {
+            return 0;
+        }
+        let mut encrypted = 0;
+        for version in self.store.list_history(id) {
+            let Ok(mut note) = self.store.read_history(id, &version.name) else {
+                continue;
+            };
+            if note.encrypted {
+                continue;
+            }
+            let Ok((nonce, ciphertext)) = self.vault.encrypt_text(&note_aad_v2(id), &note.body)
+            else {
+                continue;
+            };
+            note.encrypted = true;
+            note.secret = true;
+            note.crypto = Some(NoteCrypto {
+                alg: NOTE_CRYPTO_ALG.into(),
+                nonce,
+                aad_version: Some(NOTE_AAD_V2),
+            });
+            note.body = ciphertext;
+            match self.store.save_history_note(id, &version.name, &note) {
+                Ok(()) => encrypted += 1,
+                Err(err) => eprintln!("加密历史版本失败 {id}/{}: {err}", version.name),
+            }
+        }
+        encrypted
     }
 
     /// Deletes one version.

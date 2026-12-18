@@ -8,7 +8,9 @@
   } from "#lib/ipc.ts";
   import type { NoteVersion } from "#lib/ipc.ts";
   import { formatCardTime } from "#lib/format.ts";
-  import { t } from "#lib/i18n.svelte.ts";
+import { t } from "#lib/i18n.svelte.ts";
+import { describeBackendError } from "#lib/errors.ts";
+import { trapFocus } from "#lib/focus.ts";
 
   let {
     relPath,
@@ -37,7 +39,7 @@
   let confirmingAll = $state(false);
 
   function describeError(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
+    return describeBackendError(err instanceof Error ? err.message : String(err));
   }
 
   function formatSize(bytes: number): string {
@@ -166,11 +168,12 @@
     if (event.key === "Escape") onclose();
   }}
 >
-  <div
-    class="panel"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
+<div
+  class="panel"
+  role="dialog"
+  aria-modal="true"
+  use:trapFocus
+  tabindex="-1"
     aria-label={t("history.title")}
   >
     <div class="bar">

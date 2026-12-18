@@ -109,6 +109,9 @@ pub struct AiReply {
 pub struct OrganizeReply {
     pub result: Option<OrganizeResult>,
     pub raw: String,
+    /// True when the note was longer than `MAX_NOTE_CHARS` and only its first
+    /// 6000 characters were analyzed.
+    pub truncated: bool,
 }
 
 /// 待办回复：解析失败时 `todos` 为空，仍返回原始文本。
@@ -117,6 +120,7 @@ pub struct OrganizeReply {
 pub struct TodosReply {
     pub todos: Vec<prompt::ExtractedTodo>,
     pub raw: String,
+    pub truncated: bool,
 }
 
 /// 批量扫描产出的一条待办候选：还没写进任何便签，等用户确认。
@@ -137,6 +141,8 @@ pub struct ScanTodosReply {
     pub scanned: usize,
     pub skipped: usize,
     pub failed: usize,
+    /// Notes longer than 6000 characters that were analyzed only up to the limit.
+    pub truncated: usize,
 }
 
 /// 捕获判断回复：解析失败时 `kind: None`，仍返回原始文本。
@@ -147,6 +153,7 @@ pub struct ClassifyReply {
     pub excerpt: bool,
     pub reason: String,
     pub raw: String,
+    pub truncated: bool,
 }
 
 /// 采集理解结果：几条要点、标签候选与相似便签。
@@ -164,6 +171,7 @@ pub struct CaptureBlurb {
     pub tags: Vec<String>,
     /// 检索与融合在本地完成；相似便签结果不随聊天请求外发。
     pub similar: Vec<NoteCitation>,
+    pub truncated: bool,
 }
 
 /// 逐段翻译结果：合并后的新正文、请求时的原文、目标语言与翻译段数。
@@ -184,6 +192,10 @@ pub struct SemanticStatus {
     pub model_key: String,
     pub indexed: usize,
     pub total: usize,
+    /// True when the vector table still holds vectors from a different
+    /// embedding model / endpoint: semantic search would silently miss notes
+    /// until the index is rebuilt.
+    pub stale: bool,
 }
 
 /// 一次语义索引/更新运行的结果。
@@ -397,10 +409,16 @@ fn record_notice_ack(ai: &mut AiSettings, fingerprint: &str) -> bool {
 /// able to pre-ack a destination the user never saw. `save_settings` therefore
 /// keeps refusing to write `notice_acks`; this command is the only writer.
 #[tauri::command]
-pub fn ai_accept_notice(
+pub async fn ai_accept_notice(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     role: Option<String>,
 ) -> Result<AiStatus, String> {
+    crate::commands::require_main(&window)?;
+    // Serialize the read-modify-write of settings.json with `save_settings`
+    // and `init_data_dir`: an ack saved from a stale snapshot would otherwise
+    // undo a concurrent data_dir/notice change.
+    let _settings_guard = state.settings_op.lock().await;
     let role = parse_role(role)?;
     let kind = match role.as_str() {
         "embedding" => AiRoleKind::Embedding,
@@ -456,10 +474,12 @@ fn role_endpoint(ai: &AiSettings, role: &str) -> (String, String) {
 #[tauri::command]
 pub async fn ai_set_key(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     role: Option<String>,
     key: String,
     remember: bool,
 ) -> Result<AiStatus, String> {
+    crate::commands::require_main(&window)?;
     let role = parse_role(role)?;
     // Saving the stored key encrypts and writes ai.json.enc (disk I/O), so the
     // whole read-modify-write runs on a worker thread.
@@ -520,7 +540,12 @@ pub async fn ai_set_key(
 
 /// 清空某个角色的会话密钥与落盘密钥。
 #[tauri::command]
-pub async fn ai_clear_key(app: tauri::AppHandle, role: Option<String>) -> Result<(), String> {
+pub async fn ai_clear_key(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    role: Option<String>,
+) -> Result<(), String> {
+    crate::commands::require_main(&window)?;
     let role = parse_role(role)?;
     // Removing the stored key rewrites ai.json.enc on disk.
     crate::commands::run_blocking(app, move |state| {
@@ -758,8 +783,8 @@ async fn send_chat_with_tools(
     let Some(tx) = stream else {
         return client::chat(params).await.map_err(|err| err.to_string());
     };
-    // 清掉上一轮可能残留的取消标志，再开始读这一轮流。
-    cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+    // `cancel` is now a per-request flag created for this call; nothing from a
+    // previous request can leak into it.
     // 有 channel：流式推送；失败且尚未推过任何 delta 时降级回一次性。
     // 用 AtomicBool 而非 Cell：闭包要跨 await，Future 必须 Send。
     let emitted = std::sync::atomic::AtomicBool::new(false);
@@ -770,11 +795,20 @@ async fn send_chat_with_tools(
     };
     match client::chat_stream(params, cancel, on_delta).await {
         Ok(reply) => Ok(reply),
-        // 还没推过 delta：多半是端点不支持 stream（或回了非 SSE 内容），降级。
-        // 注意：用户主动取消时 chat_stream 返回 Ok（即使正文为空），不会走到这里，
-        // 所以不会把取消误判成「端点不支持 stream」而再发一次一次性请求继续计费。
-        Err(_) if !emitted.load(std::sync::atomic::Ordering::SeqCst) => {
-            client::chat(params).await.map_err(|err| err.to_string())
+        // Only an empty stream (no content at all, e.g. the endpoint ignored
+        // `stream` and returned non-SSE JSON) may fall back to a one-shot
+        // request. 401/403/429/5xx/timeout/network errors are returned as-is:
+        // silently retrying them doubled billing and hammered rate limits.
+        Err(AiError::EmptyStream) if !emitted.load(std::sync::atomic::Ordering::SeqCst) => {
+            // The fallback must also honour the user's Stop button.
+            tokio::select! {
+                result = client::chat(params) => result.map_err(|err| err.to_string()),
+                _ = async {
+                    while !cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    }
+                } => Err("已取消 / Cancelled".to_string()),
+            }
         }
         Err(err) => Err(err.to_string()),
     }
@@ -784,9 +818,9 @@ async fn send_chat_with_tools(
 /// 数百毫秒内中止读取。单次对话模型（同时间只有一条流），全局标志足够。
 #[tauri::command]
 pub fn ai_cancel_stream(state: State<'_, AppState>) {
-    state
-        .ai_stream_cancel
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Some(flag) = crate::lock(&state.ai_stream_cancel).as_ref() {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// 一条便签是否允许进入 RAG 检索结果（与普通上下文同一道安全闸门）。
@@ -878,9 +912,9 @@ async fn retrieve_rag(
     state: &AppState,
     ai: &AiSettings,
     query: Option<&str>,
-) -> (Vec<rag::RagSource>, String, bool) {
+) -> (Vec<rag::RagSource>, String, bool, bool) {
     let Some(query) = query.map(str::trim).filter(|query| !query.is_empty()) else {
-        return (Vec::new(), "none".into(), false);
+        return (Vec::new(), "none".into(), false, false);
     };
 
     let semantic_hits = semantic_lane(state, ai, query).await;
@@ -896,7 +930,7 @@ async fn retrieve_rag(
         let core = crate::lock(&state.core);
         rag_candidates_from_hits(&core, &fused, query, OutboundPolicy::from_settings(ai))
     };
-    let sources = rag::select_sources(candidates);
+    let (sources, rag_truncated) = rag::select_sources_meta(candidates);
 
     // 模式说明的是“提示里实际带了什么”，不是“两路各试了什么”：某一路的
     // 命中被安全闸门或条数上限全部挡掉时，说它参与了会误导用户。
@@ -914,7 +948,7 @@ async fn retrieve_rag(
         (false, true) => "keyword",
         (false, false) => "none",
     };
-    (sources, mode.into(), used_encrypted)
+    (sources, mode.into(), used_encrypted, rag_truncated)
 }
 
 /// 基于选中的便签进行多轮对话。客户端传入的 `system` 消息会被丢弃，统一用
@@ -964,10 +998,10 @@ pub async fn ai_chat(
     // recent part that fits the budget.
     let messages = context::trim_history(messages);
     let rag_active = rag.unwrap_or(false);
-    let (rag_sources, rag_mode, rag_used_encrypted) = if rag_active {
+    let (rag_sources, rag_mode, rag_used_encrypted, rag_truncated) = if rag_active {
         retrieve_rag(&state, &ai, search_query.as_deref()).await
     } else {
-        (Vec::new(), String::new(), false)
+        (Vec::new(), String::new(), false, false)
     };
     let kind = crate::ai::capability::search_kind(&cfg.provider, &cfg.base_url, &cfg.model);
     let want_search = web.unwrap_or(false) && kind != crate::ai::capability::SearchKind::None;
@@ -986,7 +1020,7 @@ pub async fn ai_chat(
             Some(query) => match crate::ai::kimi::search(&cfg.base_url, api_key, query).await {
                 Ok(hits) if !hits.is_empty() => {
                     injected.push(ChatMessage::text(
-                        "system",
+                        "user",
                         crate::ai::kimi::context_message(&hits),
                     ));
                     web_citations = hits
@@ -1006,9 +1040,9 @@ pub async fn ai_chat(
 
     let mut request = Vec::with_capacity(messages.len() + 2);
     if rag_active {
-        request.push(rag::system_message(&rag_sources, extend.unwrap_or(false)));
+        request.extend(rag::system_message(&rag_sources, extend.unwrap_or(false)));
     } else {
-        request.push(context::system_message(&bundle, extend.unwrap_or(false)));
+        request.extend(context::system_message(&bundle, extend.unwrap_or(false)));
     }
     request.extend(injected);
     request.extend(
@@ -1054,6 +1088,8 @@ pub async fn ai_chat(
     let tools = declaration.tools;
     // Kimi 走预检索，聊天请求里不带 tools，所以按 tools 是否为空决定要不要发。
     let send_tools = (!tools.is_empty()).then_some(tools.as_slice());
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    *crate::lock(&state.ai_stream_cancel) = Some(cancel.clone());
     let reply = send_chat_with_tools(
         &cfg,
         &key,
@@ -1063,9 +1099,20 @@ pub async fn ai_chat(
         send_tools,
         &declaration.body,
         Some(&channel),
-        &state.ai_stream_cancel,
+        cancel.as_ref(),
     )
-    .await?;
+    .await;
+    // Clear only our own registration: a newer stream keeps its own flag.
+    {
+        let mut slot = crate::lock(&state.ai_stream_cancel);
+        if slot
+            .as_ref()
+            .is_some_and(|current| std::sync::Arc::ptr_eq(current, &cancel))
+        {
+            *slot = None;
+        }
+    }
+    let reply = reply?;
     // 自己搜来的来源优先；服务商自己报的（DeepSeek）在没有时才用。
     let citations = if reply.citations.is_empty() {
         web_citations
@@ -1087,7 +1134,7 @@ pub async fn ai_chat(
         searches: reply.searches.max(web_searches),
         skipped_locked: bundle.skipped_locked,
         skipped_encrypted: bundle.skipped_encrypted + bundle.skipped_secret,
-        truncated: bundle.truncated,
+        truncated: bundle.truncated || rag_truncated,
         search_failed,
         images_sent,
         images_skipped,
@@ -1123,6 +1170,7 @@ pub async fn ai_organize(
         (cfg, key, bundle)
     };
 
+    let truncated = bundle.truncated;
     let note = bundle
         .notes
         .first()
@@ -1133,6 +1181,7 @@ pub async fn ai_organize(
     Ok(OrganizeReply {
         result,
         raw: reply.content,
+        truncated,
     })
 }
 
@@ -1161,6 +1210,7 @@ pub async fn ai_extract_todos(
         (cfg, key, bundle)
     };
 
+    let truncated = bundle.truncated;
     let note = bundle
         .notes
         .first()
@@ -1171,6 +1221,7 @@ pub async fn ai_extract_todos(
     Ok(TodosReply {
         todos,
         raw: reply.content,
+        truncated,
     })
 }
 
@@ -1234,6 +1285,7 @@ pub async fn ai_scan_todos(
         scanned: outcome.scanned,
         skipped: outcome.skipped,
         failed: outcome.failed,
+        truncated: outcome.truncated,
     })
 }
 
@@ -1313,7 +1365,7 @@ pub async fn ai_classify(
     rel_path: String,
 ) -> Result<ClassifyReply, String> {
     // 同步块内取齐配置/密钥/正文并释放锁，之后才 await。
-    let (cfg, key, messages) = {
+    let (cfg, key, messages, truncated) = {
         let ai = current_settings(&state);
         require_enabled(&ai)?;
         let cfg = ai
@@ -1326,13 +1378,14 @@ pub async fn ai_classify(
             core.get(&rel_path).map_err(|err| err.to_string())?
         };
         note_send_gate(&record, OutboundPolicy::from_settings(&ai))?;
+        let truncated = policy::over_limit(&record.body);
         let body = policy::truncate_for_prompt(&record.body);
         let messages = prompt::classify_messages(
             record.note.source_title.as_deref(),
             record.note.source_url.as_deref(),
             &body,
         );
-        (cfg, key, messages)
+        (cfg, key, messages, truncated)
     };
 
     let reply = send_chat(&cfg, &key, &messages, 0.1, 200).await?;
@@ -1342,12 +1395,14 @@ pub async fn ai_classify(
             excerpt: result.excerpt,
             reason: result.reason,
             raw: reply.content,
+            truncated,
         },
         None => ClassifyReply {
             kind: None,
             excerpt: false,
             reason: String::new(),
             raw: reply.content,
+            truncated,
         },
     })
 }
@@ -1368,7 +1423,7 @@ pub async fn ai_capture_blurb(
     rel_path: String,
     known_tags: Vec<String>,
 ) -> Result<CaptureBlurb, String> {
-    let (ai, cfg, key, messages, query) = {
+    let (ai, cfg, key, messages, query, truncated) = {
         let ai = current_settings(&state);
         require_enabled(&ai)?;
         let cfg = ai
@@ -1381,6 +1436,7 @@ pub async fn ai_capture_blurb(
             core.get(&rel_path).map_err(|err| err.to_string())?
         };
         note_send_gate(&record, OutboundPolicy::from_settings(&ai))?;
+        let truncated = policy::over_limit(&record.body);
         let body = policy::truncate_for_prompt(&record.body);
         let messages = prompt::capture_messages(
             record.note.source_title.as_deref(),
@@ -1389,7 +1445,7 @@ pub async fn ai_capture_blurb(
             &known_tags,
         );
         let query = similar_query(&record);
-        (ai, cfg, key, messages, query)
+        (ai, cfg, key, messages, query, truncated)
     };
 
     let fused = if query.trim().is_empty() {
@@ -1425,6 +1481,7 @@ pub async fn ai_capture_blurb(
         summary: result.summary,
         tags: result.tags,
         similar,
+        truncated,
     })
 }
 
@@ -1582,6 +1639,15 @@ fn embedding_setup(state: &AppState) -> Result<(AiRoleConfig, Option<AiKey>, Str
     Ok((cfg, key, model_key))
 }
 
+/// The embedding model key the settings currently point at (None when no
+/// embedding role is configured). Used to abort a write phase whose run was
+/// started under a different model/endpoint.
+fn current_embedding_key(state: &AppState) -> Option<String> {
+    current_settings(state)
+        .role(AiRoleKind::Embedding)
+        .map(|cfg| semantic::model_key(&cfg.provider, &cfg.base_url, &cfg.model))
+}
+
 /// 语义索引状态：`configured` 只看 embedding 角色是否配好；`indexed` 是当前
 /// 模型已有的向量数，`total` 是可索引（明文、非空正文）便签数。
 #[tauri::command]
@@ -1598,11 +1664,18 @@ pub fn semantic_status(state: State<'_, AppState>) -> SemanticStatus {
     } else {
         core.index.vector_count(&model_key)
     };
+    let stale = cfg.is_some()
+        && core
+            .index
+            .vector_models()
+            .iter()
+            .any(|model| model != &model_key);
     SemanticStatus {
         configured: cfg.is_some(),
         model_key,
         indexed,
         total: core.index.count_indexable(),
+        stale,
     }
 }
 
@@ -1721,17 +1794,40 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
     let api_key = key_secret(&key);
     let updated = crate::core::time::now_rfc3339();
     let (results, first_error) = embed_candidates(&cfg, api_key, &candidates).await;
+    // Vector writes from two generations must not interleave: an old-config
+    // run finishing late could otherwise overwrite newer-model vectors for the
+    // same paths. The lock is held only for the local DB write phase.
+    let _write_serial = semantic::lock_writes().await;
     let mut indexed = 0usize;
     let mut failed = 0usize;
     let mut stale = 0usize;
     {
         let core = crate::lock(&state.core);
+        // Re-check under the Core lock: `save_settings` commits a new embedding
+        // config only after it can take the Core lock, so if the in-memory
+        // config is already different, this run's results belong to a model
+        // namespace that is no longer current.
+        if current_embedding_key(&state).as_deref() != Some(model_key.as_str()) {
+            return Err(
+                "嵌入配置已变更，本轮索引结果已丢弃；请按新配置重建索引 / Embedding configuration changed; results discarded, rebuild the index"
+                    .into(),
+            );
+        }
         for (candidate, result) in candidates.iter().zip(results) {
             match result {
                 Some(vectors) if semantic::still_current(&core, candidate) => {
-                    core.index
-                        .put_vectors(&candidate.rel_path, &model_key, &vectors, &updated);
-                    indexed += 1;
+                    match core.index.try_put_vectors(
+                        &candidate.rel_path,
+                        &model_key,
+                        &vectors,
+                        &updated,
+                    ) {
+                        Ok(()) => indexed += 1,
+                        Err(err) => {
+                            eprintln!("向量写入失败 {}: {err}", candidate.rel_path);
+                            failed += 1;
+                        }
+                    }
                 }
                 Some(_) => {
                     // 正文在嵌入期间被改过：写下去就是旧正文的向量，这一条留到
@@ -1754,8 +1850,13 @@ pub async fn semantic_reindex(state: State<'_, AppState>) -> Result<SemanticResu
         // 切换模型时旧模型的向量只有在**这一轮全部写成功**后才清理：之前放在
         // 嵌入前清理，一旦本轮失败就只剩半套向量；先建好新的命名空间、确认没有
         // 失败与滞留条目，再收掉旧空间。
-        if failed == 0 && stale == 0 {
-            core.index.prune_vectors_except(&model_key);
+        // Only clean the old namespace when every write succeeded; the config
+        // check above already guaranteed this run matches the current model.
+        if failed == 0
+            && stale == 0
+            && let Err(err) = core.index.try_prune_vectors_except(&model_key)
+        {
+            eprintln!("旧模型向量清理失败: {err}");
         }
     }
 
@@ -1824,16 +1925,32 @@ pub async fn semantic_update(
     let api_key = key_secret(&key);
     let updated = crate::core::time::now_rfc3339();
     let (results, _) = embed_candidates(&cfg, api_key, &prepared).await;
+    let _write_serial = semantic::lock_writes().await;
     let mut indexed = 0usize;
     let mut failed = 0usize;
     {
         let core = crate::lock(&state.core);
+        if current_embedding_key(&state).as_deref() != Some(model_key.as_str()) {
+            return Err(
+                "嵌入配置已变更，本轮更新结果已丢弃 / Embedding configuration changed; update discarded"
+                    .into(),
+            );
+        }
         for (candidate, result) in prepared.iter().zip(results) {
             match result {
                 Some(vectors) if semantic::still_current(&core, candidate) => {
-                    core.index
-                        .put_vectors(&candidate.rel_path, &model_key, &vectors, &updated);
-                    indexed += 1;
+                    match core.index.try_put_vectors(
+                        &candidate.rel_path,
+                        &model_key,
+                        &vectors,
+                        &updated,
+                    ) {
+                        Ok(()) => indexed += 1,
+                        Err(err) => {
+                            eprintln!("向量写入失败 {}: {err}", candidate.rel_path);
+                            failed += 1;
+                        }
+                    }
                 }
                 Some(_) => {
                     // 正文在嵌入期间变了：保留旧向量，等下一次按新正文更新。
@@ -1881,6 +1998,15 @@ pub async fn semantic_search(
         .ok_or_else(|| "嵌入模型没有返回向量".to_string())?;
 
     let core = crate::lock(&state.core);
+    // A model/endpoint switch leaves old vectors under another namespace. Do
+    // not silently pretend the library has no semantic matches: say the index
+    // needs a rebuild, and let the status UI show the same `stale` flag.
+    if core.index.vector_count(&model_key) == 0 && !core.index.vector_models().is_empty() {
+        return Err(
+            "嵌入模型已变更，语义索引需要重建 / Embedding model changed; rebuild the semantic index"
+                .into(),
+        );
+    }
     let hits = core.index.search_vectors(&model_key, &query_vector, limit);
     if hits.is_empty() {
         return Ok(Vec::new());

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-  import { lanNewPairingCode, lanStatus, type LanStatus } from "#lib/ipc.ts";
+  import { lanNewPairingCode, lanRevokeSessions, lanStatus, type LanStatus } from "#lib/ipc.ts";
   import { saveSettings, store } from "#lib/stores.svelte.ts";
   import { t } from "#lib/i18n.svelte.ts";
 
@@ -56,6 +56,18 @@
     failure = null;
     try {
       status = await lanNewPairingCode();
+    } catch (error) {
+      failure = describe(error);
+    }
+    busy = false;
+  }
+
+  async function revokeAll(): Promise<void> {
+    if (busy) return;
+    busy = true;
+    failure = null;
+    try {
+      status = await lanRevokeSessions();
     } catch (error) {
       failure = describe(error);
     }
@@ -146,6 +158,18 @@
         <span class="value">{status.lastWrite ?? t("lan.never")}</span>
       </div>
     </div>
+    {#if status.devices > 0}
+      <div class="row">
+        <button
+          type="button"
+          class="secondary"
+          disabled={busy}
+          onclick={() => void revokeAll()}
+        >
+          {t("lan.revoke")}
+        </button>
+      </div>
+    {/if}
 
     <div class="block">
       <span class="label">{t("lan.steps")}</span>

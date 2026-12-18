@@ -109,7 +109,76 @@ pub fn extract_json_array(text: &str) -> Option<String> {
 /// 解析整理结果；不是合法 JSON 时返回 `None`。
 pub fn parse_organize(reply: &str) -> Option<OrganizeResult> {
     let json = extract_json_object(reply)?;
-    serde_json::from_str(&json).ok()
+    let value: serde_json::Value = serde_json::from_str(&json).ok()?;
+    if let Ok(strict) = serde_json::from_value::<OrganizeResult>(value.clone()) {
+        return Some(strict);
+    }
+    // Lenient pass: models often drift on a field's type (`keywords: "a,b"`,
+    // todos as objects, a numeric flag). Parse field by field instead of
+    // discarding the whole answer.
+    let object = value.as_object()?;
+    let summary = match object.get("summary") {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        Some(other) if !other.is_null() => other.to_string(),
+        _ => String::new(),
+    };
+    let keywords = string_items(object.get("keywords"));
+    let todos = todo_strings(object.get("todos"));
+    if summary.is_empty() && keywords.is_empty() && todos.is_empty() {
+        return None;
+    }
+    Some(OrganizeResult {
+        summary,
+        keywords,
+        todos,
+    })
+}
+
+fn string_items(value: Option<&serde_json::Value>) -> Vec<String> {
+    match value {
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                serde_json::Value::String(text) => Some(text.trim().to_owned()),
+                serde_json::Value::Object(map) => map
+                    .get("text")
+                    .or_else(|| map.get("title"))
+                    .or_else(|| map.get("content"))
+                    .or_else(|| map.get("name"))
+                    .and_then(|value| value.as_str())
+                    .map(|text| text.trim().to_owned()),
+                _ => None,
+            })
+            .filter(|text| !text.is_empty())
+            .collect(),
+        Some(serde_json::Value::String(text)) => text
+            .split([',', '，', ';', '；', '\n', '、'])
+            .map(|item| item.trim().trim_start_matches('#').trim().to_owned())
+            .filter(|item| !item.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn todo_strings(value: Option<&serde_json::Value>) -> Vec<String> {
+    match value {
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| parse_todo_item(item.clone()).map(|todo| todo.text))
+            .filter(|text| !text.is_empty())
+            .collect(),
+        Some(serde_json::Value::String(text)) => text
+            .split(['\n', '；', ';'])
+            .map(|item| {
+                item.trim()
+                    .trim_start_matches(['-', '*', '•'])
+                    .trim()
+                    .to_owned()
+            })
+            .filter(|item| !item.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// 解析待办数组；不是合法 JSON 数组时返回 `None`。
@@ -117,7 +186,22 @@ pub fn parse_organize(reply: &str) -> Option<OrganizeResult> {
 /// 兼容模型偶尔退回的纯字符串数组（`["a","b"]`），此时日期为空。
 pub fn parse_todos(reply: &str) -> Option<Vec<ExtractedTodo>> {
     let json = extract_json_array(reply)?;
-    let values: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
+    parse_todos_json(&json)
+}
+
+fn parse_todos_json(json: &str) -> Option<Vec<ExtractedTodo>> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let values: Vec<serde_json::Value> = match value {
+        serde_json::Value::Array(items) => items,
+        serde_json::Value::Object(map) => map
+            .get("todos")
+            .or_else(|| map.get("items"))
+            .or_else(|| map.get("tasks"))
+            .and_then(|inner| inner.as_array())
+            .cloned()
+            .unwrap_or_default(),
+        _ => return None,
+    };
     Some(values.into_iter().filter_map(parse_todo_item).collect())
 }
 
@@ -128,19 +212,18 @@ fn parse_todo_item(value: serde_json::Value) -> Option<ExtractedTodo> {
             (!text.is_empty()).then_some(ExtractedTodo { text, due: None })
         }
         serde_json::Value::Object(map) => {
-            let text = map
-                .get("text")
-                .and_then(|text| text.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
+            let get_str = |keys: &[&str]| {
+                keys.iter()
+                    .find_map(|key| map.get(*key).and_then(|value| value.as_str()))
+                    .map(|text| text.trim().to_owned())
+                    .filter(|text| !text.is_empty())
+            };
+            let text = get_str(&["text", "title", "content", "task", "name"])?;
             if text.is_empty() {
                 return None;
             }
-            let due = map
-                .get("due")
-                .and_then(|due| due.as_str())
-                .and_then(valid_due);
+            let due = get_str(&["due", "dueDate", "deadline", "date", "截止日期"])
+                .and_then(|due| valid_due(&due));
             Some(ExtractedTodo { text, due })
         }
         _ => None,
@@ -194,7 +277,7 @@ pub fn classify_messages(
     if let Some(title) = title.filter(|title| !title.trim().is_empty()) {
         user.push_str(&format!("来源标题：{title}\n"));
     }
-    if let Some(url) = source_url.filter(|url| !url.trim().is_empty()) {
+    if let Some(url) = source_url.and_then(super::policy::sanitize_outbound_url) {
         user.push_str(&format!("来源链接：{url}\n"));
     }
     user.push_str(&format!("正文：\n{body}"));
@@ -207,8 +290,41 @@ pub fn classify_messages(
 /// 解析捕获判断结果；`kind` 不在白名单内或不是合法 JSON 时返回 `None`。
 pub fn parse_classify(reply: &str) -> Option<ClassifyResult> {
     let json = extract_json_object(reply)?;
-    let result: ClassifyResult = serde_json::from_str(&json).ok()?;
-    matches!(result.kind.as_str(), "secret" | "link" | "note").then_some(result)
+    let value: serde_json::Value = serde_json::from_str(&json).ok()?;
+    if let Ok(result) = serde_json::from_value::<ClassifyResult>(value.clone())
+        && matches!(result.kind.as_str(), "secret" | "link" | "note")
+    {
+        return Some(result);
+    }
+    let object = value.as_object()?;
+    let kind = object
+        .get("kind")
+        .or_else(|| object.get("category"))
+        .and_then(|value| value.as_str())
+        .map(|kind| kind.trim().to_ascii_lowercase())?;
+    if !matches!(kind.as_str(), "secret" | "link" | "note") {
+        return None;
+    }
+    let excerpt = match object.get("excerpt") {
+        Some(serde_json::Value::Bool(flag)) => *flag,
+        Some(serde_json::Value::String(text)) => matches!(
+            text.trim().to_ascii_lowercase().as_str(),
+            "true" | "yes" | "1"
+        ),
+        Some(serde_json::Value::Number(number)) => {
+            number.as_f64().is_some_and(|value| value != 0.0)
+        }
+        _ => false,
+    };
+    let reason = match object.get("reason") {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        _ => String::new(),
+    };
+    Some(ClassifyResult {
+        kind,
+        excerpt,
+        reason,
+    })
 }
 
 /// 采集理解结果：捕获判断、几条要点与标签候选。字段缺失时按空值处理。
@@ -252,7 +368,7 @@ pub fn capture_messages(
     if let Some(title) = title.filter(|title| !title.trim().is_empty()) {
         user.push_str(&format!("来源标题：{title}\n"));
     }
-    if let Some(url) = source_url.filter(|url| !url.trim().is_empty()) {
+    if let Some(url) = source_url.and_then(super::policy::sanitize_outbound_url) {
         user.push_str(&format!("来源链接：{url}\n"));
     }
     let known_tags = crate::note::normalize_tags(known_tags.to_vec());
@@ -529,5 +645,29 @@ mod tests {
         assert!(!user.contains("来源链接"));
         assert!(!user.contains("已有标签"));
         assert!(user.contains("只有正文"));
+    }
+
+    #[test]
+    fn messages_only_carry_a_sanitized_source_url() {
+        let messages = capture_messages(
+            Some("标题"),
+            Some("https://user:pw@a.example/x?access_token=topsecret#frag"),
+            "正文",
+            &[],
+        );
+        let user = messages[1].content.plain_text();
+        assert!(user.contains("来源链接：https://a.example/x"));
+        assert!(!user.contains("topsecret"));
+        assert!(!user.contains("access_token"));
+        assert!(!user.contains("pw@"));
+
+        let classify = classify_messages(
+            Some("标题"),
+            Some("https://a.example/y?token=hidden"),
+            "正文",
+        );
+        let user = classify[1].content.plain_text();
+        assert!(user.contains("来源链接：https://a.example/y"));
+        assert!(!user.contains("hidden"));
     }
 }

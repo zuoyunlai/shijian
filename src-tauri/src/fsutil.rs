@@ -78,7 +78,9 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         std::io::Write::write_all(&mut file, bytes)?;
         file.sync_all()?;
         drop(file);
-        rename_with_retry(&tmp, path)
+        rename_with_retry(&tmp, path)?;
+        sync_parent(path);
+        Ok(())
     })();
     if result.is_err() {
         // Never leave a half-written temp file behind.
@@ -104,13 +106,29 @@ pub fn atomic_copy(from: &Path, to: &Path) -> io::Result<()> {
         let file = std::fs::OpenOptions::new().write(true).open(&tmp)?;
         file.sync_all()?;
         drop(file);
-        rename_with_retry(&tmp, to)
+        rename_with_retry(&tmp, to)?;
+        sync_parent(to);
+        Ok(())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result
 }
+
+/// Best-effort directory fsync so a crash right after rename cannot lose the
+/// directory entry on Unix. Windows does not open directories for fsync.
+#[cfg(unix)]
+fn sync_parent(path: &Path) {
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent(_path: &Path) {}
 
 #[cfg(test)]
 mod tests {

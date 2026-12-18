@@ -272,6 +272,14 @@ export async function askAi(text: string): Promise<AskAiOutcome> {
   store.ai.messages.push({ role: "assistant", content: "" });
   const replyIndex = store.ai.messages.length - 1;
   const userIndex = replyIndex - 1;
+  // The conversation array and the two entries as they live inside it. A
+  // stale request may only clean up its own turn: if the chat was cleared or
+  // replaced (`store.ai.messages = []`) it must not touch the new array, and
+  // if new turns were appended after a cancel it drops its entries by identity
+  // instead of by now-shifted indexes.
+  const list = store.ai.messages;
+  const userEntry = list[userIndex];
+  const replyEntry = list[replyIndex];
   store.ai.busy = true;
   aiBusyOwner = "chat";
   store.ai.lastMeta = null;
@@ -284,8 +292,9 @@ export async function askAi(text: string): Promise<AskAiOutcome> {
   let rafScheduled = false;
   const flush = (): void => {
     rafScheduled = false;
-    if (seq !== aiSeq || pending === "") return;
-    store.ai.messages[replyIndex].content += pending;
+    if (seq !== aiSeq || pending === "" || store.ai.messages !== list) return;
+    if (!list.includes(replyEntry)) return;
+    replyEntry.content += pending;
     pending = "";
   };
   const scheduleFlush = (): void => {
@@ -310,14 +319,15 @@ export async function askAi(text: string): Promise<AskAiOutcome> {
       channel,
     );
     flush(); // 清掉最后一帧还没 flush 的 pending
+    if (store.ai.messages !== list) return "aborted";
     if (seq !== aiSeq) {
-      // 先删占位（大索引）再删 user（小索引），避免索引漂移。
-      store.ai.messages.splice(replyIndex, 1);
-      store.ai.messages.splice(userIndex, 1);
+      // Only our own user/placeholder entries are removed, by identity.
+      dropChatMessage(replyEntry);
+      dropChatMessage(userEntry);
       return "aborted";
     }
     // 权威回填：用完整 reply.content 覆盖占位（流式丢字、或端点降级一次性时以此为准）。
-    store.ai.messages[replyIndex].content = reply.content;
+    replyEntry.content = reply.content;
     // Citations belong to the reply that cited them, so they are keyed by its
     // index rather than kept as "the last reply's sources".
     if (reply.citations?.length) {
@@ -350,8 +360,10 @@ export async function askAi(text: string): Promise<AskAiOutcome> {
     return "ok";
   } catch (error) {
     // A failed or superseded send leaves no dangling turn.
-    store.ai.messages.splice(replyIndex, 1);
-    store.ai.messages.splice(userIndex, 1);
+    if (store.ai.messages === list) {
+      dropChatMessage(replyEntry);
+      dropChatMessage(userEntry);
+    }
     if (seq !== aiSeq) return "aborted";
     store.error = describeError(error);
     return "error";
@@ -430,6 +442,7 @@ export async function extractTodosCurrent(): Promise<void> {
         todos: reply.todos.map((todo) => todo.text),
       },
       raw: reply.raw,
+      truncated: reply.truncated,
     };
     store.ai.resultSource = relPath;
   } catch (error) {
@@ -532,6 +545,7 @@ export async function scanTodos(): Promise<void> {
       scanned: reply.scanned,
       skipped: reply.skipped,
       failed: reply.failed,
+      truncated: reply.truncated,
     };
   } catch (error) {
     if (seq === aiTodoScanSeq) store.error = describeError(error);
@@ -852,6 +866,7 @@ export async function understandCapture(relPath: string): Promise<void> {
       excerpt: reply.excerpt,
       reason: reply.reason,
       raw: "",
+      truncated: reply.truncated,
     };
     if (classRequest === classSeq) {
       store.ai.classSuggestion = { relPath, reply: classReply };
@@ -874,6 +889,7 @@ export async function understandCapture(relPath: string): Promise<void> {
           summary: reply.summary,
           tags: reply.tags,
           similar: reply.similar,
+          truncated: reply.truncated,
         };
       }
     }
@@ -1059,6 +1075,9 @@ export function dismissTranslation(): void {
 
 export function clearAiChat(): void {
   aiSeq++;
+  // Drop any in-flight stream too: clearing/switching context used to leave
+  // the backend reading the old reply (and billing for it) until it finished.
+  void ipc.aiCancelStream();
   aiResultSeq++;
   aiTodoScanSeq++;
   store.ai.messages = [];

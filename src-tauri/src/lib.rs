@@ -120,9 +120,17 @@ pub struct AppState {
     /// The phone capture listener, when it is switched on. `None` means the port
     /// is closed — the server is stopped and dropped, not merely flagged.
     pub lan: Mutex<Option<lan::LanServer>>,
-    /// 前端点「停止」时置位，让正在读取的 AI 流在数百毫秒内中止，避免取消后
-    /// 后端仍把整段流读完、继续计费。单次对话模型，全局标志足够。
-    pub ai_stream_cancel: std::sync::atomic::AtomicBool,
+    /// Per-request cancellation flag for the active chat stream. A single
+    /// shared bool meant a new stream reset the previous stream's cancel state,
+    /// and cancelling one request could cancel another.
+    pub ai_stream_cancel: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    /// Serializes every operation that reads-then-writes the settings file or
+    /// switches the data root. `save_settings` and `init_data_dir` both await
+    /// disk/worker work between reading the old settings and committing the
+    /// new ones; without a shared gate an older snapshot can overwrite the new
+    /// `data_dir` (or lose other fields) while Core/watcher already point at
+    /// the new root.
+    pub settings_op: tokio::sync::Mutex<()>,
 }
 
 /// Handle to the tray's checkable autostart item so settings changes made from
@@ -415,30 +423,42 @@ pub(crate) fn set_autostart_checked(app: &AppHandle, checked: bool) {
 
 /// Flip the autostart setting from the tray menu and persist it.
 fn toggle_autostart_from_tray(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    if state.settings_read_failed.load(Ordering::SeqCst) {
-        // The in-memory settings are defaults; saving them would destroy the
-        // real file the startup read could not open. Put the menu check mark
-        // back where the stored state says it is.
-        let stored = crate::lock(&state.settings).autostart;
-        set_autostart_checked(app, stored);
-        eprintln!("设置文件未能读取，暂不保存开机启动设置");
-        return;
-    }
-    let mut current = crate::lock(&state.settings).clone();
-    let enabled = !current.autostart;
-
-    if let Err(err) = set_autostart(app, enabled) {
-        eprintln!("{err}");
-        return;
-    }
-
-    current.autostart = enabled;
-    if let Err(err) = settings::save(&settings::settings_path(), &current) {
-        eprintln!("保存设置失败：{err}");
-    }
-    *crate::lock(&state.settings) = current;
-    set_autostart_checked(app, enabled);
+    // Run asynchronously so the toggle shares `settings_op` with
+    // `save_settings` / `init_data_dir`: writing settings.json from this
+    // read-modify-write without that gate could lose a concurrent field.
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = handle.state::<AppState>();
+        let _guard = state.settings_op.lock().await;
+        if state.settings_read_failed.load(Ordering::SeqCst) {
+            // The in-memory settings are defaults; saving them would destroy
+            // the real file the startup read could not open.
+            let stored = crate::lock(&state.settings).autostart;
+            set_autostart_checked(&handle, stored);
+            eprintln!("设置文件未能读取，暂不保存开机启动设置");
+            return;
+        }
+        let mut current = crate::lock(&state.settings).clone();
+        let enabled = !current.autostart;
+        if let Err(err) = set_autostart(&handle, enabled) {
+            eprintln!("{err}");
+            set_autostart_checked(&handle, current.autostart);
+            return;
+        }
+        current.autostart = enabled;
+        match settings::save(&settings::settings_path(), &current) {
+            Ok(()) => {
+                *crate::lock(&state.settings) = current;
+                set_autostart_checked(&handle, enabled);
+            }
+            Err(err) => {
+                eprintln!("保存设置失败：{err}");
+                // Roll the OS autostart entry back so it matches what is saved.
+                let _ = set_autostart(&handle, !enabled);
+                set_autostart_checked(&handle, !enabled);
+            }
+        }
+    });
 }
 
 /// Builds the tray menu for `locale`.
@@ -832,7 +852,8 @@ pub fn run() {
                 toast_targets: Mutex::new(Vec::new()),
                 toast_seq: std::sync::atomic::AtomicI32::new(1),
                 lan: Mutex::new(None),
-                ai_stream_cancel: AtomicBool::new(false),
+                ai_stream_cancel: Mutex::new(None),
+                settings_op: tokio::sync::Mutex::new(()),
             });
 
             // External edits (another device syncing the folder, an outside
@@ -951,6 +972,7 @@ pub fn run() {
             commands::save_settings,
             commands::lan_status,
             commands::lan_new_pairing_code,
+            commands::lan_revoke_sessions,
             commands::clipboard_source,
             commands::clipboard_excerpt,
             commands::default_data_dir,

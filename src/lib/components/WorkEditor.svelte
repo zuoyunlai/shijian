@@ -30,7 +30,7 @@
   import { formatCardTime } from "#lib/format.ts";
   import { t } from "#lib/i18n.svelte.ts";
 
-  let { record, onrecord }: {
+  let { record, onrecord, onready }: {
     record: NoteRecord;
     /**
      * Hand a just-saved record back to the shell. The work window owns the
@@ -38,6 +38,12 @@
      * and `NoteDraft` would read that stale body as an external change.
      */
     onrecord?: (record: NoteRecord) => void;
+    /**
+     * Lets the shell flush this editor before it retargets the window to
+     * another note. `drain()` saves until the buffer is stable; the shell only
+     * swaps when it resolves `true`.
+     */
+    onready?: (api: { drain: () => Promise<boolean> } | null) => void;
   } = $props();
 
   let pendingPasteCount = 0;
@@ -200,7 +206,7 @@
    * would then make the insert guard fail for no visible reason.
    */
   async function runTranslation(target?: string): Promise<void> {
-    if (!(await draft.flush())) return;
+    if (!(await draft.drain())) return;
     await translateNote(record.relPath, target);
   }
 
@@ -216,7 +222,7 @@
   }
 
   async function switchTranslationLanguage(): Promise<void> {
-    if (!(await draft.flush())) return;
+    if (!(await draft.drain())) return;
     retranslate();
   }
 
@@ -232,7 +238,7 @@
     if (!canInsertTranslation(current.reply.sourceBody, draft.body)) return;
     insertingTranslation = true;
     try {
-      const flushed = await draft.flush();
+      const flushed = await draft.drain();
       if (!flushed) return;
       // Re-verify the user did not type while waiting for the flush.
       if (!canInsertTranslation(current.reply.sourceBody, draft.body)) return;
@@ -305,6 +311,7 @@
   }
 
   onMount(() => {
+    onready?.({ drain: () => draft.drain() });
     textarea?.focus();
     if (textarea) {
       detachPaste = attachPasteHandler(
@@ -332,6 +339,7 @@
   });
 
   onDestroy(() => {
+    onready?.(null);
     detachPaste?.();
     // The note was swapped in this window (or the window is going away): write
     // what is pending through the same save path the panel uses.

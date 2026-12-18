@@ -41,7 +41,9 @@ Every release also ships manifests generated from the **SHA256 of that release's
 is done, so a committed copy would always be stale.
 
 ```powershell
-# winget: put the four ZuoYunlai.Shijian*.yaml files in one folder
+# winget: create a winget folder and move the four ZuoYunlai.Shijian*.yaml files into it
+New-Item -ItemType Directory -Force .\winget | Out-Null
+Move-Item .\ZuoYunlai.Shijian*.yaml .\winget\
 winget install --manifest .\winget
 # scoop
 scoop install .\shijian.json

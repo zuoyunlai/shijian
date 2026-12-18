@@ -292,13 +292,12 @@ pub fn try_load(path: &Path) -> Result<AppSettings, LoadError> {
                 Ok(settings)
             }
             Err(_) => {
-                // A corrupt file is not recoverable in place; keeping a copy and
-                // starting from defaults is the only way forward, and the user
-                // can inspect the `.bak`.
-                //
-                // Recover `dataDir` when the JSON is still structurally valid:
-                // losing it would silently point the app at the default folder
-                // and make an intact library look empty.
+                // A corrupt file must never silently point the app at the
+                // default folder: that makes an intact library look empty and
+                // the next save overwrites the old configuration. Keep a
+                // timestamped backup, try to recover `dataDir` even from a
+                // truncated file, and if that is impossible refuse to run with
+                // defaults (the caller then refuses to save over the file).
                 let recovered_data_dir = serde_json::from_str::<serde_json::Value>(&text)
                     .ok()
                     .and_then(|value| {
@@ -307,21 +306,93 @@ pub fn try_load(path: &Path) -> Result<AppSettings, LoadError> {
                             .or_else(|| value.get("data_dir"))
                             .and_then(|value| value.as_str())
                             .map(str::to_owned)
-                    });
+                    })
+                    .or_else(|| recover_data_dir(&text));
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|delta| delta.as_millis())
+                    .unwrap_or(0);
                 let mut backup = path.as_os_str().to_owned();
-                backup.push(".bak");
-                let _ = std::fs::rename(path, PathBuf::from(backup));
-                let defaults = AppSettings {
-                    data_dir: recovered_data_dir,
-                    // Let the first load follow the system language again.
-                    locale: String::new(),
-                    ..Default::default()
-                };
-                Ok(defaults)
+                backup.push(format!(".bak-{stamp}"));
+                let backup = PathBuf::from(backup);
+                let _ = std::fs::copy(path, &backup);
+                match recovered_data_dir {
+                    Some(data_dir) => {
+                        let repaired = AppSettings {
+                            data_dir: Some(data_dir),
+                            // Let the first load follow the system language again.
+                            locale: String::new(),
+                            ..Default::default()
+                        };
+                        // Write the repaired settings immediately so the next
+                        // launch does not start over from a default data dir.
+                        save(path, &repaired).map_err(LoadError)?;
+                        Ok(repaired)
+                    }
+                    None => Err(LoadError(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "设置文件损坏且无法恢复数据目录；已另存备份，请修复或恢复设置文件后重启 / settings.json is corrupt and its data directory could not be recovered; a backup was kept and saving is disabled",
+                    ))),
+                }
             }
         },
         Err(err) => Err(err),
     }
+}
+
+/// Recover the `dataDir` string value from a (possibly truncated) JSON text.
+/// Used only on the corrupt-file path; handles the common JSON string escapes
+/// (including `\uXXXX`) so Windows backslashes survive.
+fn recover_data_dir(text: &str) -> Option<String> {
+    for key in ["\"dataDir\"", "\"data_dir\""] {
+        let mut from = 0usize;
+        while let Some(offset) = text[from..].find(key) {
+            let after_key = from + offset + key.len();
+            if let Some(after_colon) = text[after_key..].trim_start().strip_prefix(':') {
+                let after_colon = after_colon.trim_start();
+                let mut chars = after_colon.chars();
+                if chars.next() == Some('"') {
+                    let mut iter = chars.peekable();
+                    let mut out = String::new();
+                    let mut escaped = false;
+                    while let Some(ch) = iter.next() {
+                        if escaped {
+                            match ch {
+                                'n' => out.push('\n'),
+                                'r' => out.push('\r'),
+                                't' => out.push('\t'),
+                                '"' => out.push('"'),
+                                '\\' => out.push('\\'),
+                                '/' => out.push('/'),
+                                'u' => {
+                                    let hex: String = iter.by_ref().take(4).collect();
+                                    if let Some(decoded) =
+                                        u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+                                    {
+                                        out.push(decoded);
+                                    }
+                                }
+                                other => out.push(other),
+                            }
+                            escaped = false;
+                        } else if ch == '\\' {
+                            escaped = true;
+                        } else if ch == '"' {
+                            let trimmed = out.trim().to_owned();
+                            if !trimmed.is_empty() {
+                                return Some(trimmed);
+                            }
+                            break;
+                        } else {
+                            out.push(ch);
+                        }
+                    }
+                }
+            }
+            from = after_key;
+        }
+    }
+    None
 }
 
 /// Keep only the locales the UI actually ships. Anything else (a hand-edited
@@ -490,13 +561,26 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_file_is_backed_up_and_defaults_returned() {
+    fn corrupt_file_without_recoverable_data_dir_is_not_replaced_by_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
         std::fs::write(&p, b"not json").unwrap();
-        let s = try_load(&p).unwrap();
-        assert_eq!(s.hotkey, "Ctrl+Alt+N");
-        assert!(dir.path().join("settings.json.bak").exists());
+        assert!(
+            try_load(&p).is_err(),
+            "must refuse to run with an unknown data dir"
+        );
+        assert_eq!(std::fs::read(&p).unwrap(), b"not json", "original is kept");
+        let backups: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("settings.json.bak-"))
+            .collect();
+        assert_eq!(
+            backups.len(),
+            1,
+            "a timestamped backup copy exists: {backups:?}"
+        );
     }
 
     #[test]
@@ -513,6 +597,20 @@ mod tests {
         let s = try_load(&p).unwrap();
         assert_eq!(s.data_dir.as_deref(), Some("D:/notes"));
         assert!(s.locale.is_empty(), "fall back to system detection");
+    }
+
+    /// A truncated file (the classic cloud-sync/antivirus failure) still keeps
+    /// the data directory: losing it would open the wrong folder.
+    #[test]
+    fn a_truncated_file_still_recovers_the_data_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, br#"{"dataDir":"D:\\notes","hotkey":"Ctrl+Al"#).unwrap();
+        let s = try_load(&p).unwrap();
+        assert_eq!(s.data_dir.as_deref(), Some(r"D:\notes"));
+        // The repaired file is written immediately for the next launch.
+        let reloaded = try_load(&p).unwrap();
+        assert_eq!(reloaded.data_dir.as_deref(), Some(r"D:\notes"));
     }
 
     #[test]

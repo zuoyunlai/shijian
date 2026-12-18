@@ -134,11 +134,22 @@ pub async fn duplicate_note(app: tauri::AppHandle, rel_path: String) -> Result<N
 /// The `SourceURL:` of the current clipboard's `HTML Format` payload, if any.
 /// Returns `None` when source capture is disabled.
 #[tauri::command]
-pub fn clipboard_source(state: State<'_, AppState>) -> Option<String> {
-    if !crate::lock(&state.settings).capture_source {
+pub async fn clipboard_source(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Option<String> {
+    if window.label() != "main" {
         return None;
     }
-    crate::capture::read_clipboard_source()
+    // Reads the CF_HTML payload (up to 4 MiB) and scans it; keep that off the
+    // main thread so a large copied page cannot freeze the panel.
+    run_blocking(app, |state| {
+        if !crate::lock(&state.settings).capture_source {
+            return None;
+        }
+        crate::capture::read_clipboard_source()
+    })
+    .await
 }
 
 /// The plain text the user selected elsewhere, plus its source URL when known.
@@ -155,24 +166,47 @@ pub struct ClipboardExcerpt {
 /// so this never fetches the page. `None` means there was no usable fragment,
 /// and the caller should fall back to the clipboard's plain text.
 #[tauri::command]
-pub fn clipboard_excerpt(state: State<'_, AppState>) -> Option<ClipboardExcerpt> {
-    let (text, url) = crate::capture::read_clipboard_excerpt()?;
-    // The URL is part of the "remember the source" feature, so it follows that
-    // setting; the selected text itself is just what the user copied.
-    let capture_source = crate::lock(&state.settings).capture_source;
-    Some(ClipboardExcerpt {
-        text,
-        url: if capture_source { url } else { None },
+pub async fn clipboard_excerpt(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Option<ClipboardExcerpt> {
+    if window.label() != "main" {
+        return None;
+    }
+    run_blocking(app, |state| {
+        let (text, url) = crate::capture::read_clipboard_excerpt()?;
+        // The URL is part of the "remember the source" feature, so it follows that
+        // setting; the selected text itself is just what the user copied.
+        let capture_source = crate::lock(&state.settings).capture_source;
+        Some(ClipboardExcerpt {
+            text,
+            url: if capture_source { url } else { None },
+        })
     })
+    .await
 }
 
 #[tauri::command]
 pub async fn save_note(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     rel_path: String,
     patch: NotePatch,
 ) -> Result<SaveResult, String> {
+    let from_work = window.label() == "work";
     run_blocking(app, move |state| {
+        if from_work {
+            // The work window edits one note at a time; even if its webview
+            // were compromised it must not be able to overwrite an arbitrary
+            // note path through `save_note`.
+            let current = crate::lock(&state.work_note).clone();
+            if current.as_deref() != Some(rel_path.as_str()) {
+                return Err(
+                    "工作窗只能保存当前便签 / The work window can only save its current note"
+                        .into(),
+                );
+            }
+        }
         crate::lock(&state.core)
             .save(&rel_path, patch)
             .map_err(to_message)
@@ -197,7 +231,11 @@ pub async fn discard_empty_note(app: tauri::AppHandle, rel_path: String) -> Resu
 /// Goes through the trash on purpose: a bulk sweep is exactly the place where a
 /// wrong rule would be unrecoverable.
 #[tauri::command]
-pub async fn purge_empty_notes(app: tauri::AppHandle) -> Result<usize, String> {
+pub async fn purge_empty_notes(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<usize, String> {
+    require_main(&window)?;
     run_blocking(app, |state| {
         crate::lock(&state.core).purge_empty().map_err(to_message)
     })
@@ -467,16 +505,20 @@ pub fn vault_generate_recovery_key() -> String {
 #[tauri::command]
 pub async fn vault_add_recovery_key(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     recovery_key: String,
 ) -> Result<(), String> {
+    require_main(&window)?;
     let key = recovery_key.trim().to_owned();
     if key.is_empty() {
         return Err("恢复密钥不能为空".into());
     }
     run_blocking(app, move |state| {
         let key = zeroize::Zeroizing::new(key);
-        crate::lock(&state.core)
-            .vault
+        // Argon2 derivations run on a detached snapshot, not under the global
+        // Core lock (which would block every note command while they run).
+        let mut scratch = crate::lock(&state.core).vault.snapshot();
+        scratch
             .add_recovery_key(key.as_str())
             .map_err(vault_message)
     })
@@ -489,9 +531,11 @@ pub async fn vault_add_recovery_key(
 #[tauri::command]
 pub async fn vault_set_password(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     password: String,
     recovery_key: Option<String>,
 ) -> Result<(), String> {
+    require_main(&window)?;
     if password.chars().count() < MIN_PASSWORD_LEN {
         return Err(format!("主密码至少需要 {MIN_PASSWORD_LEN} 个字符"));
     }
@@ -500,21 +544,19 @@ pub async fn vault_set_password(
     run_blocking(app, move |state| {
         let password = zeroize::Zeroizing::new(password);
         let recovery_key = recovery_key.map(zeroize::Zeroizing::new);
-        let mut core = crate::lock(&state.core);
-        match recovery_key
+        let mut scratch = crate::lock(&state.core).vault.snapshot();
+        let result = match recovery_key
             .as_ref()
             .map(|key| key.trim())
             .filter(|key| !key.is_empty())
         {
-            Some(key) => core
-                .vault
+            Some(key) => scratch
                 .configure_with_recovery(password.as_str(), key)
                 .map_err(vault_message),
-            None => core
-                .vault
-                .configure(password.as_str())
-                .map_err(vault_message),
-        }?;
+            None => scratch.configure(password.as_str()).map_err(vault_message),
+        };
+        result?;
+        crate::lock(&state.core).adopt_unlocked(scratch);
         crate::touch_activity(state);
         Ok(())
     })
@@ -522,12 +564,24 @@ pub async fn vault_set_password(
 }
 
 #[tauri::command]
-pub async fn vault_unlock(app: tauri::AppHandle, password: String) -> Result<(), String> {
-    // Unlocking derives the key (slow) and then decrypts every note.
+pub async fn vault_unlock(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    password: String,
+) -> Result<(), String> {
+    require_main(&window)?;
+    // Unlocking derives the key (slow) and then decrypts every note. Derive on
+    // a fresh detached Vault so Argon2 does not hold the global Core lock;
+    // only installing the unlocked vault + warming caches happens under it.
+    let root = {
+        let state = app.state::<AppState>();
+        crate::lock(&state.root).clone()
+    };
     run_blocking(app, move |state| {
         let password = zeroize::Zeroizing::new(password);
-        let mut core = crate::lock(&state.core);
-        core.unlock(password.as_str()).map_err(vault_message)?;
+        let mut scratch = crate::vault::Vault::new(root);
+        scratch.unlock(password.as_str()).map_err(vault_message)?;
+        crate::lock(&state.core).adopt_unlocked(scratch);
         crate::touch_activity(state);
         Ok(())
     })
@@ -551,9 +605,11 @@ pub async fn vault_lock(app: tauri::AppHandle) {
 #[tauri::command]
 pub async fn vault_change_password(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     old_password: String,
     new_password: String,
 ) -> Result<(), String> {
+    require_main(&window)?;
     if new_password.chars().count() < MIN_PASSWORD_LEN {
         return Err(format!("主密码至少需要 {MIN_PASSWORD_LEN} 个字符"));
     }
@@ -561,8 +617,8 @@ pub async fn vault_change_password(
     run_blocking(app, move |state| {
         let old_password = zeroize::Zeroizing::new(old_password);
         let new_password = zeroize::Zeroizing::new(new_password);
-        crate::lock(&state.core)
-            .vault
+        let mut scratch = crate::lock(&state.core).vault.snapshot();
+        scratch
             .change_password(old_password.as_str(), new_password.as_str())
             .map_err(vault_message)
     })
@@ -591,7 +647,11 @@ pub async fn decrypt_note(app: tauri::AppHandle, rel_path: String) -> Result<Not
 
 /// 批量加密密钥类便签（需解锁）。
 #[tauri::command]
-pub async fn batch_encrypt(app: tauri::AppHandle) -> Result<BatchResult, String> {
+pub async fn batch_encrypt(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<BatchResult, String> {
+    require_main(&window)?;
     // Every note is re-encrypted; this is minutes of work on a big library.
     run_blocking(app, |state| {
         crate::lock(&state.core).batch_encrypt().map_err(to_message)
@@ -601,7 +661,11 @@ pub async fn batch_encrypt(app: tauri::AppHandle) -> Result<BatchResult, String>
 
 /// 批量解密（需解锁）。
 #[tauri::command]
-pub async fn batch_decrypt(app: tauri::AppHandle) -> Result<BatchResult, String> {
+pub async fn batch_decrypt(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<BatchResult, String> {
+    require_main(&window)?;
     run_blocking(app, |state| {
         crate::lock(&state.core).batch_decrypt().map_err(to_message)
     })
@@ -613,9 +677,11 @@ pub async fn batch_decrypt(app: tauri::AppHandle) -> Result<BatchResult, String>
 #[tauri::command]
 pub fn copy_sensitive(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     text: String,
 ) -> Result<(), String> {
+    require_main(&window)?;
     write_clipboard(&app, &text)?;
 
     let clear_enabled = crate::lock(&state.settings).clipboard_clear;
@@ -627,8 +693,34 @@ pub fn copy_sensitive(
         use tauri_plugin_clipboard_manager::ClipboardExt;
         std::thread::sleep(CLIPBOARD_CLEAR_AFTER);
         let clipboard = app.clipboard();
-        let current = clipboard.read_text().unwrap_or_default();
-        if crate::vault::timer::should_clear_clipboard(&text, &current) {
+        // On Windows the clipboard sequence number changes on every write by
+        // any process. If it no longer matches, the user replaced the content
+        // and we must leave it alone; if it still matches, the content is
+        // still ours even when reading it back transiently fails.
+        #[cfg(windows)]
+        let initial_sequence = crate::clipboard::sequence_number();
+        for attempt in 0..3 {
+            #[cfg(windows)]
+            if initial_sequence != 0 && crate::clipboard::sequence_number() != initial_sequence {
+                return;
+            }
+            // On Err (clipboard briefly held open) fall through and retry.
+            if let Ok(current) = clipboard.read_text() {
+                if !crate::vault::timer::should_clear_clipboard(&text, &current) {
+                    return;
+                }
+                if clipboard.clear().is_ok() {
+                    return;
+                }
+            }
+            if attempt < 2 {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
+        // Last resort: on Windows, if the sequence is still the one we wrote,
+        // clear conservatively even though read-back failed.
+        #[cfg(windows)]
+        if initial_sequence != 0 && crate::clipboard::sequence_number() == initial_sequence {
             let _ = clipboard.clear();
         }
     });
@@ -680,12 +772,30 @@ pub fn lan_status(state: State<'_, AppState>) -> crate::lan::LanStatus {
 
 /// 换一枚新的配对码。已配对设备不受影响——这用来添加第二台手机，不是用来踢掉第一台。
 #[tauri::command]
-pub fn lan_new_pairing_code(state: State<'_, AppState>) -> Result<crate::lan::LanStatus, String> {
+pub fn lan_new_pairing_code(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<crate::lan::LanStatus, String> {
+    require_main(&window)?;
     let slot = crate::lock(&state.lan);
     let server = slot
         .as_ref()
         .ok_or_else(|| "手机捕获未开启 / LAN capture is off".to_string())?;
     server.new_pairing_code()
+}
+
+/// Kicks every paired device out (used when the user suspects a leaked token).
+#[tauri::command]
+pub fn lan_revoke_sessions(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<crate::lan::LanStatus, String> {
+    require_main(&window)?;
+    let slot = crate::lock(&state.lan);
+    let server = slot
+        .as_ref()
+        .ok_or_else(|| "手机捕获未开启 / LAN capture is off".to_string())?;
+    Ok(server.revoke_all_sessions())
 }
 
 /// Merge a full settings payload into the authoritative state.
@@ -702,8 +812,16 @@ fn merge_settings_payload(old: &AppSettings, incoming: AppSettings) -> AppSettin
 }
 
 #[tauri::command]
-pub async fn save_settings(app: tauri::AppHandle, settings: AppSettings) -> Result<(), String> {
+pub async fn save_settings(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    settings: AppSettings,
+) -> Result<(), String> {
+    require_main(&window)?;
     let state = app.state::<AppState>();
+    // Serialize the whole read -> dialogs/hotkeys/LAN -> disk -> commit chain
+    // with `init_data_dir` (and with another save that arrives concurrently).
+    let _settings_guard = state.settings_op.lock().await;
     // The settings file could not be read at startup, so the in-memory copy is
     // defaults. Writing it back would destroy the user's real configuration.
     if state
@@ -910,14 +1028,18 @@ pub fn health_snapshot(state: State<'_, AppState>) -> ScanHealthDto {
 /// The index is a cache: if it cannot be read, rebuilding it from `notes/*.md`
 /// restores search, duplicates and the timeline without touching any content.
 #[tauri::command]
-pub async fn rebuild_index(app: tauri::AppHandle) -> ScanHealthDto {
+pub async fn rebuild_index(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<ScanHealthDto, String> {
+    require_main(&window)?;
     // Reads every note file from disk.
-    run_blocking(app, |state| {
+    Ok(run_blocking(app, |state| {
         let mut core = crate::lock(&state.core);
         core.rebuild_index();
         core.health_snapshot()
     })
-    .await
+    .await)
 }
 
 /// Scans `<dataRoot>/inbox/` once and converts stable plaintext files to notes.
@@ -926,7 +1048,11 @@ pub async fn rebuild_index(app: tauri::AppHandle) -> ScanHealthDto {
 /// "import now" entry point. Files that are rejected stay in the inbox and are
 /// reported in `issues` instead of being deleted.
 #[tauri::command]
-pub async fn import_inbox(app: tauri::AppHandle) -> crate::core::InboxImportReport {
+pub async fn import_inbox(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<crate::core::InboxImportReport, String> {
+    require_main(&window)?;
     let report = run_blocking(app.clone(), |state| {
         crate::lock(&state.core).import_inbox(crate::core::INBOX_STABLE_AGE)
     })
@@ -938,7 +1064,7 @@ pub async fn import_inbox(app: tauri::AppHandle) -> crate::core::InboxImportRepo
     if report.deferred > 0 {
         crate::schedule_inbox_retry(app, 1);
     }
-    report
+    Ok(report)
 }
 
 /// Reports what importing from the Windows Sticky Notes app would do.
@@ -946,8 +1072,10 @@ pub async fn import_inbox(app: tauri::AppHandle) -> crate::core::InboxImportRepo
 #[tauri::command]
 pub async fn snt_probe(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     db_path: Option<String>,
 ) -> Result<crate::import::snt::SntProbe, String> {
+    require_main(&window)?;
     run_blocking(app, move |state| {
         let core = crate::lock(&state.core);
         crate::import::snt::probe(&core, db_path.as_deref().map(std::path::Path::new))
@@ -963,8 +1091,10 @@ pub async fn snt_probe(
 #[tauri::command]
 pub async fn snt_import(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     db_path: Option<String>,
 ) -> Result<crate::import::snt::SntImportReport, String> {
+    require_main(&window)?;
     // Copies the source database and writes a note per row.
     let report = run_blocking(app.clone(), move |state| {
         let mut core = crate::lock(&state.core);
@@ -988,10 +1118,15 @@ pub async fn snt_import(
 #[tauri::command]
 pub async fn init_data_dir(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     path: String,
     mode: String,
 ) -> Result<ScanResult, String> {
+    require_main(&window)?;
+    // One settings/root mutation at a time: an overlapping `save_settings`
+    // would otherwise commit its stale `data_dir` over the new root.
+    let _settings_guard = state.settings_op.lock().await;
     let raw = path.trim();
     if raw.is_empty() {
         return Err("数据目录不能为空".into());
@@ -1148,6 +1283,19 @@ fn same_or_inside(base: &std::path::Path, target: &std::path::Path) -> bool {
 /// Message shown when a worker thread panics or is cancelled.
 pub(crate) const WORKER_FAILED: &str =
     "后台任务失败，请重试 / Background task failed, please retry";
+
+/// Sensitive commands are only valid from the main panel. The `work` window
+/// renders note content (the larger attack surface) and has no legitimate
+/// reason to unlock the vault, read the clipboard, change settings or switch
+/// the data directory; rejecting by the caller's webview label is a cheap
+/// defense-in-depth layer until per-window command ACLs are configured.
+pub(crate) fn require_main(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err("该操作只能在主面板执行 / This action is only available from the main window".into())
+    }
+}
 
 /// How a command's return type reacts when its worker thread fails.
 ///

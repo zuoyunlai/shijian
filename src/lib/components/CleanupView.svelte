@@ -7,7 +7,9 @@
   import { diffLines } from "#lib/diff.ts";
   import { groupKindLabel } from "#lib/dup.ts";
   import { formatCardTime } from "#lib/format.ts";
-  import { t } from "#lib/i18n.svelte.ts";
+import { t } from "#lib/i18n.svelte.ts";
+import { describeBackendError } from "#lib/errors.ts";
+import { trapFocus } from "#lib/focus.ts";
 
   let { onback }: { onback: () => void } = $props();
 
@@ -36,7 +38,7 @@
   }
 
   function describeError(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
+    return describeBackendError(error instanceof Error ? error.message : String(error));
   }
 
   async function refresh(): Promise<void> {
@@ -325,12 +327,13 @@
       if (event.target === event.currentTarget) closeCompare();
     }}
   >
-    <div
-      class="diff-panel"
+      <div
+        class="diff-panel"
       bind:this={dialogEl}
       role="dialog"
-      aria-modal="true"
-      tabindex="-1"
+        aria-modal="true"
+        use:trapFocus
+        tabindex="-1"
       aria-label={t("cleanup.compareTitle")}
     >
       <div class="diff-bar">

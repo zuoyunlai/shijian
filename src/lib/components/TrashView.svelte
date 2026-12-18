@@ -4,7 +4,8 @@
   import type { TrashEntry } from "#lib/ipc.ts";
   import { refreshNotes } from "#lib/stores.svelte.ts";
   import { formatCardTime } from "#lib/format.ts";
-  import { t } from "#lib/i18n.svelte.ts";
+import { t } from "#lib/i18n.svelte.ts";
+import { describeBackendError } from "#lib/errors.ts";
 
   let { onback }: { onback: () => void } = $props();
 
@@ -19,7 +20,7 @@
   let message = $state<string | null>(null);
 
   function describeError(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
+    return describeBackendError(err instanceof Error ? err.message : String(err));
   }
 
   async function refresh(): Promise<void> {

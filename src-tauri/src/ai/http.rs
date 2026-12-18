@@ -33,6 +33,10 @@ pub fn client() -> Result<&'static reqwest::Client, AiError> {
         return Ok(client);
     }
     let built = reqwest::Client::builder()
+        // Bound TCP/TLS establishment for every request; streaming requests
+        // have no total-request timeout (only the per-chunk idle timeout in
+        // `chat_stream`), so without this a dead host could hang forever.
+        .connect_timeout(Duration::from_secs(20))
         // A redirect chain to an unexpected host is not something a fixed
         // endpoint should produce; following it would send the API key to a
         // third party.

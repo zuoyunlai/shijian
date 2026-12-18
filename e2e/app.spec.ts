@@ -1,4 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+
+/** Single source of truth for the version shown in the UI mock. */
+const APP_VERSION: string = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+).version;
 
 interface SeedNote {
   relPath: string;
@@ -54,6 +60,8 @@ function installTauriMock(config: {
     failTimes: number;
     result: { encrypted: number; skipped: number };
   };
+  /** Version returned by plugin:app|version (defaults to package.json at the call site). */
+  appVersion?: string;
 }) {
   const { notes, label = "main", aiReady = false } = config;
   const vaultState = config.vault ?? {
@@ -69,6 +77,13 @@ function installTauriMock(config: {
         ? (notes[0]?.relPath ?? null)
         : null
       : config.workNote;
+  const hashBody = (text: string): string => {
+    let hash = 5381;
+    for (let index = 0; index < text.length; index += 1) {
+      hash = ((hash << 5) + hash + text.charCodeAt(index)) | 0;
+    }
+    return `mock-${(hash >>> 0).toString(16)}-${text.length}`;
+  };
   const state = notes.map((note) => ({
     record: {
       relPath: note.relPath,
@@ -80,6 +95,7 @@ function installTauriMock(config: {
         secret: false,
       },
       body: note.body,
+      bodyHash: hashBody(note.body),
       category: "note",
       encrypted: false,
       locked: false,
@@ -183,7 +199,7 @@ function installTauriMock(config: {
       calls.push({ cmd, args });
       switch (cmd) {
         case "plugin:app|version":
-          return "0.7.0";
+          return config.appVersion ?? "0.0.0";
         case "plugin:event|listen":
           return eventId++;
         case "plugin:event|unlisten":
@@ -304,11 +320,12 @@ function installTauriMock(config: {
             secret: false,
           };
           const body = String(args.body ?? "");
-          const record = {
-            relPath,
-            note,
-            body,
-            category: "note",
+            const record = {
+              relPath,
+              note,
+              body,
+              bodyHash: hashBody(body),
+              category: "note",
             encrypted: false,
             locked: false,
           };
@@ -323,6 +340,16 @@ function installTauriMock(config: {
           const found = state.find((entry) => entry.record.relPath === args.relPath);
           if (!found) throw new Error("note not found");
           const patch = (args.patch ?? {}) as Record<string, unknown>;
+          // Mirror the real optimistic-concurrency check so conflict flows are
+          // exercised by E2E as well.
+          if (
+            typeof patch.body === "string" &&
+            typeof patch.baseBodyHash === "string" &&
+            patch.baseBodyHash !==
+              (found.record as { bodyHash?: string }).bodyHash
+          ) {
+            throw new Error("便签在打开后已被外部修改，请重新打开后再保存");
+          }
           if (typeof patch.body === "string" && patch.body !== found.record.body) {
             versionSeq += 1;
             versions.push({
@@ -333,6 +360,9 @@ function installTauriMock(config: {
               body: found.record.body,
             });
             found.record.body = patch.body;
+            (found.record as { bodyHash?: string }).bodyHash = hashBody(
+              patch.body,
+            );
           }
           // Tags are what the panel writes on their own: the backend stores them
           // on the note's front matter and hands them back on the record, which
@@ -359,7 +389,8 @@ function installTauriMock(config: {
             return (
               stem === target ||
               entry.record.note.id === target ||
-              (entry.record.note.sourceTitle ?? "") === target
+                ((entry.record.note as { sourceTitle?: string | null }).sourceTitle ?? "") ===
+                  target
             );
           });
           return match?.record.relPath ?? null;
@@ -446,6 +477,7 @@ async function boot(
     workNote,
     review,
     aiReady,
+    appVersion: APP_VERSION,
   });
   await page.goto("/");
 }
@@ -562,11 +594,11 @@ test("settings shows the update card last with the running version", async ({ pa
   await expect(page.getByText("Summary preview 0")).toBeVisible();
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await expect(page.getByRole("heading", { name: "设置" })).toBeVisible();
-  await expect(page.getByText("当前版本 0.7.0")).toBeVisible();
+  await expect(page.getByText(`当前版本 ${APP_VERSION}`)).toBeVisible();
 
   const lastCard = page.locator(".settings > .field").last();
   await expect(lastCard).toContainText("更新");
-  await expect(lastCard).toContainText("当前版本 0.7.0");
+  await expect(lastCard).toContainText(`当前版本 ${APP_VERSION}`);
 });
 
 test("the work window edits on the left and previews on the right", async ({
@@ -1087,6 +1119,7 @@ test("an interrupted batch encrypt reports it and a retry finishes the run", asy
     vault: { configured: true, unlocked: true, multiple: false },
     // The first run breaks off; the retry gets through with one skipped note.
     batch: { failTimes: 1, result: { encrypted: 2, skipped: 1 } },
+    appVersion: APP_VERSION,
   });
   await page.goto("/");
   await expect(page.getByText("Summary preview 0")).toBeVisible();

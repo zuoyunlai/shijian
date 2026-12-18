@@ -194,7 +194,7 @@
 
   /** Flush for any reason; only a departure trashes an abandoned blank note. */
   function flushForCaller(options?: { discard?: boolean }): Promise<boolean> {
-    return options?.discard === false ? draft.flush() : flushAndDiscard();
+    return options?.discard === false ? draft.drain() : flushAndDiscard();
   }
 
   /** Resolve a `[[wikilink]]` target in the preview and open that note. */
@@ -354,7 +354,7 @@
     if (!canInsertTranslation(current.reply.sourceBody, draft.body)) return;
     insertingTranslation = true;
     try {
-      const flushed = await draft.flush();
+      const flushed = await draft.drain();
       if (!flushed) return;
       // Re-verify the user did not type while waiting for flush.
       if (!canInsertTranslation(current.reply.sourceBody, draft.body)) return;
@@ -649,6 +649,9 @@
               <li>{line}</li>
             {/each}
           </ul>
+        {/if}
+        {#if capture.truncated}
+          <p class="capture-lines">{t("ai.truncated")}</p>
         {/if}
         {#if suggestedTags.length > 0}
           <div class="capture-row">

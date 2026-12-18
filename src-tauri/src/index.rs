@@ -509,9 +509,13 @@ impl Index {
 
     /// Empties the index. `Core` repopulates it from disk with the vault lock
     /// rules applied (encrypted bodies masked).
-    pub fn clear(&self) {
-        if let Err(e) = self.try_clear() {
-            eprintln!("索引写入失败: {e}");
+    pub fn clear(&self) -> bool {
+        match self.try_clear() {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("索引写入失败: {e}");
+                false
+            }
         }
     }
 
@@ -521,9 +525,13 @@ impl Index {
     /// meant a thousand commits and thousands of fsyncs — the panel froze for
     /// seconds under the global lock. One transaction is both faster and
     /// atomic: readers see either the old index or the new one.
-    pub fn rebuild_all(&self, rows: &[(String, Note, String, String, String)]) {
-        if let Err(e) = self.try_rebuild_all(rows) {
-            eprintln!("索引重建失败: {e}");
+    pub fn rebuild_all(&self, rows: &[(String, Note, String, String, String)]) -> bool {
+        match self.try_rebuild_all(rows) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("索引重建失败: {e}");
+                false
+            }
         }
     }
 
@@ -780,13 +788,43 @@ impl Index {
     /// table forever; the new model never reads them, but they still carry
     /// note embeddings on disk.
     pub fn prune_vectors_except(&self, model_key: &str) {
-        match self.conn.execute(
+        if let Err(err) = self.try_prune_vectors_except(model_key) {
+            eprintln!("旧模型向量清理失败: {err}");
+        }
+    }
+
+    /// Fallible variant: cleaning up an old model namespace is only safe when
+    /// the caller can report (and retry) a failed DELETE instead of assuming
+    /// the switch completed.
+    pub fn try_prune_vectors_except(&self, model_key: &str) -> rusqlite::Result<()> {
+        let changed = self.conn.execute(
             "DELETE FROM note_vectors WHERE model_key <> ?1",
             params![model_key],
-        ) {
-            Ok(changed) if changed > 0 => self.invalidate_ann(),
-            Ok(_) => {}
-            Err(err) => eprintln!("旧模型向量清理失败: {err}"),
+        )?;
+        if changed > 0 {
+            self.invalidate_ann();
+        }
+        Ok(())
+    }
+
+    /// Every `model_key` that currently has at least one stored vector. Used
+    /// to tell "never indexed" apart from "indexed with a different embedding
+    /// model / endpoint" (the latter must be surfaced as stale, not silently
+    /// treated as an empty index).
+    pub fn vector_models(&self) -> Vec<String> {
+        let result = (|| -> rusqlite::Result<Vec<String>> {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT DISTINCT model_key FROM note_vectors")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            Ok(rows.filter_map(Result::ok).collect())
+        })();
+        match result {
+            Ok(models) => models,
+            Err(err) => {
+                eprintln!("索引读取失败（向量模型）: {err}");
+                Vec::new()
+            }
         }
     }
 
@@ -804,7 +842,7 @@ impl Index {
         }
     }
 
-    fn try_put_vectors(
+    pub(crate) fn try_put_vectors(
         &self,
         rel: &str,
         model_key: &str,
@@ -837,24 +875,46 @@ impl Index {
 
     /// Removes one note's vector (for any model). Failures are logged and
     /// ignored.
-    pub fn remove_vector(&self, rel: &str) {
-        match self
-            .conn
-            .execute("DELETE FROM note_vectors WHERE path = ?1", params![rel])
-        {
-            Ok(changed) if changed > 0 => self.invalidate_ann(),
-            Ok(_) => {}
-            Err(e) => eprintln!("向量删除失败: {e}"),
+    pub fn remove_vector(&self, rel: &str) -> bool {
+        match self.try_remove_vector(rel) {
+            Ok(changed) => {
+                if changed > 0 {
+                    self.invalidate_ann();
+                }
+                true
+            }
+            Err(e) => {
+                eprintln!("向量删除失败: {e}");
+                false
+            }
         }
     }
 
+    /// Fallible variant used where the caller must count a failed delete as a
+    /// failure instead of assuming the stale vector went away.
+    pub fn try_remove_vector(&self, rel: &str) -> rusqlite::Result<usize> {
+        self.conn
+            .execute("DELETE FROM note_vectors WHERE path = ?1", params![rel])
+    }
+
     /// Empties the vector table; used when switching the data root.
-    pub fn clear_vectors(&self) {
-        match self.conn.execute("DELETE FROM note_vectors", []) {
-            Ok(changed) if changed > 0 => self.invalidate_ann(),
-            Ok(_) => {}
-            Err(e) => eprintln!("向量清空失败: {e}"),
+    pub fn clear_vectors(&self) -> bool {
+        match self.try_clear_vectors() {
+            Ok(changed) => {
+                if changed > 0 {
+                    self.invalidate_ann();
+                }
+                true
+            }
+            Err(e) => {
+                eprintln!("向量清空失败: {e}");
+                false
+            }
         }
+    }
+
+    pub fn try_clear_vectors(&self) -> rusqlite::Result<usize> {
+        self.conn.execute("DELETE FROM note_vectors", [])
     }
 
     /// Number of stored vectors for `model_key`. Read failures degrade to 0
@@ -912,27 +972,57 @@ impl Index {
     /// because `encrypted = 0` alone still matches that note. The condition
     /// mirrors WITHHELD_ROWS, so the vector table follows the same visibility
     /// promise as the note bodies.
-    pub fn prune_vectors(&self) {
-        match self.conn.execute(
+    pub fn prune_vectors(&self) -> bool {
+        match self.try_prune_vectors() {
+            Ok(changed) => {
+                if changed > 0 {
+                    self.invalidate_ann();
+                }
+                true
+            }
+            Err(e) => {
+                eprintln!("向量清理失败: {e}");
+                false
+            }
+        }
+    }
+
+    pub fn try_prune_vectors(&self) -> rusqlite::Result<usize> {
+        self.conn.execute(
             "DELETE FROM note_vectors WHERE path NOT IN \
              (SELECT path FROM notes WHERE encrypted = 0 AND secret = 0 AND category <> 'secret')",
             [],
-        ) {
-            Ok(changed) if changed > 0 => self.invalidate_ann(),
-            Ok(_) => {}
-            Err(e) => eprintln!("向量清理失败: {e}"),
-        }
+        )
     }
 
     /// Drops vectors for the given paths only when those notes are no longer
     /// eligible (deleted, encrypted, or filed as a secret). Semantic updates
     /// touch a handful of notes; a full-table prune on every save was both an
     /// O(N) DELETE and an unconditional ANN-cache reset.
-    pub fn prune_vectors_for(&self, paths: &[String]) {
+    pub fn prune_vectors_for(&self, paths: &[String]) -> bool {
         if paths.is_empty() {
-            return;
+            return true;
         }
-        let result = (|| -> rusqlite::Result<usize> {
+        let result = self.try_prune_vectors_for(paths);
+        match result {
+            Ok(changed) => {
+                if changed > 0 {
+                    self.invalidate_ann();
+                }
+                true
+            }
+            Err(err) => {
+                eprintln!("向量清理失败: {err}");
+                false
+            }
+        }
+    }
+
+    pub fn try_prune_vectors_for(&self, paths: &[String]) -> rusqlite::Result<usize> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        {
             let tx = self.conn.unchecked_transaction()?;
             let mut changed = 0usize;
             {
@@ -947,11 +1037,6 @@ impl Index {
             }
             tx.commit()?;
             Ok(changed)
-        })();
-        match result {
-            Ok(changed) if changed > 0 => self.invalidate_ann(),
-            Ok(_) => {}
-            Err(err) => eprintln!("向量清理失败: {err}"),
         }
     }
 
@@ -1157,6 +1242,31 @@ impl Index {
             &format!("SELECT {SELECT_COLUMNS} FROM notes n ORDER BY n.updated DESC, n.path ASC"),
             [],
         )
+    }
+
+    /// One page of scan candidate paths (most recently updated first), without
+    /// materializing every note body like `list_all().take(n)` did.
+    pub fn list_scan_paths(
+        &self,
+        limit: usize,
+        offset: usize,
+        include_secret: bool,
+    ) -> Vec<String> {
+        let result = (|| -> rusqlite::Result<Vec<String>> {
+            let mut stmt = self.conn.prepare(
+                "SELECT path FROM notes WHERE (?1 OR category <> 'secret') \
+                 ORDER BY updated DESC, path ASC LIMIT ?2 OFFSET ?3",
+            )?;
+            let rows = stmt.query_map(
+                params![include_secret, limit as i64, offset as i64],
+                |row| row.get::<_, String>(0),
+            )?;
+            Ok(rows.filter_map(Result::ok).collect())
+        })();
+        result.unwrap_or_else(|err| {
+            eprintln!("索引读取失败（巡检候选）: {err}");
+            Vec::new()
+        })
     }
 
     /// Notes created in `[from, to)`, newest first.

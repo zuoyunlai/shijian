@@ -206,14 +206,27 @@ impl Core {
         self.withheld_search_cache.borrow_mut().clear();
         // One transaction for the whole rebuild: thousands of per-note
         // commits froze the panel for seconds under the global lock.
-        self.index.rebuild_all(&scan.rows);
+        if !self.index.rebuild_all(&scan.rows) {
+            // The transaction rolled back: the old index is still what list
+            // and search read. Do not prune vectors/caches as if it succeeded,
+            // and surface the failure through the health snapshot.
+            self.index_write_error = Some(
+                "索引重建失败（磁盘已满或索引被占用），搜索与列表可能仍是旧数据；请稍后重试。"
+                    .into(),
+            );
+            return;
+        }
+        self.index_write_error = None;
         // The old table content (including plaintext rows of notes deleted
         // while the app was closed) is gone from the main database; flush it
         // out of the WAL as well.
         self.index.checkpoint_truncate();
         self.acked.extend(scan.acked_from_disk);
         // Notes that vanished or became encrypted must not leave vectors behind.
-        self.index.prune_vectors();
+        if !self.index.prune_vectors() {
+            self.index_write_error =
+                Some("向量清理失败；语义检索可能返回旧数据，请重试重建索引。".into());
+        }
         // The unlocked search cache must match what is on disk.
         self.populate_decrypted();
     }
@@ -265,7 +278,7 @@ impl Core {
             })
             .collect();
         let (indexed, index_error) = match self.index.try_count_notes() {
-            Ok(count) => (count, None),
+            Ok(count) => (count, self.index_write_error.clone()),
             Err(err) => (0, Some(err.to_string())),
         };
         let preserved = skipped
@@ -305,7 +318,10 @@ impl Core {
                 total: 0,
                 readable: 0,
                 skipped: Vec::new(),
-                index_error: self.index.try_list(1).err().map(|err| err.to_string()),
+                index_error: self
+                    .index_write_error
+                    .clone()
+                    .or_else(|| self.index.try_list(1).err().map(|err| err.to_string())),
                 scan_error: Some("便签目录暂时无法读取（可能被占用，或网盘尚未挂载到本机）".into()),
                 undecryptable: 0,
             };
@@ -315,7 +331,10 @@ impl Core {
                 total: 0,
                 readable: 0,
                 skipped: Vec::new(),
-                index_error: self.index.try_list(1).err().map(|err| err.to_string()),
+                index_error: self
+                    .index_write_error
+                    .clone()
+                    .or_else(|| self.index.try_list(1).err().map(|err| err.to_string())),
                 scan_error: Some("便签目录不存在（可能尚未挂载或被移动）；列表显示上次缓存".into()),
                 undecryptable: 0,
             };
@@ -351,7 +370,10 @@ impl Core {
                 .collect(),
             // Cheap probe: the index is a cache, so a read failure means
             // "rebuild me", not "the user's notes are gone".
-            index_error: self.index.try_list(1).err().map(|err| err.to_string()),
+            index_error: self
+                .index_write_error
+                .clone()
+                .or_else(|| self.index.try_list(1).err().map(|err| err.to_string())),
             scan_error: None,
             undecryptable,
         }
@@ -426,6 +448,7 @@ impl Core {
                     }
                     self.acked.remove(rel);
                     self.decrypted.remove(rel);
+                    self.decrypted_hashes.remove(rel);
                     self.withheld_search_cache.borrow_mut().remove(rel);
                 }
             }
@@ -570,14 +593,18 @@ impl Core {
     pub(super) fn cache_decrypted(&mut self, rel: &str, note: &Note) {
         if !note.encrypted {
             self.decrypted.remove(rel);
+            self.decrypted_hashes.remove(rel);
             return;
         }
         match self.decrypt_note_body(note) {
             Ok(text) => {
+                let hash = content_hash(text.as_str());
                 self.decrypted.insert(rel.to_owned(), text);
+                self.decrypted_hashes.insert(rel.to_owned(), hash);
             }
             Err(_) => {
                 self.decrypted.remove(rel);
+                self.decrypted_hashes.remove(rel);
             }
         }
     }
@@ -616,6 +643,7 @@ impl Core {
     /// ciphertext falls back to its file, which is the truth.
     pub(super) fn populate_decrypted(&mut self) {
         self.decrypted.clear();
+        self.decrypted_hashes.clear();
         if !self.vault.is_unlocked() {
             return;
         }
@@ -634,7 +662,9 @@ impl Core {
             };
             match self.decrypt_note_body(&note) {
                 Ok(text) => {
-                    self.decrypted.insert(rel_path, text);
+                    let hash = content_hash(text.as_str());
+                    self.decrypted.insert(rel_path.clone(), text);
+                    self.decrypted_hashes.insert(rel_path, hash);
                 }
                 Err(_) => self.cache_decrypted_from_disk(&rel_path),
             }
@@ -663,7 +693,12 @@ impl Core {
             });
         }
         for (other_rel, body) in &self.decrypted {
-            if other_rel == rel || content_hash(body) != hash {
+            let _ = body;
+            let same_hash = self
+                .decrypted_hashes
+                .get(other_rel)
+                .is_some_and(|cached| cached == hash);
+            if other_rel == rel || !same_hash {
                 continue;
             }
             if let Ok(other) = self.store.load(other_rel) {

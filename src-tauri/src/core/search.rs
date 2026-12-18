@@ -83,7 +83,11 @@ impl Core {
         // An empty query used to run two full-table queries and then throw the
         // results away. The list view already exists; a blank search box should
         // cost nothing.
-        if q.trim().is_empty() || limit == 0 {
+        // Normalize the query the same way indexed bodies are normalized
+        // (`normalize_body` collapses whitespace): otherwise "hello  world" or
+        // "hello " has no chance to match the folded FTS text.
+        let normalized = q.split_whitespace().collect::<Vec<_>>().join(" ");
+        if normalized.is_empty() || limit == 0 {
             return Vec::new();
         }
         // Matching comes from the index (encrypted bodies are masked there, so
@@ -93,13 +97,13 @@ impl Core {
         let mut seen: HashSet<String> = HashSet::new();
         let mut records: Vec<NoteRecord> = self
             .index
-            .search(q, limit)
+            .search(&normalized, limit)
             .into_iter()
             .filter_map(|indexed| self.indexed_record(indexed))
             .filter(|record| seen.insert(record.rel_path.clone()))
             .collect();
 
-        let needle = q.to_lowercase();
+        let needle = normalized.to_lowercase();
         if !needle.is_empty() && !self.decrypted.is_empty() {
             for (rel, body) in &self.decrypted {
                 if !seen.insert(rel.clone()) {

@@ -17,6 +17,13 @@
 use clipboard_win::formats::CF_UNICODETEXT;
 use clipboard_win::raw;
 
+/// Monotonic counter incremented by Windows whenever the clipboard content
+/// changes. Used to tell "still our secret" from "the user copied something
+/// else" without relying on a possibly-failing read.
+pub fn sequence_number() -> u32 {
+    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
+
 /// `CanIncludeInClipboardHistory`: 0 = keep out of the clipboard history.
 const CAN_INCLUDE_IN_HISTORY: &str = "CanIncludeInClipboardHistory";
 /// `CanUploadToCloudClipboard`: 0 = keep out of the cloud clipboard.

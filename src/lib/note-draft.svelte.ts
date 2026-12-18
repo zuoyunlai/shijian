@@ -140,12 +140,17 @@ export class NoteDraft {
     // conflict bar and could revert the just-saved buffer. Re-check after the
     // save lands, when the record has been refreshed with the returned body.
     if (this.saving) return;
-    const incoming = this.#record().body;
+    const record = this.#record();
+    const incoming = record.body;
     if (incoming === this.saved) return;
     const hasPending = untrack(() => this.#hasPendingPatch());
     if (this.body === this.saved && !hasPending && !this.saving) {
       this.body = incoming;
       this.saved = incoming;
+      // The baseline fingerprint must follow the version we just adopted;
+      // otherwise the next edit would be sent with the old hash and the
+      // backend would reject it as "modified externally" forever.
+      this.#baseBodyHash = record.bodyHash ?? null;
       this.externalBody = null;
       this.#onBodyReplaced();
       return;
@@ -245,6 +250,10 @@ export class NoteDraft {
   /** Replace the body wholesale and save it through the same queue. */
   async write(next: string): Promise<boolean> {
     const record = this.#record();
+    // Remember what the editor showed before this write: the user may keep
+    // typing while the IPC save is in flight, and that newer text must not be
+    // overwritten by the reply.
+    const previousBody = this.body;
     const run = this.#queue.then(async () => {
       this.saving = true;
       const previousSaved = this.saved;
@@ -262,10 +271,12 @@ export class NoteDraft {
         }
         this.saveFailed = false;
         this.#lastAttemptedBody = null;
-        this.body = result.record.body;
         this.saved = result.record.body;
         this.#baseBodyHash = result.record.bodyHash ?? null;
-        this.#onBodyReplaced();
+        if (this.body === previousBody) {
+          this.body = result.record.body;
+          this.#onBodyReplaced();
+        }
         // A wholesale write is still a save: the container mirrors the returned
         // record so it does not later mistake its own write for an external edit.
         this.#onSaved(result, {});
@@ -281,10 +292,14 @@ export class NoteDraft {
   /**
    * Adopt the external version. It is written explicitly: a local autosave may
    * already have won the race while the conflict bar was showing.
+   *
+   * The baseline fingerprint is refreshed from the record that carried the
+   * external version before flushing — otherwise the write is rejected by the
+   * optimistic-concurrency check because it still carries the old hash.
    */
-  async acceptExternal(): Promise<void> {
+  async acceptExternal(): Promise<boolean> {
     const incoming = this.externalBody;
-    if (incoming === null) return;
+    if (incoming === null) return true;
     this.#clearTimer();
     this.resolvingExternal = true;
     try {
@@ -295,34 +310,83 @@ export class NoteDraft {
       this.saved = incoming;
       this.externalBody = null;
       this.saveFailed = false;
+      this.#baseBodyHash = this.#record().bodyHash ?? null;
       this.#onBodyReplaced();
-      await this.flush(true);
+      const ok = await this.flush(true);
+      if (!ok) {
+        // Keep the conflict visible so the user can retry; do not leave a
+        // silently failed state.
+        this.externalBody = incoming;
+      }
+      return ok;
     } finally {
       this.resolvingExternal = false;
     }
   }
 
   /** Keep the local version on disk, replacing the external one. */
-  async keepLocalOverExternal(): Promise<void> {
+  async keepLocalOverExternal(): Promise<boolean> {
     this.resolvingExternal = true;
     try {
+      this.#clearTimer();
+      // An explicit "keep mine" decision is an overwrite of the version that
+      // is currently on disk. Use that version's fingerprint as the baseline
+      // (the backend then accepts the write as conflict-free) instead of the
+      // stale hash captured when the editor was opened.
+      const record = this.#record();
+      this.#baseBodyHash = record.bodyHash ?? null;
       this.externalBody = null;
-      await this.flush(true);
+      this.saveFailed = false;
+      const ok = await this.flush(true);
+      if (!ok && record.body !== this.body) {
+        this.externalBody = record.body;
+      }
+      return ok;
     } finally {
       this.resolvingExternal = false;
     }
   }
 
   /** Keep the local text as a new note, then take the external version here. */
-  async saveLocalAsCopy(): Promise<void> {
+  async saveLocalAsCopy(): Promise<boolean> {
     const draft = this.body;
-    await this.acceptExternal();
-    await createNote(draft);
+    const adopted = await this.acceptExternal();
+    if (!adopted) return false;
+    const created = await createNote(draft);
+    return created !== null;
+  }
+
+  /**
+   * Save until the buffer is stable (no unsaved body or pending metadata), not
+   * just once. Used by every path that is about to unmount the editor or
+   * change which note it edits: typing during a slow save must be flushed too.
+   */
+  async drain(maxRounds = 50): Promise<boolean> {
+    for (let round = 0; round < maxRounds; round += 1) {
+      this.#clearTimer();
+      if (this.externalBody !== null) return false;
+      const hasExtra = untrack(() => this.#hasPendingPatch());
+      // A failed save with no newer edit and no pending metadata must not spin.
+      if (
+        this.saveFailed &&
+        this.#lastAttemptedBody !== null &&
+        this.body === this.#lastAttemptedBody &&
+        this.body === this.saved &&
+        !hasExtra
+      ) {
+        return false;
+      }
+      if (this.body === this.saved && !hasExtra) return true;
+      const ok = await this.flush();
+      if (!ok) return false;
+      if (this.body === this.saved && !untrack(() => this.#hasPendingPatch())) return true;
+    }
+    return this.body === this.saved && untrack(() => !this.#hasPendingPatch());
   }
 
   /** Flush, then trash the note if it ended up blank and metadata-free. */
   async flushAndDiscard(): Promise<boolean> {
-    const ok = await this.flush();
+    const ok = await this.drain();
     if (!ok) return false;
     if (this.body.trim() !== "" || !this.#canDiscard()) return true;
     await discardEmptyNote(this.#record().relPath);

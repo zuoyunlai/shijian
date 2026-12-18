@@ -22,6 +22,9 @@
 
   let record = $state<NoteRecord | null>(null);
   let error = $state<string | null>(null);
+  /** Error shown when the shell refuses to retarget because the old editor could not flush. */
+  let retargetError = $state<string | null>(null);
+  let editorApi = $state<{ drain: () => Promise<boolean> } | null>(null);
   /** Monotonic load generation: only the latest in-flight request may write. */
   let loadSeq = 0;
 
@@ -50,9 +53,23 @@
     }
   }
 
-  /** Loading a different note: the mounted editor flushes on teardown. */
+  /**
+   * Loading a different note: ask the mounted editor to save until its buffer
+   * is stable first. Destroying it and relying on `onDestroy` would silently
+   * lose the text whenever the final flush fails (unresolved conflict, disk
+   * error), because nobody can await an unmount hook.
+   */
   async function retarget(relPath: string): Promise<void> {
     if (record?.relPath === relPath) return;
+    if (editorApi) {
+      const ok = await editorApi.drain();
+      if (!ok) {
+        retargetError = t("workWindow.saveBlocked");
+        return;
+      }
+      editorApi = null;
+    }
+    retargetError = null;
     await load(relPath);
   }
 
@@ -125,9 +142,13 @@
 <!-- The editor draws its own frame and title strip; the shell only draws one
      while there is nothing to edit. -->
 {#if editable && record}
+  {#if retargetError}
+    <div class="retarget-error" role="alert">{retargetError}</div>
+  {/if}
   {#key record.relPath}
     <WorkEditor
       {record}
+      onready={(api) => (editorApi = api)}
       onrecord={(next) => {
         if (record?.relPath === next.relPath) record = next;
       }}
@@ -155,6 +176,19 @@
 {/if}
 
 <style>
+  .retarget-error {
+    position: absolute;
+    z-index: 5;
+    top: 44px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: 80%;
+    padding: 6px 12px;
+    border-radius: 8px;
+    background: var(--danger-bg, #7f1d1d);
+    color: var(--danger-fg, #fff);
+    font-size: 12px;
+  }
   .shell {
     display: flex;
     flex-direction: column;

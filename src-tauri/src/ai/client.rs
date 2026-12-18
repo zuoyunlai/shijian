@@ -451,8 +451,14 @@ fn prepare_request(
     if stream {
         body["stream"] = serde_json::json!(true);
     }
-    let mut request =
-        super::http::with_timeout(client.post(endpoint(params.base_url)).json(&body), timeout);
+    let mut request = client.post(endpoint(params.base_url)).json(&body);
+    if !stream {
+        // Non-streaming responses are read in full under one total deadline.
+        // Streaming uses a per-chunk idle timeout in `chat_stream` instead:
+        // reqwest's request timeout covers the whole response body, so a long
+        // but healthy stream would otherwise be cut off at 60s/150s.
+        request = super::http::with_timeout(request, timeout);
+    }
     if let Some(key) = params.api_key {
         request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"));
     }
@@ -493,9 +499,17 @@ pub async fn chat_stream(
     cancel: &AtomicBool,
     mut on_delta: impl FnMut(&str),
 ) -> Result<ChatReply, AiError> {
-    let mut response = prepare_request(&params, true)?
-        .send()
+    // Bound only the wait for response headers in streaming mode; the body is
+    // governed by the idle timeout in the read loop below.
+    let searching = params.tools.is_some() || !params.extra_body.is_empty();
+    let header_timeout = Duration::from_secs(if searching {
+        WEB_TIMEOUT_SECS
+    } else {
+        TIMEOUT_SECS
+    });
+    let mut response = tokio::time::timeout(header_timeout, prepare_request(&params, true)?.send())
         .await
+        .map_err(|_| AiError::Timeout)?
         .map_err(map_request_error)?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
@@ -565,8 +579,10 @@ pub async fn chat_stream(
             )));
         }
         buffer.extend_from_slice(&chunk);
-        // 兼容 CRLF / CR 换行：统一成 LF 后再找 \n\n 事件分隔。
-        normalize_line_endings(&mut buffer);
+        // 兼容 CRLF / CR 换行：统一成 LF 后再找 \n\n 事件分隔。末尾单独的
+        // `\r` 先保留，等下一块看它是否紧跟 `\n`；否则跨块的 CRLF 会被归一成
+        // `\n` + `\n`（人为制造事件分隔，劈裂一个多行 data 事件）。
+        normalize_line_endings_partial(&mut buffer);
         // 消费所有完整事件（以 \n\n 结尾）。
         while let Some(sep) = buffer.windows(2).position(|w| w == b"\n\n") {
             // sep 之前的字节已全部到达（分隔符都到了，前面不可能缺字节），
@@ -594,6 +610,7 @@ pub async fn chat_stream(
     // 流正常结束但缓冲区还残留一个没有尾部空行的事件：部分实现不发最后的
     // \n\n，补解析一次避免丢正文（仅限未取消、未收到 [DONE] 的情况）。
     if !done && !cancelled && !buffer.is_empty() {
+        normalize_line_endings(&mut buffer);
         let tail = String::from_utf8_lossy(&buffer).into_owned();
         let event = tail.trim_end_matches(&['\n', '\r'][..]);
         if !event.trim().is_empty() {
@@ -645,6 +662,35 @@ fn normalize_line_endings(buffer: &mut Vec<u8>) {
                 i += 1;
             }
         }
+    }
+    *buffer = out;
+}
+
+/// Like [`normalize_line_endings`], but leaves a single trailing `\r` intact so
+/// a CRLF split across two chunks is still recognised as one line break.
+fn normalize_line_endings_partial(buffer: &mut Vec<u8>) {
+    let trailing_cr = buffer.last() == Some(&b'\r');
+    let end = buffer.len() - usize::from(trailing_cr);
+    let mut out = Vec::with_capacity(buffer.len());
+    let mut i = 0;
+    while i < end {
+        match buffer[i] {
+            b'\r' => {
+                out.push(b'\n');
+                if i + 1 < end && buffer[i + 1] == b'\n' {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    if trailing_cr {
+        out.push(b'\r');
     }
     *buffer = out;
 }

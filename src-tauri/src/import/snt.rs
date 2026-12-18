@@ -208,7 +208,13 @@ fn integrity_ok(copy: &Path) -> bool {
 }
 
 /// Copies the database into a consistent snapshot, then reads every live note.
-fn read_notes(db: &Path) -> Result<Vec<SourceNote>> {
+///
+/// A malformed row (BLOB text, non-text timestamp, …) is reported by its
+/// 1-based source position and skipped; it no longer aborts the whole import.
+/// Parsed source rows (1-based position, note) plus rows that could not be read.
+type NotesRead = (Vec<(usize, SourceNote)>, Vec<SntFailure>);
+
+fn read_notes(db: &Path) -> Result<NotesRead> {
     let dir = TempDir::new()?;
     let copy = snapshot(db, &dir)?;
 
@@ -218,20 +224,53 @@ fn read_notes(db: &Path) -> Result<Vec<SourceNote>> {
         .prepare("SELECT Id, Text, Theme, CreatedAt, UpdatedAt FROM Note WHERE DeletedAt IS NULL")
         .context("便笺数据库的表结构不是预期的那种（版本可能变了）")?;
     let rows = stmt.query_map([], |row| {
+        // Read each column as a dynamic Value so a BLOB/number in a text
+        // column degrades to a best-effort string instead of an error.
+        let text_of = |value: rusqlite::types::Value| match value {
+            rusqlite::types::Value::Text(text) => text,
+            rusqlite::types::Value::Blob(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            rusqlite::types::Value::Null => String::new(),
+            other => match other {
+                rusqlite::types::Value::Integer(value) => value.to_string(),
+                rusqlite::types::Value::Real(value) => value.to_string(),
+                _ => String::new(),
+            },
+        };
+        let ticks_of = |value: rusqlite::types::Value| match value {
+            rusqlite::types::Value::Integer(ticks) => ticks,
+            rusqlite::types::Value::Real(ticks) => ticks as i64,
+            rusqlite::types::Value::Text(text) => text.trim().parse().unwrap_or(0),
+            _ => 0,
+        };
+        let id = text_of(row.get::<_, rusqlite::types::Value>(0)?);
+        let text = text_of(row.get::<_, rusqlite::types::Value>(1)?);
+        let theme = match row.get::<_, rusqlite::types::Value>(2)? {
+            rusqlite::types::Value::Text(theme) if !theme.is_empty() => Some(theme),
+            _ => None,
+        };
+        let created_ticks = ticks_of(row.get::<_, rusqlite::types::Value>(3)?);
+        let updated_ticks = ticks_of(row.get::<_, rusqlite::types::Value>(4)?);
         Ok(SourceNote {
-            id: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
-            text: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-            theme: row.get::<_, Option<String>>(2)?,
-            created_ticks: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
-            updated_ticks: row.get::<_, Option<i64>>(4)?.unwrap_or(0),
+            id,
+            text,
+            theme,
+            created_ticks,
+            updated_ticks,
         })
     })?;
 
     let mut notes = Vec::new();
-    for row in rows {
-        notes.push(row.context("读取便笺行失败")?);
+    let mut failures = Vec::new();
+    for (offset, row) in rows.enumerate() {
+        match row {
+            Ok(note) => notes.push((offset + 1, note)),
+            Err(err) => failures.push(SntFailure {
+                index: offset + 1,
+                reason: err.to_string(),
+            }),
+        }
     }
-    Ok(notes)
+    Ok((notes, failures))
 }
 
 /// .NET ticks to a local RFC3339 timestamp; `None` for clearly invalid values.
@@ -298,11 +337,14 @@ fn now_ticks() -> i64 {
 /// 关键点：无效时间戳绝不再用 `note_key(0, body)`——那会和旧库无 import_key 便笺
 /// 的回退键落在同一空间，导致同正文便签被误判重复而漏导入。
 fn import_key(source: &SourceNote, body: &str) -> String {
-    if valid_ticks(source.created_ticks) {
-        return note_key(source.created_ticks, body);
-    }
+    // A stable source-row identity is the best idempotency key: editing the
+    // body or re-syncing the source must not create another copy. Old imports
+    // stored the ticks|hash key, which `already_seen` still accepts.
     if !source.id.is_empty() {
         return format!("id:{}", source.id);
+    }
+    if valid_ticks(source.created_ticks) {
+        return note_key(source.created_ticks, body);
     }
     note_key(now_ticks(), body)
 }
@@ -311,6 +353,9 @@ fn import_key(source: &SourceNote, body: &str) -> String {
 /// 便签（旧库无 import_key 的便签已不再进入 seen，不会误判）。
 fn already_seen(seen: &HashSet<String>, source: &SourceNote, body: &str) -> bool {
     if seen.contains(&import_key(source, body)) {
+        return true;
+    }
+    if valid_ticks(source.created_ticks) && seen.contains(&note_key(source.created_ticks, body)) {
         return true;
     }
     !valid_ticks(source.created_ticks) && seen.contains(&note_key(0, body))
@@ -383,15 +428,22 @@ fn is_guid_bytes(bytes: &[u8]) -> bool {
 /// `import_key` and are intentionally **not** included: a hand-written library
 /// note must never block an SNT import of a same-body note (V10 — that
 /// collision is exactly what the old `note_key(0, body)` fallback caused).
-fn existing_keys(core: &Core) -> HashSet<String> {
-    let (loaded, _) = core.store.load_all();
+fn existing_keys(core: &Core) -> Result<HashSet<String>> {
+    let (loaded, skipped) = core.store.load_all();
+    if !skipped.is_empty() {
+        anyhow::bail!(
+            "有 {} 个已导入便笺暂时无法读取，无法确认是否重复；请稍后重试 / {} existing notes are unreadable; retry later",
+            skipped.len(),
+            skipped.len()
+        );
+    }
     let mut keys: HashSet<String> = HashSet::new();
     for item in loaded {
         if let Some(key) = &item.note.import_key {
             keys.insert(key.clone());
         }
     }
-    keys
+    Ok(keys)
 }
 
 fn has_url(text: &str) -> bool {
@@ -405,8 +457,9 @@ fn created_of(note: &SourceNote) -> Option<String> {
 /// Reports what an import would do, without writing anything.
 pub fn probe(core: &Core, db: Option<&Path>) -> Result<SntProbe> {
     let path = resolve(db)?;
-    let notes = read_notes(&path)?;
-    let seen = existing_keys(core);
+    let (rows, _) = read_notes(&path)?;
+    let notes: Vec<&SourceNote> = rows.iter().map(|(_, note)| note).collect();
+    let seen = existing_keys(core)?;
     let already_imported = notes
         .iter()
         .filter(|note| {
@@ -433,11 +486,12 @@ pub fn probe(core: &Core, db: Option<&Path>) -> Result<SntProbe> {
 /// Imports the source notes, skipping empties and anything already present.
 pub fn import(core: &mut Core, db: Option<&Path>) -> Result<SntImportReport> {
     let path = resolve(db)?;
-    let notes = read_notes(&path)?;
-    let mut seen = existing_keys(core);
+    let (notes, row_failures) = read_notes(&path)?;
+    let mut seen = existing_keys(core)?;
     let mut report = SntImportReport::default();
+    report.failed.extend(row_failures);
 
-    for (offset, source) in notes.iter().enumerate() {
+    for (row_index, source) in notes.iter() {
         let body = imported_body(&source.text);
         if body.trim().is_empty() {
             report.skipped_empty += 1;
@@ -452,7 +506,6 @@ pub fn import(core: &mut Core, db: Option<&Path>) -> Result<SntImportReport> {
             report.skipped_duplicate += 1;
             continue;
         }
-        seen.insert(key.clone());
 
         let updated = ticks_to_rfc3339(source.updated_ticks).unwrap_or_else(|| created.clone());
         let note = Note {
@@ -463,7 +516,7 @@ pub fn import(core: &mut Core, db: Option<&Path>) -> Result<SntImportReport> {
             color: theme_color(source.theme.as_deref()),
             // The key travels with the note, so a second import recognises it
             // even after the body was encrypted.
-            import_key: Some(key),
+            import_key: Some(key.clone()),
             body,
             ..Default::default()
         };
@@ -471,6 +524,10 @@ pub fn import(core: &mut Core, db: Option<&Path>) -> Result<SntImportReport> {
 
         match core.import_note(note) {
             Ok(_) => {
+                // Only mark as seen after the write succeeded: a failed row
+                // must not cause a later row with the same key to be treated
+                // as a duplicate.
+                seen.insert(key);
                 report.imported += 1;
                 if is_secret {
                     report.detected_secrets += 1;
@@ -478,7 +535,7 @@ pub fn import(core: &mut Core, db: Option<&Path>) -> Result<SntImportReport> {
             }
             // One bad note must not abort the batch, but it must be counted.
             Err(err) => report.failed.push(SntFailure {
-                index: offset + 1,
+                index: *row_index,
                 reason: err.to_string(),
             }),
         }
@@ -626,7 +683,8 @@ mod tests {
             "the write must still be in the wal"
         );
 
-        let notes = read_notes(&db).unwrap();
+        let (notes, _) = read_notes(&db).unwrap();
+        let notes: Vec<SourceNote> = notes.into_iter().map(|(_, note)| note).collect();
         assert_eq!(notes.len(), 1, "{} read", notes.len());
         assert_eq!(notes[0].text, "only in wal");
         drop(conn);

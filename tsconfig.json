@@ -1,6 +1,6 @@
 {
   "extends": "$app/tsconfig",
-  "include": ["src", "vitest.config.ts"],
+  "include": ["src", "vitest.config.ts", "e2e", "playwright.config.ts"],
   "exclude": ["node_modules", "build", "src-tauri", ".svelte-kit"],
   "compilerOptions": {
     "allowJs": true,

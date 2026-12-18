@@ -1,8 +1,8 @@
 import { defineConfig } from "@playwright/test";
 
-const channel =
-  process.env.PLAYWRIGHT_CHANNEL ??
-  (process.platform === "win32" ? "chrome" : undefined);
+// Use the Playwright-managed Chromium by default (the CI installs only that);
+// set PLAYWRIGHT_CHANNEL=chrome to opt into a system Chrome explicitly.
+const channel = process.env.PLAYWRIGHT_CHANNEL || undefined;
 
 export default defineConfig({
   testDir: "./e2e",

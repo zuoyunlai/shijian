@@ -51,6 +51,12 @@ const PATTERNS: Array<[string, string]> = [
   ["加密便签标识无效", "error.badNoteId"],
   ["该便签内容为空", "error.emptyNote"],
   ["便签过长", "error.noteTooLong"],
+  ["便签在打开后已被外部修改", "error.staleNote"],
+  ["该操作只能在主面板执行", "error.mainOnly"],
+  ["设置文件损坏且无法恢复数据目录", "error.settingsCorrupt"],
+  ["设置文件这次没能读出来", "error.settingsUnreadable"],
+  ["嵌入配置已变更", "error.embeddingChanged"],
+  ["工作窗只能保存当前便签", "error.workWindowOnly"],
 ];
 
 /**
