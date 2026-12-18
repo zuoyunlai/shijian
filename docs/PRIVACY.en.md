@@ -4,7 +4,7 @@
 **Last updated: December 15, 2026**
 **Applies to: Shijian desktop application version 0.8.0 and later**
 **Developer: zuoyunlai (individual developer)**
-**Contact email: [Please fill in contact email]**
+**Contact email: zuoyunlai@outlook.com**
 
 [中文版](隐私协议-拾笺.md)
 
@@ -165,5 +165,5 @@ We may update this policy due to feature changes or legal requirements. Updated 
 For any questions, comments, or complaints about this privacy policy or Shijian's data handling:
 
 - **Developer:** zuoyunlai
-- **Email:** [Please fill in contact email]
+- **Email:** zuoyunlai@outlook.com
 - **Project / Issue tracker:** https://github.com/zuoyunlai/shijian/issues
