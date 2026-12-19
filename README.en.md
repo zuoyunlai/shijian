@@ -17,18 +17,24 @@ The current version is **0.9** — see the [CHANGELOG](CHANGELOG.md) for the ver
 
 ## Download
 
-Grab the installer for your platform from [Releases](https://github.com/zuoyunlai/shijian/releases/latest):
+On Windows 10/11, install from Microsoft Store:
+[Shijian (拾笺)](https://apps.microsoft.com/detail/xp8kl58b32rrzs).
+The Store package carries a trusted code signature and is updated by the Store.
+
+For other platforms, or if you prefer an offline installer, grab the installer for your platform
+from [Releases](https://github.com/zuoyunlai/shijian/releases/latest):
 
 | Platform | Installer |
 |----------|-----------|
-| Windows 10/11 (x64) | `shijian_<version>_x64-setup.exe` |
+| Windows 10/11 (x64) | [Microsoft Store](https://apps.microsoft.com/detail/xp8kl58b32rrzs) / `shijian_<version>_x64-setup.exe` |
 | macOS (universal: Intel and Apple Silicon) | `shijian_<version>_universal.dmg` |
 | Linux (amd64) | `shijian_<version>_amd64.deb` / `shijian_<version>_amd64.AppImage` |
 
 > The version in the file name changes with each release; trust whatever the Releases page lists.
 
-- The Windows installer is not code-signed, so SmartScreen may warn about an unknown publisher:
-  choose **More info** → **Run anyway**.
+- The Microsoft Store build is code-signed. The Windows installer downloaded directly from Releases
+  is not code-signed, so SmartScreen may warn about an unknown publisher: choose **More info** →
+  **Run anyway**.
 - The macOS build is unsigned; right-click → **Open** the first time.
 - On Linux, prefer an X11 session. Under Wayland, edge snapping and global hotkeys are limited.
 

@@ -14,17 +14,21 @@
 
 ## 下载
 
-在 [Releases](https://github.com/zuoyunlai/shijian/releases/latest) 页面下载对应平台的安装包：
+Windows 10/11 推荐从 Microsoft Store 安装：[拾笺（Shijian）](https://apps.microsoft.com/detail/xp8kl58b32rrzs)。
+商店版安装包带受信任的代码签名，并由商店负责后续更新。
+
+其他平台或需要离线安装包时，在 [Releases](https://github.com/zuoyunlai/shijian/releases/latest) 页面下载对应平台的安装包：
 
 | 平台 | 安装包 |
 |------|--------|
-| Windows 10/11（x64） | `shijian_<版本>_x64-setup.exe` |
+| Windows 10/11（x64） | [Microsoft Store](https://apps.microsoft.com/detail/xp8kl58b32rrzs) / `shijian_<版本>_x64-setup.exe` |
 | macOS（Intel 与 Apple Silicon 通用） | `shijian_<版本>_universal.dmg` |
 | Linux（amd64） | `shijian_<版本>_amd64.deb` / `shijian_<版本>_amd64.AppImage` |
 
 > 文件名中的版本号随发布变化，以 Releases 页面实际列出的文件为准。
 
-- Windows 安装包未做代码签名，SmartScreen 可能提示“未知发布者”：点「更多信息」→「仍要运行」
+- Microsoft Store 版本已做代码签名；从 Releases 直接下载的 Windows 安装包未做代码签名，
+  SmartScreen 可能提示“未知发布者”：点「更多信息」→「仍要运行」
 - macOS 安装包未签名，首次打开需右键 → 打开
 - Linux 建议 X11 会话（Wayland 下贴边与全局热键受限）
 
