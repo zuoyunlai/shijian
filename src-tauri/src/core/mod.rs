@@ -35,6 +35,7 @@ mod vault_ops;
 
 pub use history::{NoteVersion, NoteVersionContent};
 pub use inbox::{INBOX_STABLE_AGE, InboxImportReport, LanCapture};
+pub(crate) use indexing::RebuildScan;
 pub use review::ReviewDigest;
 
 #[cfg(test)]
@@ -298,6 +299,11 @@ pub struct Core {
     /// Last full-rebuild write error (disk full / SQLite busy). Surfaced in
     /// `ScanHealthDto.index_error` instead of pretending the index is healthy.
     index_write_error: Option<String>,
+    /// Bumped whenever a note file or index row is written. A rebuild that
+    /// scans the notes directory outside the core lock compares this before
+    /// swapping its rows in, so a save that landed mid-scan is never
+    /// overwritten by a stale snapshot.
+    write_epoch: u64,
     /// Lazy lowercased text of unencrypted secret notes for keyword search.
     /// Cleared on lock, rebuild and root switch; a changed note drops its entry.
     withheld_search_cache: RefCell<HashMap<String, WithheldSearchText>>,

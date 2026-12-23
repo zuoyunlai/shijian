@@ -25,6 +25,14 @@ const MIN_PASSWORD_LEN: usize = 8;
 /// How long sensitive clipboard content survives unchanged.
 const CLIPBOARD_CLEAR_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Note files read per chunk while a manual rebuild scans outside the global
+/// core lock. Yielding between chunks lets the panel, watcher and autosave
+/// acquire the lock during a large library scan.
+const REBUILD_CHUNK_ROWS: usize = 200;
+
+/// How many times a chunked rebuild restarts when a write landed mid-scan.
+const REBUILD_ATTEMPTS: usize = 2;
+
 fn to_message(err: anyhow::Error) -> String {
     // `err.to_string()` prints only the outermost anyhow context, which is
     // why a failed trash move surfaced as just `trash note notes/…md` with no
@@ -1062,11 +1070,48 @@ pub async fn rebuild_index(
     window: tauri::WebviewWindow,
 ) -> Result<ScanHealthDto, String> {
     require_main(&window)?;
-    // Reads every note file from disk.
+    // Reads every note file from disk, in chunks, with the core lock released
+    // between chunks. A save/delete that lands mid-scan bumps the write epoch;
+    // the scan is then retried (or dropped) instead of overwriting newer rows.
     Ok(run_blocking(app, |state| {
-        let mut core = crate::lock(&state.core);
-        core.rebuild_index();
-        core.health_snapshot()
+        for _ in 0..REBUILD_ATTEMPTS {
+            let (store, root, epoch) = {
+                let core = crate::lock(&state.core);
+                if !core.can_rebuild(true) {
+                    return core.health_snapshot();
+                }
+                (
+                    core.store.clone(),
+                    core.store.root().to_path_buf(),
+                    core.write_epoch(),
+                )
+            };
+            let mut scan = crate::core::RebuildScan::new();
+            for chunk in store.note_files().chunks(REBUILD_CHUNK_ROWS) {
+                for rel in chunk {
+                    match store.load_for_scan(rel) {
+                        Ok(loaded) => scan.push_loaded(loaded),
+                        Err(skipped) => scan.push_skipped(skipped),
+                    }
+                }
+                std::thread::yield_now();
+            }
+            let mut core = crate::lock(&state.core);
+            if core.store.root() != root.as_path() || !core.can_rebuild(true) {
+                // The data root changed or vanished while scanning; keep the
+                // index that belongs to the current root.
+                return core.health_snapshot();
+            }
+            if core.write_epoch() != epoch {
+                // A write landed during the scan; retry so its newer row is
+                // not replaced by the snapshot we just read.
+                drop(core);
+                continue;
+            }
+            core.finish_rebuild_scan(scan, true);
+            return core.health_snapshot();
+        }
+        crate::lock(&state.core).health_snapshot()
     })
     .await)
 }

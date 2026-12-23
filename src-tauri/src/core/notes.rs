@@ -185,6 +185,7 @@ impl Core {
             filename_template: DEFAULT_FILENAME_TEMPLATE.to_string(),
             skipped: std::collections::BTreeMap::new(),
             index_write_error: None,
+            write_epoch: 0,
             withheld_search_cache: RefCell::new(HashMap::new()),
         };
         // Rows written by an older version can still hold the plaintext of

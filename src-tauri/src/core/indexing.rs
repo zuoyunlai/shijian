@@ -10,7 +10,7 @@ pub(crate) struct RebuildScan {
 }
 
 impl RebuildScan {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             skipped: Vec::new(),
             loaded_paths: HashSet::new(),
@@ -19,11 +19,11 @@ impl RebuildScan {
         }
     }
 
-    fn push_skipped(&mut self, file: crate::store::SkippedFile) {
+    pub(crate) fn push_skipped(&mut self, file: crate::store::SkippedFile) {
         self.skipped.push(file);
     }
 
-    fn push_loaded(&mut self, loaded: crate::store::LoadedNote) {
+    pub(crate) fn push_loaded(&mut self, loaded: crate::store::LoadedNote) {
         let crate::store::LoadedNote { rel_path, mut note } = loaded;
         self.loaded_paths.insert(rel_path.clone());
         if note.duplicate_ack {
@@ -104,10 +104,27 @@ impl Core {
         for loaded_note in loaded {
             scan.push_loaded(loaded_note);
         }
+        self.finish_rebuild_scan(scan, preserve_unreadable);
+    }
+
+    /// Finishes a scan collected outside the core lock: keeps rows for files
+    /// that became unreadable and swaps the result into the index.
+    pub(crate) fn finish_rebuild_scan(&mut self, mut scan: RebuildScan, preserve_unreadable: bool) {
         if preserve_unreadable && !scan.skipped.is_empty() {
             self.preserve_skipped_rows(&mut scan);
         }
         self.apply_rebuild_scan(scan);
+    }
+
+    /// Monotonic write counter. An off-lock rebuild compares it before
+    /// swapping its rows in so a save that landed mid-scan is never
+    /// overwritten by a stale snapshot.
+    pub(crate) fn write_epoch(&self) -> u64 {
+        self.write_epoch
+    }
+
+    fn bump_write_epoch(&mut self) {
+        self.write_epoch = self.write_epoch.wrapping_add(1);
     }
 
     /// Guards shared by every rebuild entry point: never replace the index
@@ -418,6 +435,7 @@ impl Core {
     }
 
     fn reconcile_one(&mut self, rel: &str) {
+        self.bump_write_epoch();
         let path = self.store.abs_path(rel);
         match self.store.load(rel) {
             Ok(note) => {
@@ -459,6 +477,7 @@ impl Core {
     /// Remembers an absolute path this process just wrote or moved, dropping
     /// stale entries so the map does not grow without bound.
     pub(super) fn record_write(&mut self, path: PathBuf) {
+        self.bump_write_epoch();
         self.prune_self_writes();
         // macOS/FSEvents reports a resolved path while we record ours as
         // constructed; storing the canonical form makes the two comparable.
@@ -495,6 +514,7 @@ impl Core {
     }
 
     pub(super) fn upsert(&mut self, rel: &str, note: &Note) {
+        self.bump_write_epoch();
         self.withheld_search_cache.borrow_mut().remove(rel);
         let category = effective_category(note).to_owned();
         let withheld = body_withheld(note, &category);

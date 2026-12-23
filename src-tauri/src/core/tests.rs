@@ -2988,6 +2988,62 @@ fn password_rotation_rekeys_notes_history_trash_and_attachments() {
     assert!(trash_file.is_file());
 }
 
+/// A rebuild that scans files in chunks (the lock is released between chunks
+/// in the command layer) must not lose rows, and must keep the previous row
+/// of a file that exists on disk but cannot be read this round.
+#[test]
+fn chunked_rebuild_keeps_every_row_and_preserves_unreadable() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let mut rels = Vec::new();
+    for i in 0..5 {
+        rels.push(c.create(Some(format!("note {i}")), None).unwrap().rel_path);
+    }
+    let broken = rels[2].clone();
+    // Same simulation as cold_start_keeps_rows_for_unreadable_files: the file
+    // exists but its bytes are not valid UTF-8.
+    std::fs::write(d.path().join(&broken), b"\xff\xfe\x00").unwrap();
+
+    let store = c.store.clone();
+    let mut scan = RebuildScan::new();
+    for chunk in store.note_files().chunks(2) {
+        for rel in chunk {
+            match store.load_for_scan(rel) {
+                Ok(loaded) => scan.push_loaded(loaded),
+                Err(skipped) => scan.push_skipped(skipped),
+            }
+        }
+    }
+    c.finish_rebuild_scan(scan, true);
+
+    let listed = c.list();
+    assert_eq!(listed.len(), 5, "chunked rebuild must keep every row");
+    let broken_row = listed.iter().find(|r| r.rel_path == broken).unwrap();
+    assert_eq!(broken_row.body, "note 2");
+    assert_eq!(c.health().skipped.len(), 1);
+}
+
+/// Off-lock rebuilds compare this counter before swapping in their rows; it
+/// must advance on every note write so a mid-scan save is never overwritten.
+#[test]
+fn write_epoch_advances_on_note_writes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let before = c.write_epoch();
+    let rec = c.create(Some("hello".into()), None).unwrap();
+    assert!(c.write_epoch() > before);
+    let after_create = c.write_epoch();
+    c.save(
+        &rec.rel_path,
+        NotePatch {
+            body: Some("changed".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(c.write_epoch() > after_create);
+}
+
 /// A crash after migrating some/all ciphertexts but before the new config is
 /// committed is healed on the next unlock with the old password: the journal
 /// yields the new VMK, the migration resumes idempotently, and the new config
