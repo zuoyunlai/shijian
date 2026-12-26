@@ -1301,7 +1301,7 @@ fn secret_notes_keep_no_body_in_the_index_and_stay_searchable() {
     assert_eq!(hash, format!("secret:{}", rec.rel_path));
     let fts_text: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM notes_fts WHERE path=?1 AND body <> ''",
+            "SELECT COUNT(*) FROM notes_fts WHERE path=?1 AND norm_body <> ''",
             [&rec.rel_path],
             |row| row.get(0),
         )
@@ -1331,13 +1331,13 @@ fn opening_clears_plaintext_an_older_index_kept_for_secret_rows() {
     // Rewind the index to what the previous version wrote: full plaintext.
     {
         let conn = rusqlite::Connection::open(&idx_path).unwrap();
+        // The FTS triggers reindex `norm_body` on update, so this also puts the
+        // token into the FTS index exactly like the old version's plaintext row.
         conn.execute(
             "UPDATE notes SET body=?1, norm_body=?1, content_hash='oldhash'",
             [token],
         )
         .unwrap();
-        conn.execute("UPDATE notes_fts SET body=?1", [token])
-            .unwrap();
     }
     // With `notes/` unreadable the rebuild bails out early, so only the upgrade
     // purge can remove those rows.
@@ -2663,9 +2663,9 @@ fn metadata_only_save_keeps_fts_row_in_place() {
     )
     .unwrap();
     let after_title = rowid(&rec.rel_path);
-    assert_ne!(
+    assert_eq!(
         after_title, before,
-        "a title change must refresh the FTS row"
+        "an update keeps the rowid; the FTS trigger reindexes in place"
     );
     assert_eq!(c.search_limited("new title", 10).len(), 1);
 
@@ -2685,12 +2685,16 @@ fn metadata_only_save_keeps_fts_row_in_place() {
         },
     )
     .unwrap();
-    assert_ne!(
+    assert_eq!(
         rowid(&rec.rel_path),
         after_title,
-        "a body change must refresh the FTS row"
+        "a body change reindexes in place through the FTS trigger"
     );
     assert_eq!(c.search_limited("changed", 10).len(), 1);
+    assert!(
+        c.search_limited("searchable", 10).is_empty(),
+        "the replaced body must not stay searchable"
+    );
 }
 
 #[test]

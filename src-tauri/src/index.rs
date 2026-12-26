@@ -15,7 +15,10 @@ struct AnnCache {
 }
 
 /// Schema is fixed by the plan; `notes_fts` uses the trigram tokenizer so that
-/// substring search works for both CJK and Latin text.
+/// substring search works for both CJK and Latin text. It is an FTS5
+/// external-content table over `notes` and indexes `norm_body` (the same
+/// normalized text the short-query LIKE branch searches — indexing the raw
+/// body made `png` match image notes while `pn` matched nothing).
 ///
 /// An encrypted note stores its ciphertext in `body_enc` (with `body_nonce`,
 /// `body_alg`, `body_aad`) and leaves `body`/`norm_body` empty: the index holds
@@ -36,7 +39,7 @@ CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_created ON notes(created DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_hash ON notes(content_hash);
 CREATE INDEX IF NOT EXISTS idx_notes_id ON notes(id);
-CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(path UNINDEXED, body, source_title, source_url, tokenize='trigram');
+CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(path UNINDEXED, norm_body, source_title, source_url, content='notes', content_rowid='rowid', tokenize='trigram');
 CREATE TABLE IF NOT EXISTS note_vectors(
   path TEXT NOT NULL, chunk INTEGER NOT NULL, model_key TEXT NOT NULL,
   dim INTEGER NOT NULL, vector BLOB NOT NULL, updated TEXT NOT NULL,
@@ -322,26 +325,53 @@ impl Index {
                  CREATE INDEX IF NOT EXISTS idx_vectors_model ON note_vectors(model_key);",
             )?;
         }
-        // Source URLs are indexed in the same FTS table so searching "which
-        // page did I clip this from" is not a full-table LIKE scan on every
-        // keystroke. The FTS table is a rebuildable cache: an older shape is
-        // dropped and refilled by the next rebuild (Core::open always runs one).
-        let mut fts_has_source_url = false;
-        {
-            let mut stmt = conn.prepare("PRAGMA table_info(notes_fts)")?;
-            let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
-            for column in columns {
-                if column? == "source_url" {
-                    fts_has_source_url = true;
-                }
-            }
-        }
-        if !fts_has_source_url {
+        // `notes_fts` is an FTS5 external-content table over `notes`: the trigram
+        // index covers `norm_body`, `source_title` and `source_url` without
+        // keeping a second copy of the body. Older databases stored the body in
+        // a standalone FTS table; those are dropped and refilled from `notes`
+        // (it is a rebuildable cache, so nothing is lost).
+        let fts_sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notes_fts'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let fts_is_external = fts_sql.contains("content='notes'")
+            && fts_sql.contains("content_rowid='rowid'")
+            && fts_sql.contains("norm_body");
+        if !fts_is_external {
             conn.execute_batch(
-                "DROP TABLE IF EXISTS notes_fts;
-                 CREATE VIRTUAL TABLE notes_fts USING fts5(path UNINDEXED, body, source_title, source_url, tokenize='trigram');",
+                "DROP TRIGGER IF EXISTS notes_fts_ai;
+                 DROP TRIGGER IF EXISTS notes_fts_ad;
+                 DROP TRIGGER IF EXISTS notes_fts_au;
+                 DROP TABLE IF EXISTS notes_fts;
+                 CREATE VIRTUAL TABLE notes_fts USING fts5(path UNINDEXED, norm_body, \
+                   source_title, source_url, content='notes', content_rowid='rowid', \
+                   tokenize='trigram');
+                 INSERT INTO notes_fts(notes_fts) VALUES('rebuild');",
             )?;
         }
+        // Triggers keep the external-content index in sync with every `notes`
+        // write instead of each call site remembering to update the FTS row.
+        conn.execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS notes_fts_ai AFTER INSERT ON notes BEGIN
+               INSERT INTO notes_fts(rowid, path, norm_body, source_title, source_url)
+               VALUES (new.rowid, new.path, new.norm_body, new.source_title, new.source_url);
+             END;
+             CREATE TRIGGER IF NOT EXISTS notes_fts_ad AFTER DELETE ON notes BEGIN
+               INSERT INTO notes_fts(notes_fts, rowid, path, norm_body, source_title, source_url)
+               VALUES ('delete', old.rowid, old.path, old.norm_body, old.source_title, old.source_url);
+             END;
+             CREATE TRIGGER IF NOT EXISTS notes_fts_au AFTER UPDATE OF path, norm_body, \
+               source_title, source_url ON notes BEGIN
+               INSERT INTO notes_fts(notes_fts, rowid, path, norm_body, source_title, source_url)
+               VALUES ('delete', old.rowid, old.path, old.norm_body, old.source_title, old.source_url);
+               INSERT INTO notes_fts(rowid, path, norm_body, source_title, source_url)
+               VALUES (new.rowid, new.path, new.norm_body, new.source_title, new.source_url);
+             END;",
+        )?;
         // A partial index keeps the search fallback off a full table scan. It
         // has to be created after the migration: an old `notes` table has no
         // `encrypted` column yet, and `SCHEMA` runs before this.
@@ -385,20 +415,28 @@ impl Index {
     ) -> rusqlite::Result<()> {
         let row = RowBody::new(note, norm_body);
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM notes_fts WHERE path = ?1", params![rel])?;
+        // `ON CONFLICT ... DO UPDATE` instead of `INSERT OR REPLACE`: REPLACE
+        // deletes and reinserts the row (new rowid, and no DELETE trigger
+        // unless recursive_triggers is on), which would leave the external
+        // content FTS index pointing at a dead rowid. DO UPDATE keeps the
+        // rowid and fires the FTS update trigger.
         tx.execute(
-            "INSERT INTO notes_fts(path, body, source_title, source_url) VALUES (?1, ?2, ?3, ?4)",
-            // Index the *normalized* body, the same text the short-query LIKE
-            // branch searches. Indexing the raw body made the two branches
-            // disagree: `png` matched every image note (the marker syntax lives
-            // only in the raw body) while `pn` matched nothing.
-            params![rel, row.norm_body, note.source_title, note.source_url],
-        )?;
-        tx.execute(
-            "INSERT OR REPLACE INTO notes(path, id, created, updated, source_url, source_title, \
+            "INSERT INTO notes(path, id, created, updated, source_url, source_title, \
              source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted, excerpt, category_override, \
              body_enc, body_nonce, body_alg, body_aad, tags) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22) \
+             ON CONFLICT(path) DO UPDATE SET \
+             id = excluded.id, created = excluded.created, updated = excluded.updated, \
+             source_url = excluded.source_url, source_title = excluded.source_title, \
+             source_app = excluded.source_app, color = excluded.color, \
+             pinned = excluded.pinned, secret = excluded.secret, \
+             body = excluded.body, norm_body = excluded.norm_body, \
+             content_hash = excluded.content_hash, category = excluded.category, \
+             encrypted = excluded.encrypted, excerpt = excluded.excerpt, \
+             category_override = excluded.category_override, \
+             body_enc = excluded.body_enc, body_nonce = excluded.body_nonce, \
+             body_alg = excluded.body_alg, body_aad = excluded.body_aad, \
+             tags = excluded.tags",
             params![
                 rel,
                 note.id,
@@ -430,9 +468,10 @@ impl Index {
     }
 
     /// Updates non-content metadata for an existing row without touching the
-    /// body columns or the FTS table. `source_title` and `source_url` are
-    /// intentionally not updated here because both live in the FTS index;
-    /// callers only use this path when those fields and the body are unchanged.
+    /// body columns or the FTS index. `source_title` and `source_url` are
+    /// intentionally not updated here because the FTS update trigger watches
+    /// them; callers only use this path when those fields and the body are
+    /// unchanged.
     /// Returns `false` when the row is missing or the write failed so callers
     /// can fall back to upsert.
     pub fn update_metadata(&self, rel: &str, note: &Note, category: &str) -> bool {
@@ -491,7 +530,6 @@ impl Index {
 
     fn try_remove(&self, rel: &str) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM notes_fts WHERE path = ?1", params![rel])?;
         tx.execute("DELETE FROM notes WHERE path = ?1", params![rel])?;
         tx.execute("DELETE FROM note_vectors WHERE path = ?1", params![rel])?;
         tx.execute("DELETE FROM review_opened WHERE path = ?1", params![rel])?;
@@ -540,16 +578,11 @@ impl Index {
         rows: &[(String, Note, String, String, String)],
     ) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM notes_fts", [])?;
+        // The FTS triggers on `notes` clear the old index rows and index each
+        // inserted row, so the rebuild writes `notes` only.
         tx.execute("DELETE FROM notes", [])?;
         for (rel, note, category, norm_body, content_hash) in rows {
             let row = RowBody::new(note, norm_body);
-            tx.execute(
-                "INSERT INTO notes_fts(path, body, source_title, source_url) VALUES (?1, ?2, ?3, ?4)",
-                // Same text as `try_upsert`: a rebuild must not change what
-                // search can match.
-                params![rel, row.norm_body, note.source_title, note.source_url],
-            )?;
             tx.execute(
                 "INSERT INTO notes(path, id, created, updated, source_url, source_title, \
                  source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted, excerpt, category_override, \
@@ -605,7 +638,6 @@ impl Index {
 
     fn try_clear(&self) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM notes_fts", [])?;
         tx.execute("DELETE FROM notes", [])?;
         // The index file is shared across data roots; review bookkeeping only
         // means something for the library it was recorded in.
@@ -731,17 +763,8 @@ impl Index {
              OR content_hash <> ('secret:' || path))"
         );
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            &format!("DELETE FROM notes_fts WHERE path IN (SELECT path FROM notes WHERE {stale})"),
-            [],
-        )?;
-        tx.execute(
-            &format!(
-                "INSERT INTO notes_fts(path, body, source_title, source_url) \
-                 SELECT path, '', source_title, source_url FROM notes WHERE {stale}"
-            ),
-            [],
-        )?;
+        // The update trigger on `notes` removes the old tokens from the FTS
+        // index and indexes the now-empty `norm_body`.
         let touched = tx.execute(
             &format!(
                 "UPDATE notes SET body = '', norm_body = '', content_hash = 'secret:' || path \
@@ -1589,7 +1612,7 @@ impl Index {
             let phrase = format!("\"{}\"", q.replace('"', "\"\""));
             self.query_notes(
                 &format!(
-                    "SELECT {SELECT_COLUMNS} FROM notes_fts JOIN notes n ON n.path = notes_fts.path \
+                    "SELECT {SELECT_COLUMNS} FROM notes_fts JOIN notes n ON n.rowid = notes_fts.rowid \
                      WHERE notes_fts MATCH ?1 ORDER BY n.updated DESC, n.path ASC LIMIT ?2"
                 ),
                 params![phrase, limit as i64],
@@ -2377,6 +2400,17 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert!(!listed[0].note.encrypted);
         assert!(!listed[0].note.excerpt);
+        assert_eq!(idx.search("old body", 10).len(), 1);
+        let fts_sql: String = idx
+            .conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'notes_fts'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(fts_sql.contains("content='notes'"), "{fts_sql}");
+        assert!(fts_sql.contains("norm_body"), "{fts_sql}");
         idx.upsert(
             "notes/new.md",
             &mk("notes/new.md", "01JNEW", "t2", "fresh content"),
@@ -2390,5 +2424,117 @@ mod tests {
         excerpt_note.excerpt = true;
         idx.upsert("notes/ex.md", &excerpt_note, "note", "quoted text", "h3");
         assert!(idx.list(10).iter().any(|note| note.note.excerpt));
+    }
+
+    #[test]
+    fn legacy_fts_with_body_column_is_migrated_to_external_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE notes(
+                   path TEXT PRIMARY KEY, id TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL,
+                   source_url TEXT, source_title TEXT, source_app TEXT, color TEXT,
+                   pinned INTEGER NOT NULL DEFAULT 0, secret INTEGER NOT NULL DEFAULT 0,
+                   body TEXT NOT NULL, norm_body TEXT NOT NULL, content_hash TEXT NOT NULL, category TEXT NOT NULL);
+                 CREATE VIRTUAL TABLE notes_fts USING fts5(path UNINDEXED, body, source_title, source_url, tokenize='trigram');
+                 INSERT INTO notes(path, id, created, updated, source_url, source_title, body, norm_body, content_hash, category)
+                   VALUES ('notes/legacy.md', '01JLEG', 't', 't', 'https://legacy.example/page',
+                           'Legacy Page', 'legacy clipped text', 'legacy clipped text', 'hl', 'note');
+                 INSERT INTO notes_fts(path, body, source_title, source_url)
+                   VALUES ('notes/legacy.md', 'legacy clipped text', 'Legacy Page', 'https://legacy.example/page');",
+            )
+            .unwrap();
+        }
+
+        let idx = Index::open(&path).unwrap();
+        assert_eq!(idx.search("clipped text", 10).len(), 1);
+        assert_eq!(idx.search("legacy.example", 10).len(), 1);
+        let (fts_sql, triggers): (String, i64) = idx
+            .conn
+            .query_row(
+                "SELECT sql, (SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' \
+                              AND name LIKE 'notes_fts_a_') \
+                 FROM sqlite_master WHERE name = 'notes_fts'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(fts_sql.contains("content='notes'"), "{fts_sql}");
+        assert!(fts_sql.contains("content_rowid='rowid'"), "{fts_sql}");
+        assert!(fts_sql.contains("norm_body"), "{fts_sql}");
+        assert!(
+            !fts_sql.contains(" body"),
+            "the body must not be copied: {fts_sql}"
+        );
+        assert_eq!(triggers, 3, "insert/delete/update triggers must exist");
+        idx.conn
+            .execute(
+                "INSERT INTO notes_fts(notes_fts) VALUES('integrity-check')",
+                [],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn external_fts_stays_in_sync_through_upsert_remove_and_rebuild() {
+        let idx = Index::open_in_memory().unwrap();
+        let integrity = || {
+            idx.conn
+                .execute(
+                    "INSERT INTO notes_fts(notes_fts) VALUES('integrity-check')",
+                    [],
+                )
+                .unwrap();
+        };
+
+        let mut first = mk("notes/a.md", "01JA", "t1", "first alpha phrase");
+        first.source_url = Some("https://example.test/one".into());
+        first.source_title = Some("Alpha Source".into());
+        idx.upsert("notes/a.md", &first, "note", "first alpha phrase", "h1");
+        assert_eq!(idx.search("alpha phrase", 10).len(), 1);
+        assert_eq!(idx.search("example.test", 10).len(), 1);
+        integrity();
+
+        // Replacing the row must drop the old tokens and index the new ones.
+        let mut second = mk("notes/a.md", "01JB", "t2", "replacement beta text");
+        second.source_title = Some("Beta Source".into());
+        idx.upsert("notes/a.md", &second, "note", "replacement beta text", "h2");
+        assert!(idx.search("alpha phrase", 10).is_empty());
+        assert!(idx.search("example.test", 10).is_empty());
+        assert_eq!(idx.search("beta text", 10).len(), 1);
+        assert_eq!(idx.search("Beta Source", 10).len(), 1);
+        integrity();
+
+        // Removing a row must drop its tokens too.
+        idx.upsert(
+            "notes/b.md",
+            &mk("notes/b.md", "01JC", "t3", "keep me searchable"),
+            "note",
+            "keep me searchable",
+            "h3",
+        );
+        idx.remove("notes/b.md");
+        assert!(idx.search("keep me", 10).is_empty());
+        assert_eq!(idx.search("replacement", 10).len(), 1);
+        integrity();
+
+        // A full rebuild replaces the old index with the new rows only.
+        let rows = vec![(
+            "notes/c.md".to_string(),
+            mk("notes/c.md", "01JD", "t4", "gamma rebuild text"),
+            "note".to_string(),
+            "gamma rebuild text".to_string(),
+            "h4".to_string(),
+        )];
+        assert!(idx.rebuild_all(&rows));
+        assert_eq!(idx.search("gamma rebuild", 10).len(), 1);
+        assert!(idx.search("replacement", 10).is_empty());
+        integrity();
+
+        assert!(idx.clear());
+        assert!(idx.search("gamma rebuild", 10).is_empty());
+        integrity();
     }
 }
