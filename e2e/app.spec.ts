@@ -62,6 +62,10 @@ function installTauriMock(config: {
   };
   /** Version returned by plugin:app|version (defaults to package.json at the call site). */
   appVersion?: string;
+  /** Data directory returned by get_settings; "" triggers the first-run wizard. */
+  dataDir?: string;
+  /** Path returned by default_data_dir (default null = unavailable). */
+  defaultDataDir?: string | null;
   /** Master password `vault_unlock` accepts; omit to accept any password. */
   vaultPassword?: string;
   /**
@@ -124,7 +128,7 @@ function installTauriMock(config: {
     },
   }));
   const settings = {
-    dataDir: "C:/Notes",
+    dataDir: config.dataDir ?? "C:/Notes",
     edge: "Right",
     collapseOnBlur: false,
     hotkey: "Ctrl+Alt+N",
@@ -234,6 +238,15 @@ function installTauriMock(config: {
           return JSON.parse(JSON.stringify(settings));
         case "save_settings":
           return null;
+        case "default_data_dir":
+          return config.defaultDataDir ?? null;
+        case "scan_data_dir":
+          return { noteCount: state.length };
+        case "init_data_dir": {
+          // The switch persists the directory; the next get_settings mirrors it.
+          settings.dataDir = String(args.path ?? "");
+          return { noteCount: state.length };
+        }
         case "vault_status":
           // `configured` + `unlocked` is what reveals the batch actions.
           return JSON.parse(JSON.stringify(vaultState));
@@ -535,6 +548,42 @@ function invoked(
       ).__E2E__.calls,
   );
 }
+
+test("first run shows the onboarding wizard and finishes into the note list", async ({
+  page,
+}) => {
+  const defaultDir = "C:/Users/E2E/Documents/StickyNotes";
+  await page.setViewportSize({ width: 420, height: 900 });
+  await page.addInitScript(installTauriMock, {
+    notes: seedNotes(2),
+    dataDir: "",
+    defaultDataDir: defaultDir,
+    appVersion: APP_VERSION,
+  });
+  await page.goto("/");
+
+  // No data directory yet: the welcome wizard replaces the note list.
+  await expect(
+    page.getByRole("heading", { name: "欢迎使用拾笺" }),
+  ).toBeVisible();
+  await expect(page.locator(".onboarding")).toContainText(`推荐使用 ${defaultDir}`);
+  await expect(page.getByText("Summary preview 0")).toHaveCount(0);
+
+  // Pick the recommended folder: scan it, see the count, then finish.
+  await page.getByRole("button", { name: "使用默认目录" }).click();
+  await expect(page.locator(".onboarding .path")).toHaveText(defaultDir);
+  await expect(page.locator(".onboarding")).toContainText("找到 2 条便签");
+  await page.getByRole("button", { name: "完成", exact: true }).click();
+
+  // Finishing persists the directory; settings now carry it and notes show.
+  await expect(page.getByText("Summary preview 0")).toBeVisible();
+  await expect(page.locator(".onboarding")).toHaveCount(0);
+
+  const calls = await invoked(page);
+  expect(calls.some((call) => call.cmd === "scan_data_dir")).toBe(true);
+  const init = calls.find((call) => call.cmd === "init_data_dir");
+  expect(init?.args).toMatchObject({ path: defaultDir, mode: "use" });
+});
 
 test("cards use summaries and fetch the full body only when opened", async ({ page }) => {
   await boot(page, seedNotes(3));
