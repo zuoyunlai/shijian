@@ -23,6 +23,7 @@ import { flushEditor, openNote, refreshNotes, saveNote } from "./stores.svelte";
 import { t } from "./i18n.svelte";
 import { localDayKey } from "./review";
 import { encryptNoteRecord } from "./store-vault.svelte";
+import { resetTranslation } from "./store-ai-translate.svelte";
 
 let aiSeq = 0;
 /** In-flight organize/todos replies are dropped once the preview is cleared. */
@@ -31,8 +32,6 @@ let aiResultSeq = 0;
 let aiTodoScanSeq = 0;
 /** In-flight classify replies are dropped once a newer request supersedes them. */
 let classSeq = 0;
-/** In-flight translation replies are dropped once superseded or dismissed. */
-let translateSeq = 0;
 /**
  * Which flow currently owns `store.ai.busy`. Closing the result preview must not
  * re-enable the composer while a chat reply is still in flight.
@@ -986,93 +985,6 @@ export async function openLanNotice(): Promise<void> {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Paragraph-by-paragraph translation (逐段翻译)
-// ---------------------------------------------------------------------------
-
-/**
- * Translate the note's body. The first send to an unacknowledged chat provider
- * only sets `needsNotice`; the editor confirms before anything is sent.
- */
-export async function translateNote(
-  relPath: string,
-  target?: string,
-): Promise<void> {
-  const ai = store.settings?.ai;
-  if (!ai) return;
-  if (store.editingPath === relPath) {
-    if (!(await flushEditor())) return;
-  }
-  if (!noticeAccepted(ai, ai.provider, ai.baseUrl)) {
-    store.ai.translate = {
-      relPath,
-      target: target ?? "",
-      reply: null,
-      busy: false,
-      needsNotice: true,
-      error: null,
-    };
-    return;
-  }
-
-  const seq = ++translateSeq;
-  store.ai.translate = {
-    relPath,
-    target: target ?? "",
-    reply: null,
-    busy: true,
-    needsNotice: false,
-    error: null,
-  };
-  try {
-    const reply = await ipc.aiTranslate(relPath, target);
-    if (seq !== translateSeq) return;
-    store.ai.translate = {
-      relPath,
-      target: reply.target,
-      reply,
-      busy: false,
-      needsNotice: false,
-      error: null,
-    };
-  } catch (error) {
-    if (seq !== translateSeq) return;
-    store.ai.translate = {
-      relPath,
-      target: target ?? "",
-      reply: null,
-      busy: false,
-      needsNotice: false,
-      error: describeError(error),
-    };
-  }
-}
-
-/**
- * Record the chat provider's outbound notice ack, then retry the pending
- * translation. The panel stays open if saving the ack fails.
- */
-export async function confirmTranslationNotice(): Promise<void> {
-  const current = store.ai.translate;
-  if (!current) return;
-  if (!(await acceptAiNotice("chat"))) return;
-  await translateNote(current.relPath, current.target || undefined);
-}
-
-/** Translate the same note into the opposite language. */
-export function retranslate(): void {
-  const current = store.ai.translate;
-  if (!current) return;
-  const next = current.reply?.target === "zh" ? "en" : "zh";
-  void translateNote(current.relPath, next);
-}
-
-/** Close the translation panel and drop any in-flight reply. */
-export function dismissTranslation(): void {
-  translateSeq++;
-  store.ai.translate = null;
-}
-
 export function clearAiChat(): void {
   aiSeq++;
   // Drop any in-flight stream too: clearing/switching context used to leave
@@ -1107,9 +1019,7 @@ export function resetAi(): void {
   store.ai.classSuggestion = null;
   store.ai.classPrompt = null;
   store.ai.classBusy = false;
-  // A translation reply also belongs to a note in the old root / a locked note.
-  translateSeq++;
-  store.ai.translate = null;
+  resetTranslation();
   // 采集理解同理：它引用的便签与相似便签都属于旧的数据目录，或者已被锁定。
   captureSeq++;
   store.ai.capture = null;
@@ -1124,3 +1034,11 @@ export function resetAi(): void {
 // ---------------------------------------------------------------------------
 
 /** Read the vault state (configured / unlocked). */
+
+// Translation flow lives in its own module; keep the existing export surface.
+export {
+  confirmTranslationNotice,
+  dismissTranslation,
+  retranslate,
+  translateNote,
+} from "./store-ai-translate.svelte";
