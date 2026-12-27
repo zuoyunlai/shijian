@@ -70,9 +70,9 @@ function installTauriMock(config: {
   vaultPassword?: string;
   /**
    * `plugin:updater|check` answers consumed in order: `null` means up to date,
-   * `{ version }` means an update is offered.
+   * `{ version }` means an update is offered, `{ error }` rejects the check.
    */
-  updates?: Array<{ version: string } | null>;
+  updates?: Array<{ version: string } | { error: string } | null>;
 }) {
   const { notes, label = "main", aiReady = false } = config;
   const vaultState = config.vault ?? {
@@ -216,6 +216,7 @@ function installTauriMock(config: {
         case "plugin:updater|check": {
           const next = updateQueue.shift() ?? null;
           if (next === null) return null;
+          if ("error" in next) throw new Error(next.error);
           updateRid += 1;
           return {
             rid: updateRid,
@@ -782,6 +783,45 @@ test("the update card reports up to date and installs an offered version", async
       (call) => call.cmd === "plugin:updater|download_and_install",
     ),
   ).toHaveLength(1);
+});
+
+test("the update card shows a failed check and recovers on retry", async ({
+  page,
+}) => {
+  await page.addInitScript(installTauriMock, {
+    notes: seedNotes(1),
+    // First check fails (offline / endpoint down); the retry finds an update.
+    updates: [{ error: "network unreachable" }, { version: "9.9.9" }],
+    appVersion: APP_VERSION,
+  });
+  await page.goto("/");
+  await expect(page.getByText("Summary preview 0")).toBeVisible();
+
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "设置" })).toBeVisible();
+
+  const card = page.locator(".settings > .field").filter({
+    hasText: "检查更新",
+  });
+  await card.getByRole("button", { name: "检查更新" }).click();
+  // The plugin's raw error is surfaced as a failed status, not thrown away,
+  // and the check button stays usable for a retry.
+  await expect(card.locator(".hint.error")).toContainText(
+    "network unreachable",
+  );
+  await expect(card.getByRole("button", { name: "下载并安装" })).toHaveCount(0);
+  const retry = card.getByRole("button", { name: "检查更新" });
+  await expect(retry).toBeEnabled();
+
+  await retry.click();
+  await expect(card).toContainText("发现新版本 9.9.9");
+  await expect(card.locator(".hint.error")).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "下载并安装" })).toBeVisible();
+
+  const calls = await invoked(page);
+  expect(
+    calls.filter((call) => call.cmd === "plugin:updater|check"),
+  ).toHaveLength(2);
 });
 
 test("the work window edits on the left and previews on the right", async ({
