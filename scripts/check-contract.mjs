@@ -165,7 +165,7 @@ const settingsRs = readFileSync(join(root, "src-tauri/src/settings.rs"), "utf8")
 const sntRs = readFileSync(join(root, "src-tauri/src/import/snt.rs"), "utf8");
 const reviewRs = readFileSync(join(root, "src-tauri/src/core/review.rs"), "utf8");
 const historyRs = readFileSync(join(root, "src-tauri/src/core/history.rs"), "utf8");
-const commandsRs = readFileSync(join(root, "src-tauri/src/commands.rs"), "utf8");
+const commandsRs = readdirSync(join(root, "src-tauri/src/commands")).filter((f) => f.endsWith(".rs")).map((f) => readFileSync(join(root, "src-tauri/src/commands", f), "utf8")).join("\n");
 const lanRs = readFileSync(join(root, "src-tauri/src/lan/mod.rs"), "utf8");
 const libRs = readFileSync(join(root, "src-tauri/src/lib.rs"), "utf8");
 

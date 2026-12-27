@@ -1,0 +1,168 @@
+use super::*;
+
+#[tauri::command]
+pub async fn list_notes(app: tauri::AppHandle) -> Vec<NoteRecord> {
+    // Full bodies for the views that explicitly need all of them (todo scan).
+    run_blocking(app, |state| crate::lock(&state.core).list()).await
+}
+
+#[tauri::command]
+pub async fn list_note_page(app: tauri::AppHandle, offset: usize, limit: usize) -> NotePage {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core).list_page(offset, limit)
+    })
+    .await
+}
+
+/// 全库标签频率词表，供采集理解复用已有标签写法；后端按库缓存。
+#[tauri::command]
+pub async fn note_tag_vocabulary(app: tauri::AppHandle) -> Vec<String> {
+    run_blocking(app, |state| crate::lock(&state.core).tag_vocabulary()).await
+}
+
+#[tauri::command]
+pub async fn get_note(app: tauri::AppHandle, rel_path: String) -> Result<NoteRecord, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core).get(&rel_path).map_err(to_message)
+    })
+    .await
+}
+
+/// Foreground source for a brand-new note, when capture is enabled.
+
+#[tauri::command]
+pub async fn create_note(
+    app: tauri::AppHandle,
+    body: Option<String>,
+) -> Result<NoteRecord, String> {
+    // Capture the source before the note exists so the foreground window that
+    // was active a moment ago (the browser) still comes back as fresh.
+    run_blocking(app, move |state| {
+        let source = captured_source(state);
+        crate::lock(&state.core)
+            .create(body, source)
+            .map_err(to_message)
+    })
+    .await
+}
+
+/// Creates a note whose body is encrypted before it first touches disk.
+#[tauri::command]
+pub async fn create_encrypted_note(
+    app: tauri::AppHandle,
+    body: Option<String>,
+) -> Result<NoteRecord, String> {
+    run_blocking(app, move |state| {
+        let source = captured_source(state);
+        crate::lock(&state.core)
+            .create_encrypted(body, source)
+            .map_err(to_message)
+    })
+    .await
+}
+
+/// Atomically duplicates one note (preserving encryption without ever writing
+/// a plaintext copy to disk).
+#[tauri::command]
+pub async fn duplicate_note(app: tauri::AppHandle, rel_path: String) -> Result<NoteRecord, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .duplicate(&rel_path)
+            .map_err(to_message)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_note(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    rel_path: String,
+    patch: NotePatch,
+) -> Result<SaveResult, String> {
+    let from_work = window.label() == "work";
+    run_blocking(app, move |state| {
+        if from_work {
+            // The work window edits one note at a time; even if its webview
+            // were compromised it must not be able to overwrite an arbitrary
+            // note path through `save_note`.
+            let current = crate::lock(&state.work_note).clone();
+            if current.as_deref() != Some(rel_path.as_str()) {
+                return Err(
+                    "工作窗只能保存当前便签 / The work window can only save its current note"
+                        .into(),
+                );
+            }
+        }
+        crate::lock(&state.core)
+            .save(&rel_path, patch)
+            .map_err(to_message)
+    })
+    .await
+}
+
+/// Moves a blank, source-free note to the trash so abandoned hotkey-created
+/// notes do not accumulate. Returns `false` when the note still has content.
+#[tauri::command]
+pub async fn discard_empty_note(app: tauri::AppHandle, rel_path: String) -> Result<bool, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .discard_empty(&rel_path)
+            .map_err(to_message)
+    })
+    .await
+}
+
+/// Moves every blank note to the trash; returns how many went.
+///
+/// Goes through the trash on purpose: a bulk sweep is exactly the place where a
+/// wrong rule would be unrecoverable.
+#[tauri::command]
+pub async fn purge_empty_notes(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<usize, String> {
+    require_main(&window)?;
+    run_blocking(app, |state| {
+        crate::lock(&state.core).purge_empty().map_err(to_message)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_pasted_image(
+    app: tauri::AppHandle,
+    rel_path: String,
+    data: Vec<u8>,
+    ext: String,
+) -> Result<String, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .save_image(&rel_path, data, &ext)
+            .map_err(to_message)
+    })
+    .await
+}
+
+/// 附件的 base64 `data:` URL。加密便签的附件在内存中解密，不落盘。
+#[tauri::command]
+pub async fn attachment_data_url(
+    app: tauri::AppHandle,
+    rel_path: String,
+    name: String,
+) -> Result<String, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .attachment_data_url(&rel_path, &name)
+            .map_err(to_message)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ack_duplicate(app: tauri::AppHandle, rel_path: String) {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core).ack(&rel_path);
+    })
+    .await
+}
