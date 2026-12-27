@@ -81,6 +81,8 @@ mod platform {
     pub fn start() {
         let _ = std::thread::Builder::new()
             .name("session-lock".into())
+            // SAFETY: the thread creates a private message-only window and
+            // its wndproc exists for the lifetime of the process.
             .spawn(|| unsafe {
                 if let Err(err) = run_loop() {
                     eprintln!("注册系统锁屏监听失败：{err}");
@@ -88,7 +90,11 @@ mod platform {
             });
     }
 
+    // SAFETY: runs on a dedicated thread; registers a window class whose
+    // wndproc is a valid `extern "system"` function for the process lifetime.
     unsafe fn run_loop() -> Result<(), String> {
+        // SAFETY: Win32 window/message APIs are called with valid handles and
+        // out-parameters owned by this stack frame.
         unsafe {
             let module = GetModuleHandleW(None).map_err(|err| err.to_string())?;
             let instance = HINSTANCE(module.0);
@@ -132,6 +138,8 @@ mod platform {
         Ok(())
     }
 
+    // SAFETY: called by Windows on the window's thread; handles are only
+    // passed back to Win32 and `lock_now` has no pointer arguments.
     unsafe extern "system" fn wndproc(
         hwnd: HWND,
         msg: u32,
@@ -149,6 +157,8 @@ mod platform {
             }
             _ => {}
         }
+        // SAFETY: forwards the exact message parameters we received to the
+        // system default window procedure.
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 }
@@ -167,23 +177,30 @@ mod platform {
     };
 
     define_class!(
+        // SAFETY: NSObject is the required superclass for an objc2 class.
         #[unsafe(super(NSObject))]
         #[name = "ShijianLockObserver"]
         struct LockObserver;
 
         impl LockObserver {
+            // SAFETY: the selector signature `(handleLock:)` matches
+            // `addObserver_selector_name_object` below.
             #[unsafe(method(handleLock:))]
             fn handle_lock(&self, _notification: &NSNotification) {
                 lock_now();
             }
         }
 
+        // SAFETY: LockObserver subclasses NSObject and implements no custom
+        // memory management, so NSObjectProtocol's requirements are met.
         unsafe impl NSObjectProtocol for LockObserver {}
     );
 
     pub fn start() {
         // Registration happens during Tauri setup on the main thread; AppKit
         // notification centers deliver selector callbacks on its run loop.
+        // SAFETY: registers a zero-ivar observer with selectors that exist on
+        // the class; the notification center retains it for the app's lifetime.
         unsafe {
             let this = LockObserver::alloc().set_ivars(());
             let observer: Retained<LockObserver> = msg_send![super(this), init];

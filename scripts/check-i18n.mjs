@@ -194,4 +194,68 @@ if (unused.length > 0) {
   console.warn(`  ${unused.join(", ")}`);
 }
 
+// Backend errors: the Rust side speaks Chinese. Every user-facing message it
+// returns must either be bilingual (`"中文 / English"`), match one of the
+// needles in errors.ts (so the front end can translate it), or be explicitly
+// whitelisted below (log-only diagnostics that never reach the UI).
+const errorPatternsSource = readFileSync(join(srcDir, "lib/errors.ts"), "utf8");
+const errorNeedles = [
+  ...errorPatternsSource.matchAll(/^\s*\["((?:[^"\\]|\\.)*)",\s*"error\./gm),
+].map((match) => match[1]);
+
+const backendWhitelist = [
+  { file: "session.rs", message: "logind PrepareForSleep 监听已结束" },
+  { file: "session.rs", message: "logind Session.Lock 监听已结束" },
+];
+
+function walkRust(dir) {
+  const out = [];
+  for (const entry of readdirSync(dir)) {
+    const path = join(dir, entry);
+    if (statSync(path).isDirectory()) {
+      out.push(...walkRust(path));
+    } else if (entry.endsWith(".rs")) {
+      out.push(path);
+    }
+  }
+  return out;
+}
+
+const cjk = /[\u4e00-\u9fff]/;
+const backendErrorPattern =
+  /(?:Err|bail!|anyhow!)\s*\(\s*(?:format!\s*\(\s*)?"((?:[^"\\]|\\.)*)"/g;
+const backendViolations = [];
+for (const file of walkRust(join(root, "src-tauri/src"))) {
+  const text = readFileSync(file, "utf8");
+  for (const match of text.matchAll(backendErrorPattern)) {
+    const message = match[1]
+      .replace(/\\n/g, "\n")
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, "\\");
+    if (!cjk.test(message)) continue;
+    if (message.includes(" / ")) continue;
+    if (errorNeedles.some((needle) => message.includes(needle))) continue;
+    const basename = file.replace(/\\/g, "/").split("/").pop();
+    if (
+      backendWhitelist.some(
+        (rule) => rule.file === basename && message.includes(rule.message),
+      )
+    ) {
+      continue;
+    }
+    const line = text.slice(0, match.index).split("\n").length;
+    backendViolations.push(
+      `${file.slice(root.length)}:${line}: ${JSON.stringify(message)}`,
+    );
+  }
+}
+
+if (backendViolations.length > 0) {
+  console.error(
+    "以下后端错误消息既不是双语（\"中文 / English\"），也没有在 errors.ts 中登记：",
+  );
+  for (const line of backendViolations) console.error(`  ${line}`);
+  process.exit(1);
+}
+
 console.log(`i18n 键校验通过：${defined.size} 个键，${used.size} 处引用`);

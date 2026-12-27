@@ -21,6 +21,7 @@ use clipboard_win::raw;
 /// changes. Used to tell "still our secret" from "the user copied something
 /// else" without relying on a possibly-failing read.
 pub fn sequence_number() -> u32 {
+    // SAFETY: GetClipboardSequenceNumber takes no arguments and cannot fail.
     unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
 }
 
@@ -43,6 +44,8 @@ pub fn write_sensitive(text: &str) -> Result<(), String> {
         // The text itself: written first, and it empties the clipboard.
         let mut encoded = text.encode_utf16().collect::<Vec<u16>>();
         encoded.push(0);
+        // SAFETY: `encoded` is a live, NUL-terminated Vec<u16>; the byte view
+        // covers exactly its elements and is only borrowed for this call.
         let bytes = unsafe {
             std::slice::from_raw_parts(
                 encoded.as_ptr() as *const u8,

@@ -8,7 +8,7 @@
  * the running app. This scan reads the TypeScript declarations and the Rust
  * structs and compares the field names the wire actually carries.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
@@ -146,13 +146,18 @@ function rustKind(type) {
   return null;
 }
 
-const ipc = readFileSync(join(root, "src/lib/ipc.ts"), "utf8");
+const readIpcDir = (dir) => readdirSync(dir).filter((f) => f.endsWith(".ts")).map((f) => readFileSync(join(dir, f), "utf8")).join("\n");
+// The IPC layer is a barrel (`ipc.ts`) plus per-domain files under `ipc/`.
+const ipc = readFileSync(join(root, "src/lib/ipc.ts"), "utf8") + "\n" + readIpcDir(join(root, "src/lib/ipc"));
 const noteRs = readFileSync(join(root, "src-tauri/src/note.rs"), "utf8");
 const indexRs = readFileSync(join(root, "src-tauri/src/index.rs"), "utf8");
 // `core` is a directory module; the DTOs live in its `mod.rs`.
 const coreRs = readFileSync(join(root, "src-tauri/src/core/mod.rs"), "utf8");
-const aiCommands = readFileSync(
-  join(root, "src-tauri/src/ai/commands.rs"),
+const readAiCommandsDir = (dir, _enc) => readdirSync(dir).filter((f) => f.endsWith(".rs")).map((f) => readFileSync(join(dir, f), "utf8")).join("\n");
+// `ai/commands` is a directory module split per domain (`config`, `chat`,
+// `organize`, `semantic`); read every file so the wires stay checked.
+const aiCommands = readAiCommandsDir(
+  join(root, "src-tauri/src/ai/commands"),
   "utf8",
 );
 const aiPrompt = readFileSync(join(root, "src-tauri/src/ai/prompt.rs"), "utf8");

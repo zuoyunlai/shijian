@@ -145,6 +145,9 @@ fn from_windows_adapters() -> Option<LanInterface> {
         // `Vec<usize>` keeps the buffer aligned for the structs it is cast to.
         let words = (size as usize).div_ceil(std::mem::size_of::<usize>());
         let mut buffer = vec![0usize; words];
+        // SAFETY: `buffer` is a live, pointer-aligned allocation of `size`
+        // bytes reported by `size`; Win32 writes at most that many bytes and
+        // returns ERROR_BUFFER_OVERFLOW with the required size otherwise.
         let status = unsafe { GetAdaptersInfo(Some(buffer.as_mut_ptr().cast()), &mut size) };
         // ERROR_BUFFER_OVERFLOW: `size` now holds the required buffer length.
         if status == 111 {
@@ -169,11 +172,16 @@ fn pick_adapter(
     let mut best: Option<(LanInterface, bool)> = None;
     let mut adapter = head;
     while !adapter.is_null() {
+        // SAFETY: the loop condition checked `adapter` is non-null; it points
+        // into the buffer owned by the caller's stack frame (or the chain's
+        // Next links), which outlives this borrow.
         let current = unsafe { &*adapter };
         let gateway = c_string(&current.GatewayList.IpAddress.String);
         let routed = !gateway.is_empty() && gateway != "0.0.0.0";
         let mut node: *const IP_ADDR_STRING = std::ptr::addr_of!(current.IpAddressList);
         while !node.is_null() {
+            // SAFETY: the loop condition checked `node` is non-null; it is the
+            // adapter's IpAddressList node or a Next link in that same buffer.
             let entry = unsafe { &*node };
             if let (Ok(ip), Ok(mask)) = (
                 c_string(&entry.IpAddress.String).parse::<Ipv4Addr>(),
@@ -207,6 +215,9 @@ fn c_string(bytes: &[i8]) -> &str {
         .iter()
         .position(|byte| *byte == 0)
         .unwrap_or(bytes.len());
+    // SAFETY: `bytes` is a live `[i8]` borrowed from Win32's buffer and `len`
+    // is at most its length (stopped at the first NUL); the byte view is valid
+    // for the lifetime of that borrow.
     let slice = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<u8>(), len) };
     std::str::from_utf8(slice).unwrap_or("")
 }
@@ -268,6 +279,36 @@ mod tests {
             interface.ip,
             0
         ));
+    }
+
+    #[test]
+    fn subnet_matching_clamps_out_of_range_prefixes() {
+        let base = Ipv4Addr::new(192, 168, 1, 5);
+        // A prefix longer than 32 is clamped to /32, so only the exact host matches.
+        assert!(same_subnet(base, base, 33));
+        assert!(!same_subnet(Ipv4Addr::new(192, 168, 1, 6), base, 33));
+        let interface = LanInterface {
+            ip: Ipv4Addr::new(192, 168, 1, 5),
+            prefix_len: 33,
+        };
+        assert_eq!(interface.subnet_label(), "192.168.1.5/32");
+    }
+
+    #[test]
+    fn lan_range_boundaries_are_strict() {
+        // 172.16.0.0/12 numeric edges.
+        assert!(is_lan_ipv4(Ipv4Addr::new(172, 16, 0, 0)));
+        assert!(is_lan_ipv4(Ipv4Addr::new(172, 31, 255, 255)));
+        assert!(!is_lan_ipv4(Ipv4Addr::new(172, 15, 255, 255)));
+        assert!(!is_lan_ipv4(Ipv4Addr::new(172, 32, 0, 0)));
+        // RFC 6598 100.64.0.0/10 numeric edges.
+        assert!(is_lan_ipv4(Ipv4Addr::new(100, 64, 0, 0)));
+        assert!(is_lan_ipv4(Ipv4Addr::new(100, 127, 255, 255)));
+        assert!(!is_lan_ipv4(Ipv4Addr::new(100, 63, 255, 255)));
+        assert!(!is_lan_ipv4(Ipv4Addr::new(100, 128, 0, 0)));
+        // Link-local is allowed; broadcast is not.
+        assert!(is_lan_ipv4(Ipv4Addr::new(169, 254, 1, 1)));
+        assert!(!is_lan_ipv4(Ipv4Addr::BROADCAST));
     }
 
     #[test]

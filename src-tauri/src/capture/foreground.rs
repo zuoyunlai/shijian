@@ -113,6 +113,8 @@ mod platform {
     /// `WM_QUIT`, which makes `GetMessageW` return 0 so the hook is unhooked
     /// instead of dying with the process.
     pub fn start_tracker() {
+        // SAFETY: the spawned thread owns the Win32 message loop and hook;
+        // the hook is unhooked before the thread exits, so no callback outlives it.
         std::thread::spawn(|| unsafe {
             TRACKER_THREAD.store(GetCurrentThreadId(), std::sync::atomic::Ordering::SeqCst);
             let hook = SetWinEventHook(
@@ -140,6 +142,8 @@ mod platform {
         });
     }
 
+    // SAFETY: invoked by the Win32 hook with a window handle owned by the
+    // system; the callback only reads window metadata and never retains it.
     unsafe extern "system" fn on_foreground(
         _hook: HWINEVENTHOOK,
         _event: u32,
@@ -156,6 +160,8 @@ mod platform {
             return;
         }
 
+        // SAFETY: `window` was checked non-null above and is only read during
+        // this callback while the system still owns it.
         let title = unsafe { window_title(window) };
         let app = unsafe { window_app(window) };
         if should_ignore(&app) {
@@ -172,31 +178,42 @@ mod platform {
         }
     }
 
+    // SAFETY: `window` must be a valid HWND; the caller checked it is non-null.
     unsafe fn window_title(window: HWND) -> String {
         let mut buffer = [0u16; TITLE_LEN];
+        // SAFETY: `buffer` is a writable stack array; Win32 writes at most its length.
         let len = unsafe { GetWindowTextW(window, &mut buffer) }.max(0) as usize;
         String::from_utf16_lossy(&buffer[..len]).trim().to_owned()
     }
 
+    // SAFETY: `window` must be a valid HWND; the caller checked it is non-null.
     unsafe fn window_app(window: HWND) -> String {
         let mut pid = 0u32;
+        // SAFETY: `window` is valid and `pid` is a unique writable out-param.
         unsafe { GetWindowThreadProcessId(window, Some(&mut pid as *mut u32)) };
         if pid == 0 {
             return String::new();
         }
 
+        // SAFETY: `pid` came from the window above; OpenProcess only reads it
+        // and returns a handle we close below (or null on failure).
         let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
         else {
             return String::new();
         };
+        // SAFETY: `process` is the live handle just returned by OpenProcess.
         let app = unsafe { process_name(process) };
+        // SAFETY: `process` is a valid handle owned by this function.
         let _ = unsafe { CloseHandle(process) };
         app
     }
 
+    // SAFETY: `process` must be a live process handle with query rights.
     unsafe fn process_name(process: HANDLE) -> String {
         let mut buffer = [0u16; PATH_LEN];
         let mut size = buffer.len() as u32;
+        // SAFETY: `buffer` is mounted with `size` = its length; Win32 writes at
+        // most `size` UTF-16 units into it.
         if unsafe {
             QueryFullProcessImageNameW(
                 process,
@@ -221,6 +238,8 @@ mod platform {
             return;
         }
         // The loop is blocked in GetMessageW; WM_QUIT makes it return 0.
+        // SAFETY: `thread` is the live tracker thread id recorded at startup;
+        // posting WM_QUIT only ends its message loop.
         unsafe {
             let _ = PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0));
         }

@@ -1,4 +1,6 @@
 mod ai;
+#[cfg(test)]
+mod bench;
 mod capture;
 mod classify;
 #[cfg(windows)]

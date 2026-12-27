@@ -36,13 +36,17 @@ pub fn copy_foreground_selection() {
     /// 复制后等剪贴板序号变化的时间；Chromium 通常十几毫秒内完成。
     const CLIPBOARD_WAIT: Duration = Duration::from_millis(450);
 
+    // SAFETY: GetForegroundWindow takes no arguments and returns a handle
+    // that is only compared/queried, never dereferenced.
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.0.is_null() {
         return;
     }
     let mut pid = 0u32;
+    // SAFETY: `hwnd` was checked non-null; `pid` is a unique writable out-param.
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     // 前台是自己（面板内）就不模拟：否则会把复制发到自己的编辑器里。
+    // SAFETY: GetCurrentProcessId takes no arguments and cannot fail.
     if pid == 0 || pid == unsafe { GetCurrentProcessId() } {
         return;
     }
@@ -61,24 +65,29 @@ pub fn copy_foreground_selection() {
     // switched apps (Alt-Tab) while we waited for the modifiers. Sending Ctrl+C
     // to the wrong window could interrupt a terminal or trigger an unrelated
     // shortcut in whatever app now has focus.
+    // SAFETY: takes no arguments; the returned handle is only compared.
     let current = unsafe { GetForegroundWindow() };
     if current.0 != hwnd.0 {
         return;
     }
     let mut current_pid = 0u32;
+    // SAFETY: `current` is the handle just returned; `current_pid` is writable.
     unsafe { GetWindowThreadProcessId(current, Some(&mut current_pid)) };
+    // SAFETY: GetCurrentProcessId takes no arguments and cannot fail.
     if current_pid != pid || current_pid == 0 || current_pid == unsafe { GetCurrentProcessId() } {
         return;
     }
     if is_console_window(current) {
         return;
     }
+    // SAFETY: takes no arguments and returns the current sequence number.
     let before = unsafe { GetClipboardSequenceNumber() };
     if !send_ctrl_c() {
         return;
     }
     let deadline = Instant::now() + CLIPBOARD_WAIT;
     while Instant::now() < deadline {
+        // SAFETY: takes no arguments and returns the current sequence number.
         if unsafe { GetClipboardSequenceNumber() } != before {
             break;
         }
@@ -96,6 +105,7 @@ fn is_console_window(hwnd: windows::Win32::Foundation::HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
 
     let mut buf = [0u16; 64];
+    // SAFETY: `buf` is a writable stack array and Win32 writes at most its length.
     let len = unsafe { GetClassNameW(hwnd, &mut buf) };
     if len <= 0 {
         return false;
@@ -124,6 +134,7 @@ fn wait_modifiers_released(timeout: std::time::Duration) -> bool {
     while Instant::now() < deadline {
         let held = MODIFIER_VKS
             .iter()
+            // SAFETY: GetAsyncKeyState only reads keyboard state for a virtual-key code.
             .any(|vk| (unsafe { GetAsyncKeyState(*vk) } as u16) & 0x8000 != 0);
         if !held {
             return true;
@@ -164,6 +175,8 @@ fn send_ctrl_c() -> bool {
     let down = [event(VK_CONTROL, false), event(VK_C, false)];
     let up = [event(VK_C, true), event(VK_CONTROL, true)];
     let size = std::mem::size_of::<INPUT>() as i32;
+    // SAFETY: `down`/`up` are properly sized INPUT arrays passed with their
+    // byte length; SendInput only reads them for the duration of the call.
     unsafe {
         let sent_down = SendInput(&down, size);
         if sent_down != down.len() as u32 {

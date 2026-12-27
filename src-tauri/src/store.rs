@@ -1684,4 +1684,66 @@ mod tests {
         assert!(dir.path().join("notes/A.md").exists());
         assert!(dir.path().join(".trash/subdir/x.txt").exists());
     }
+
+    #[test]
+    fn safe_name_boundaries_reject_controls_devices_and_oversized_names() {
+        // is_safe_id: 64 bytes is the cap; anything longer is rejected.
+        assert!(is_safe_id(&"a".repeat(64)));
+        assert!(!is_safe_id(&"a".repeat(65)));
+
+        // is_safe_note_filename inherits the 128-byte single-name cap
+        // (including the ".md" suffix).
+        let ok_128 = format!("{}.md", "a".repeat(125));
+        let too_long = format!("{}.md", "a".repeat(126));
+        assert!(is_safe_note_filename(&ok_128));
+        assert!(!is_safe_note_filename(&too_long));
+        assert!(!is_safe_note_filename(".md"));
+        // The shortest valid name is a single-character stem plus ".md".
+        assert!(is_safe_note_filename("a.md"));
+        for bad in [
+            "", ".", "..", "a/b.md", "a\\b.md", "a\nb.md", "a\tb.md", "a\0b.md", "a:b.md", "a.md ",
+            "a.md.", "CON.md", "aux.txt", "NUL",
+        ] {
+            assert!(
+                !is_safe_note_filename(bad),
+                "expected {bad:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_rejects_long_and_control_note_trash_and_attachment_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = NoteStore::new(dir.path().to_path_buf());
+        let long_note = format!("notes/{}.md", "a".repeat(126));
+        assert!(s.load(&long_note).is_err());
+        assert!(s.load("notes/").is_err());
+        assert!(s.load("notes/a.md\0").is_err());
+        assert!(s.load("notes/a.md\n").is_err());
+        assert!(s.purge_entry("a\tb").is_err());
+        assert!(s.purge_entry(&"b".repeat(129)).is_err());
+        assert!(s.restore(&"b".repeat(129)).is_err());
+
+        let name_128 = format!("{}.png", "a".repeat(124));
+        let name_129 = format!("{}.png", "a".repeat(125));
+        assert!(s.attachment_file("01J1", &name_128).is_some());
+        assert!(s.attachment_file("01J1", &name_129).is_none());
+        for bad in [
+            "",
+            ".",
+            "..",
+            "img.png.",
+            "img.png ",
+            "img.png\t",
+            "CON.png",
+            "C:evil.png",
+            "a\\b.png",
+            "a/b.png",
+        ] {
+            assert!(
+                s.attachment_file("01J1", bad).is_none(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+    }
 }
