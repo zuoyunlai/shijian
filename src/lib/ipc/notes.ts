@@ -1,0 +1,157 @@
+// IPC commands for `notes`; re-exported through `$lib/ipc`.
+
+import { invoke } from "@tauri-apps/api/core";
+import type { ClipboardExcerpt, DuplicateGroup, NotePage, NotePatch, NoteRecord, NoteSummary, NoteVersion, NoteVersionContent, SaveResult, TrashEntry } from "./types";
+
+export function listNotes(): Promise<NoteRecord[]> {
+  return invoke<NoteRecord[]>("list_notes");
+}
+
+/** 全库高频标签词表（后端缓存，按出现频率排序）。 */
+export function noteTagVocabulary(): Promise<string[]> {
+  return invoke<string[]>("note_tag_vocabulary");
+}
+
+/** One page of lightweight note summaries for the main list. */
+export function listNotePage(offset: number, limit: number): Promise<NotePage> {
+  return invoke<NotePage>("list_note_page", { offset, limit });
+}
+
+/** Full note record (including body) for opening, copying, or AI actions. */
+export function getNote(relPath: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("get_note", { relPath });
+}
+
+export function createNote(body?: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("create_note", { body });
+}
+
+/**
+ * Creates a note whose body is encrypted before its first write.
+ *
+ * Used when AI output is derived from an encrypted note: creating a plaintext
+ * card and encrypting it afterwards leaves a window where the body is on disk
+ * in the clear.
+ */
+export function createEncryptedNote(body?: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("create_encrypted_note", { body });
+}
+
+/** Atomically duplicates a note (keeps encrypted notes encrypted on disk). */
+export function duplicateNote(relPath: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("duplicate_note", { relPath });
+}
+
+/** `SourceURL:` of the clipboard's HTML payload, or `null` when absent. */
+export function clipboardSource(): Promise<string | null> {
+  return invoke<string | null>("clipboard_source");
+}
+
+/**
+ * Reads the selected fragment out of the clipboard's `HTML Format` payload.
+ *
+ * Offline by construction: the fragment is already in what the user copied.
+ * `null` means there was no usable fragment, so callers fall back to plain text.
+ */
+export function clipboardExcerpt(): Promise<ClipboardExcerpt | null> {
+  return invoke<ClipboardExcerpt | null>("clipboard_excerpt");
+}
+
+export function saveNote(relPath: string, patch: NotePatch): Promise<SaveResult> {
+  return invoke<SaveResult>("save_note", { relPath, patch });
+}
+
+/**
+ * Moves a blank, source-free note to the trash. Resolves `false` when the note
+ * still has content (or metadata) and was left untouched.
+ */
+export function discardEmptyNote(relPath: string): Promise<boolean> {
+  return invoke<boolean>("discard_empty_note", { relPath });
+}
+
+/** Moves every blank note to the trash; resolves to how many went. */
+export function purgeEmptyNotes(): Promise<number> {
+  return invoke<number>("purge_empty_notes");
+}
+
+/**
+ * Stores a pasted image under the note's `attachments/{id}/` directory and
+ * returns the Markdown snippet `![图片](attachments/{id}/img-{n}.{ext})` to
+ * insert into the body. `ext` must be one of png/jpg/jpeg/gif/webp.
+ */
+export function savePastedImage(
+  relPath: string,
+  data: number[],
+  ext: string,
+): Promise<string> {
+  return invoke<string>("save_pasted_image", { relPath, data, ext });
+}
+
+/**
+ * Inline `data:` URL for one attachment. Encrypted notes are decrypted in
+ * memory by the backend, so previews never write plaintext to disk.
+ */
+/** Base64 `data:` URL of an encrypted attachment; the backend picks the MIME. */
+export function attachmentDataUrl(
+  relPath: string,
+  name: string,
+): Promise<string> {
+  return invoke<string>("attachment_data_url", { relPath, name });
+}
+
+export function ackDuplicate(relPath: string): Promise<void> {
+  return invoke<void>("ack_duplicate", { relPath });
+}
+
+export function deleteNote(relPath: string): Promise<void> {
+  return invoke<void>("delete_note", { relPath });
+}
+
+export function listTrash(): Promise<TrashEntry[]> {
+  return invoke<TrashEntry[]>("list_trash");
+}
+
+export function restoreNote(trashName: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("restore_note", { trashName });
+}
+
+export function purgeTrashEntry(trashName: string): Promise<void> {
+  return invoke<void>("purge_trash_entry", { trashName });
+}
+
+/** Versions of one note, newest first. */
+export function noteHistory(relPath: string): Promise<NoteVersion[]> {
+  return invoke<NoteVersion[]>("note_history", { relPath });
+}
+
+export function noteHistoryRead(
+  relPath: string,
+  version: string,
+): Promise<NoteVersionContent> {
+  return invoke<NoteVersionContent>("note_history_read", { relPath, version });
+}
+
+export function noteHistoryDelete(
+  relPath: string,
+  version: string,
+): Promise<void> {
+  return invoke<void>("note_history_delete", { relPath, version });
+}
+
+/** Deletes every version of one note; resolves with how many went. */
+export function noteHistoryClear(relPath: string): Promise<number> {
+  return invoke<number>("note_history_clear", { relPath });
+}
+
+export function searchNotes(query: string): Promise<NoteSummary[]> {
+  return invoke<NoteSummary[]>("search_notes", { query });
+}
+
+/** Resolves an Obsidian-style `[[target]]` link to a note path. */
+export function resolveNoteLink(target: string): Promise<string | null> {
+  return invoke<string | null>("resolve_note_link", { target });
+}
+
+export function duplicateGroups(): Promise<DuplicateGroup[]> {
+  return invoke<DuplicateGroup[]>("duplicate_groups");
+}

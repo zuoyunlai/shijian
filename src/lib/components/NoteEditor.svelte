@@ -27,6 +27,8 @@
   import { NoteDraft } from "#lib/note-draft.svelte.ts";
   import NoteHistoryPanel from "./NoteHistoryPanel.svelte";
   import TagEditor from "./TagEditor.svelte";
+  import NoteEditorToolbar from "./NoteEditorToolbar.svelte";
+  import NoteEditorConflictBar from "./NoteEditorConflictBar.svelte";
   import { toggleTaskLines } from "#lib/todos.ts";
   import { formatCardTime } from "#lib/format.ts";
   import { t } from "#lib/i18n.svelte.ts";
@@ -404,115 +406,22 @@
     backToList();
   }
 
-  // The overflow menu holds the actions that would otherwise crowd a ~250px
-  // toolbar. It closes on outside press, Escape, or after picking an action.
-  let moreOpen = $state(false);
-  let moreRoot: HTMLDivElement | undefined = $state();
   let historyOpen = $state(false);
-
-  $effect(() => {
-    if (!moreOpen) return;
-    function onPointerDown(event: PointerEvent): void {
-      if (
-        moreRoot &&
-        event.target instanceof Node &&
-        !moreRoot.contains(event.target)
-      ) {
-        moreOpen = false;
-      }
-    }
-    function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") moreOpen = false;
-    }
-    document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  });
 </script>
 
 <div class="editor">
-  <div class="bar">
-    <button type="button" class="back" onclick={() => void goBack()}>
-      ‹ {t("noteEditor.back")}
-    </button>
-    <div class="bar-right">
-      {#if draft.saveFailed}
-        <button
-          type="button"
-          class="retry-save"
-          onclick={() => void draft.flush()}
-        >
-          {t("noteEditor.saveFailed")} · {t("noteEditor.retrySave")}
-        </button>
-      {:else}
-        <span class="state">
-          {draft.saving ? t("noteEditor.saving") : t("noteEditor.autoSave")}
-        </span>
-      {/if}
-      <button
-        type="button"
-        class="preview-toggle"
-        title={t("noteEditor.openWork")}
-        aria-label={t("noteEditor.openWork")}
-        disabled={suspended}
-        onclick={() => void openWorkWindow(record.relPath)}
-      >
-        ⤢
-      </button>
-      <button
-        type="button"
-        class="preview-toggle"
-        onclick={() => void togglePreview()}
-      >
-        {previewing ? t("noteEditor.edit") : t("noteEditor.preview")}
-      </button>
-      <div class="more" bind:this={moreRoot}>
-        <button
-          type="button"
-          class="preview-toggle more-trigger"
-          title={t("noteEditor.more")}
-          aria-label={t("noteEditor.more")}
-          aria-expanded={moreOpen}
-          onclick={() => (moreOpen = !moreOpen)}
-        >
-          ···
-        </button>
-        {#if moreOpen}
-          <div class="more-menu" role="menu">
-            <button
-              type="button"
-              class="more-item"
-              role="menuitem"
-              disabled={previewing || suspended}
-              title={t("noteEditor.todoHint")}
-              onclick={() => {
-                moreOpen = false;
-                convertTasks();
-              }}
-            >
-              {t("noteEditor.todo")}
-            </button>
-            <button
-              type="button"
-              class="more-item"
-              role="menuitem"
-              disabled={suspended}
-              title={t("noteEditor.history")}
-              onclick={() => {
-                moreOpen = false;
-                historyOpen = true;
-              }}
-            >
-              {t("noteEditor.history")}
-            </button>
-          </div>
-        {/if}
-      </div>
-    </div>
-  </div>
+  <NoteEditorToolbar
+    saveFailed={draft.saveFailed}
+    saving={draft.saving}
+    {suspended}
+    {previewing}
+    onBack={goBack}
+    onRetry={() => void draft.flush()}
+    onOpenWork={() => void openWorkWindow(record.relPath)}
+    onTogglePreview={togglePreview}
+    onConvertTasks={convertTasks}
+    onOpenHistory={() => (historyOpen = true)}
+  />
 
   {#if showSource}
     <div class="source-row">
@@ -560,22 +469,11 @@
   {/if}
 
   {#if draft.externalBody !== null}
-    <div class="ai-bar conflict-bar" role="alert">
-      <span class="ai-text">{t("noteEditor.externalChanged")}</span>
-      <button type="button" class="ai-action" onclick={() => void draft.acceptExternal()}>
-        {t("noteEditor.useExternal")}
-      </button>
-      <button
-        type="button"
-        class="ai-action"
-        onclick={() => void draft.keepLocalOverExternal()}
-      >
-        {t("noteEditor.keepMine")}
-      </button>
-      <button type="button" class="ai-action" onclick={() => void draft.saveLocalAsCopy()}>
-        {t("noteEditor.saveCopy")}
-      </button>
-    </div>
+    <NoteEditorConflictBar
+      onAccept={() => void draft.acceptExternal()}
+      onKeepLocal={() => void draft.keepLocalOverExternal()}
+      onSaveCopy={() => void draft.saveLocalAsCopy()}
+    />
   {/if}
 
   {#if editingSource}
@@ -958,122 +856,6 @@
     /* The textarea scrolls itself; this only guards very short windows where
        the fixed rows exceed the panel height. */
     overflow-y: auto;
-  }
-
-  .bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: var(--space-1) 0 var(--space-5);
-  }
-
-  .back {
-    padding: var(--space-2) var(--space-4);
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--muted-foreground);
-    font: inherit;
-    font-size: var(--text-sm);
-    cursor: pointer;
-  }
-
-  .back:hover {
-    background: var(--accent);
-    color: var(--accent-foreground);
-  }
-
-  .state {
-    color: var(--muted-foreground);
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .bar-right {
-    display: flex;
-    align-items: center;
-    gap: var(--space-4);
-  }
-
-  .retry-save {
-    padding: 2px var(--space-3);
-    border: 1px solid var(--destructive);
-    border-radius: var(--radius-xs);
-    background: var(--destructive-soft);
-    color: var(--destructive);
-    font: inherit;
-    font-size: var(--text-xs);
-    cursor: pointer;
-  }
-
-  .preview-toggle {
-    padding: var(--space-2) var(--space-4);
-    border: 1px solid var(--input);
-    border-radius: var(--radius-sm);
-    background: var(--card);
-    color: var(--foreground);
-    font: inherit;
-    font-size: var(--text-sm);
-    cursor: pointer;
-  }
-
-  .preview-toggle:hover {
-    background: var(--accent);
-    color: var(--accent-foreground);
-  }
-
-  .preview-toggle:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-
-  /* Overflow menu: on a ~250px toolbar only two actions fit beside the back
-     button, so everything else lives here rather than pushing the row wider. */
-  .more {
-    position: relative;
-    display: inline-flex;
-  }
-
-  .more-trigger {
-    letter-spacing: 1px;
-  }
-
-  .more-menu {
-    position: absolute;
-    top: calc(100% + 4px);
-    inset-inline-end: 0;
-    z-index: 20;
-    min-width: 132px;
-    padding: var(--space-2);
-    border: 1px solid var(--popover-border);
-    border-radius: var(--radius-lg);
-    background: var(--popover);
-    color: var(--popover-foreground);
-    box-shadow: var(--shadow-popover);
-  }
-
-  .more-item {
-    display: block;
-    width: 100%;
-    padding: var(--space-3) var(--space-4);
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    font-size: var(--text-sm);
-    text-align: start;
-    cursor: pointer;
-  }
-
-  .more-item:hover:not(:disabled) {
-    background: var(--accent);
-    color: var(--accent-foreground);
-  }
-
-  .more-item:disabled {
-    opacity: 0.5;
-    cursor: default;
   }
 
   .source-row {
