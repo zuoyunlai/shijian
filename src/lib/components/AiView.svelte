@@ -7,6 +7,7 @@
   import { t } from "#lib/i18n.svelte.ts";
   import AssistantMarkdown from "./AssistantMarkdown.svelte";
   import AiSources from "./AiSources.svelte";
+  import AiMeta from "./AiMeta.svelte";
   import {
     acceptAiNotice,
     activeAiNotePath,
@@ -73,7 +74,6 @@
   );
   const result = $derived(store.ai.result);
   const resultData = $derived(result?.result ?? null);
-  const lastMeta = $derived(store.ai.lastMeta);
   /** The action row only applies to a single-note context. */
   const noteContext = $derived(
     store.ai.context.kind === "note" && store.ai.context.relPath !== null,
@@ -591,53 +591,8 @@
         </button>
       </div>
     {/if}
-    {#if lastMeta}
-      <div class="meta">
-        {#if lastMeta.promptTokens !== null || lastMeta.completionTokens !== null}
-          <span>
-            {t("ai.usage", lastMeta.promptTokens ?? 0, lastMeta.completionTokens ?? 0)}
-          </span>
-        {/if}
-        {#if lastMeta.skippedEncrypted > 0}
-          <span>{t("ai.skippedEncrypted")}</span>
-        {/if}
-        {#if lastMeta.searchFailed}
-          <!-- A failed search and "the model chose not to search" are different
-               facts; saying nothing would let the answer look sourced. -->
-          <span>{t("ai.searchFailed")}</span>
-        {:else if lastMeta.searches > 0}
-          <span>{t("ai.searched", lastMeta.searches)}</span>
-        {:else if store.ai.web && webSupported && store.ai.status?.searchCountSupported}
-          <!-- The switch was on and nothing was searched. Silence here reads as
-               "it searched and found nothing", which is a different claim. -->
-          <span>{t("ai.searchedNone")}</span>
-        {/if}
-        {#if lastMeta.skippedLocked > 0}
-          <span>{t("ai.skippedLocked")}</span>
-        {/if}
-        {#if lastMeta.imagesSkipped > 0}
-          <!-- 有图没发出去：不说清楚，用户会以为模型看过这张图。 -->
-          <span>
-            {t(
-              "ai.imagesSkipped",
-              lastMeta.imagesSkipped,
-              t(lastMeta.imagesSkippedReason || "ai.imagesUnreadable"),
-            )}
-          </span>
-        {/if}
-        {#if lastMeta.ragMode === "hybrid"}
-          <span>{t("ai.ragHybrid")}</span>
-        {:else if lastMeta.ragMode === "semantic"}
-          <span>{t("ai.ragSemantic")}</span>
-        {:else if lastMeta.ragMode === "keyword"}
-          <span>{t("ai.ragKeyword")}</span>
-        {:else if lastMeta.ragMode === "none"}
-          <span>{t("ai.ragNoResults")}</span>
-        {/if}
-        {#if lastMeta.truncated}
-          <span>{t("ai.truncated")}</span>
-        {/if}
-      </div>
+    {#if store.ai.lastMeta}
+      <AiMeta meta={store.ai.lastMeta} />
     {/if}
   </div>
 
@@ -1069,14 +1024,6 @@
     color: var(--muted-foreground);
   }
 
-
-  .meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-3);
-    color: var(--muted-foreground);
-    font-size: var(--text-xs);
-  }
 
   .msg.assistant :global(p) {
     margin: 0 0 var(--space-3);
