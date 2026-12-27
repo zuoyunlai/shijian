@@ -66,6 +66,8 @@ function installTauriMock(config: {
   dataDir?: string;
   /** Path returned by default_data_dir (default null = unavailable). */
   defaultDataDir?: string | null;
+  /** Path returned by the native folder picker (plugin:dialog|open). */
+  pickedDir?: string | null;
   /** Master password `vault_unlock` accepts; omit to accept any password. */
   vaultPassword?: string;
   /**
@@ -227,6 +229,8 @@ function installTauriMock(config: {
             rawJson: {},
           };
         }
+        case "plugin:dialog|open":
+          return config.pickedDir ?? null;
         case "plugin:updater|download_and_install":
         case "plugin:updater|install":
         case "plugin:resources|close":
@@ -743,6 +747,41 @@ test("the vault field rejects a wrong password, unlocks, and locks again", async
       .map((call) => call.args.password),
   ).toEqual(["wrong-password", "correct-horse"]);
   expect(calls.filter((call) => call.cmd === "vault_lock")).toHaveLength(1);
+});
+
+test("the data directory card scans a picked folder and migrates to it", async ({
+  page,
+}) => {
+  await page.addInitScript(installTauriMock, {
+    notes: seedNotes(2),
+    dataDir: "C:/Notes",
+    pickedDir: "D:/Vault",
+    appVersion: APP_VERSION,
+  });
+  await page.goto("/");
+  await expect(page.getByText("Summary preview 0")).toBeVisible();
+
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "设置" })).toBeVisible();
+
+  const card = page.locator(".settings > .field").filter({
+    has: page.locator(".label", { hasText: /^数据目录$/ }),
+  });
+  await expect(card.locator(".value")).toContainText("C:/Notes");
+  await card.getByRole("button", { name: "更换数据目录 ›" }).click();
+  await expect(card.locator(".picked")).toContainText("D:/Vault");
+  await expect(card).toContainText("新目录找到 2 条便签");
+  await card.getByRole("button", { name: "迁移到新目录" }).click();
+  await expect(card).toContainText("已迁移并切换到新目录");
+
+  const calls = await invoked(page);
+  expect(
+    calls
+      .filter((call) => call.cmd === "scan_data_dir")
+      .map((call) => call.args.path),
+  ).toEqual(["D:/Vault"]);
+  const initCall = calls.find((call) => call.cmd === "init_data_dir");
+  expect(initCall?.args).toMatchObject({ path: "D:/Vault", mode: "migrate" });
 });
 
 test("the update card reports up to date and installs an offered version", async ({
