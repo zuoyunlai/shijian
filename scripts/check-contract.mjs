@@ -150,7 +150,7 @@ const readIpcDir = (dir) => readdirSync(dir).filter((f) => f.endsWith(".ts")).ma
 // The IPC layer is a barrel (`ipc.ts`) plus per-domain files under `ipc/`.
 const ipc = readFileSync(join(root, "src/lib/ipc.ts"), "utf8") + "\n" + readIpcDir(join(root, "src/lib/ipc"));
 const noteRs = readFileSync(join(root, "src-tauri/src/note.rs"), "utf8");
-const indexRs = readFileSync(join(root, "src-tauri/src/index.rs"), "utf8");
+const indexRs = readFileSync(join(root, "src-tauri/src/index/mod.rs"), "utf8");
 // `core` is a directory module; the DTOs live in its `mod.rs`.
 const coreRs = readFileSync(join(root, "src-tauri/src/core/mod.rs"), "utf8");
 const readAiCommandsDir = (dir, _enc) => readdirSync(dir).filter((f) => f.endsWith(".rs")).map((f) => readFileSync(join(dir, f), "utf8")).join("\n");
