@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import CleanupView from "./CleanupView.svelte";
   import TrashView from "./TrashView.svelte";
   import StickyImport from "./StickyImport.svelte";
   import VaultSettings from "./VaultSettings.svelte";
   import AiSettings from "./AiSettings.svelte";
   import DataDirSettings from "./DataDirSettings.svelte";
+  import UpdateSettings from "./UpdateSettings.svelte";
   import MobileCapture from "./MobileCapture.svelte";
   import type { Edge, PaletteId, ThemeMode } from "#lib/ipc.ts";
   import {
@@ -18,14 +18,6 @@
   import { PALETTES, paletteAccent, THEME_MODES, paletteLabel, themeModeLabel } from "#lib/theme.ts";
 import { t, locale, setLocale, type Locale } from "#lib/i18n.svelte.ts";
 import { describeBackendError } from "#lib/errors.ts";
-  import {
-    appVersion,
-    checkForUpdate,
-    installPendingUpdate,
-    installNote,
-    updateStatusText,
-    type UpdateStatus,
-  } from "#lib/updates.ts";
 
   let hotkey = $state("");
   let clipHotkey = $state("");
@@ -43,40 +35,6 @@ import { describeBackendError } from "#lib/errors.ts";
   let showTrash = $state(false);
   /** The Windows Sticky Notes import screen replaces the settings form. */
   let showImport = $state(false);
-  let updaterState = $state<UpdateStatus>({ kind: "idle" });
-  let busyUpdating = $state(false);
-  let currentVersion = $state("");
-
-  onMount(() => {
-    void appVersion().then((version) => (currentVersion = version));
-  });
-
-  /**
-   * Checks the release endpoint, and installs the update if the user asks.
-   *
-   * Downloading and installing never restarts the app on its own: the new
-   * build takes effect at the next launch.
-   */
-  async function runUpdateCheck(): Promise<void> {
-    if (busyUpdating) return;
-    busyUpdating = true;
-    updaterState = { kind: "checking" };
-    updaterState = await checkForUpdate();
-    busyUpdating = false;
-  }
-
-  async function applyUpdate(): Promise<void> {
-    if (busyUpdating) return;
-    busyUpdating = true;
-    const target = updaterState;
-    updaterState =
-      target.kind === "available"
-        ? { kind: "installing", version: target.version }
-        : target;
-    updaterState = await installPendingUpdate();
-    busyUpdating = false;
-  }
-
   /** Trash retention in days; 0 keeps trashed notes forever. */
   let trashPurgeDays = $state(0);
   /**
@@ -576,47 +534,7 @@ import { describeBackendError } from "#lib/errors.ts";
     {/if}
   </div>
 
-  <section class="field">
-    <span class="label">{t("updates.title")}</span>
-    {#if currentVersion}
-      <span class="value">{t("updates.currentVersion", currentVersion)}</span>
-    {/if}
-    <div class="row">
-      <button
-        type="button"
-        class="secondary"
-        disabled={busyUpdating}
-        onclick={() => void runUpdateCheck()}
-      >
-        {busyUpdating && updaterState.kind === "checking"
-          ? t("updates.checking")
-          : t("updates.check")}
-      </button>
-      {#if updaterState.kind === "available"}
-        <button
-          type="button"
-          class="primary"
-          disabled={busyUpdating}
-          onclick={() => void applyUpdate()}
-        >
-          {t("updates.install")}
-        </button>
-      {/if}
-    </div>
-    {#if updaterState.kind === "available" || updaterState.kind === "installing"}
-      <span class="hint">{installNote()}</span>
-    {/if}
-    {#if updaterState.kind !== "idle"}
-      <span
-        class="hint"
-        class:error={updaterState.kind === "failed"}
-        class:success={updaterState.kind === "installed"}
-      >
-        {updateStatusText(updaterState)}
-      </span>
-    {/if}
-    <span class="hint">{t("updates.hint")}</span>
-  </section>
+  <UpdateSettings />
 </div>
 {/if}
 
@@ -690,14 +608,6 @@ import { describeBackendError } from "#lib/errors.ts";
     color: var(--foreground);
     font-size: var(--text-sm);
     font-weight: 600;
-  }
-
-  .value {
-    min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-all;
-    color: var(--foreground);
-    font-size: var(--text-md);
   }
 
   .input {
@@ -836,48 +746,6 @@ import { describeBackendError } from "#lib/errors.ts";
 
   /* The directory swap flow: a sub-block inside the group, split off by a
      hairline rather than a second card. */
-  .secondary {
-    padding: var(--space-3) var(--space-6);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--card);
-    color: var(--foreground);
-    font: inherit;
-    font-size: var(--text-sm);
-    cursor: pointer;
-  }
-
-  .secondary:hover:not(:disabled) {
-    background: var(--accent);
-    color: var(--accent-foreground);
-  }
-
-  .primary {
-    padding: var(--space-3) var(--space-6);
-    border: none;
-    border-radius: var(--radius-sm);
-    background: var(--primary);
-    color: var(--primary-foreground);
-    font: inherit;
-    font-size: var(--text-sm);
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .primary:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--primary) 88%, var(--foreground));
-  }
-
-  .primary:disabled {
-    opacity: 0.55;
-    cursor: default;
-  }
-
-  .secondary:disabled {
-    opacity: 0.55;
-    cursor: default;
-  }
-
   .link {
     align-self: flex-start;
     padding: var(--space-2) 0;
