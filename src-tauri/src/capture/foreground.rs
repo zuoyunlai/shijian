@@ -272,6 +272,17 @@ mod tests {
     }
 
     #[test]
+    fn freshness_boundary_is_inclusive_at_max_age() {
+        assert!(is_fresh(Duration::ZERO));
+        assert!(is_fresh(Duration::from_secs(300)));
+        assert!(!is_fresh(Duration::from_millis(300_001)));
+        // Case-insensitive, and a longer executable name that merely starts
+        // with the crate name is a different app.
+        assert!(should_ignore("SHIJIAN.EXE"));
+        assert!(!should_ignore("shijian-helper.exe"));
+    }
+
+    #[test]
     fn capture_gate_toggles() {
         set_capture_enabled(false);
         assert!(!capture_enabled());

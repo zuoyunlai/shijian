@@ -204,4 +204,24 @@ mod tests {
         assert!(begin());
         end();
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn console_detection_rejects_null_and_desktop_handles() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+
+        // A null handle has no class name: the FFI call must fail safely.
+        assert!(!is_console_window(HWND(std::ptr::null_mut())));
+        // The desktop window exists but is not a console class.
+        let desktop = unsafe { GetDesktopWindow() };
+        assert!(!is_console_window(desktop));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn modifier_wait_honours_a_zero_timeout() {
+        // With no time budget the wait must return at once instead of polling.
+        assert!(!wait_modifiers_released(std::time::Duration::ZERO));
+    }
 }
