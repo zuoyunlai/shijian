@@ -12,6 +12,7 @@ vite.config.ts.timestamp-*
 # Local agent workspace cache
 .qoder/
 .trae/
+.goosehints
 
 # Superpowers working material: screenshots and diffs from the design
 # sessions. Not part of the source tree.
