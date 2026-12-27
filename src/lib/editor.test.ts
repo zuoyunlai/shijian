@@ -130,6 +130,27 @@ describe("Markdown XSS & protocol hardening (P0-1)", () => {
     const tags = extractTags(clean);
     expect(tags).toEqual(["<p>", "</p>"]);
   });
+
+  it("keeps the sanitised output frozen for a representative hostile document", () => {
+    // A snapshot of the single sanitisation exit: any change to DOMPurify
+    // config, the hook, or the allowlists shows up here as a diff to review.
+    const dirty = [
+      '<h2 id="x" onclick="evil()">Title</h2>',
+      '<p>ok <a href="https://example.com/a?x=1&y=2" onclick="x()">link</a></p>',
+      '<p><a href="javascript:alert(1)">bad</a></p>',
+      '<img src="data:image/png;base64,AA" alt="ok">',
+      '<img src="data:image/svg+xml;base64,AA" alt="bad">',
+      '<script>alert(1)</script>',
+      '<div><span style="color:red">styled</span></div>',
+    ].join("");
+    expect(sanitizeRenderedHtml(dirty)).toBe(
+      '<h2>Title</h2>' +
+        '<p>ok <a href="https://example.com/a?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">link</a></p>' +
+        '<p><a href="#" target="_blank" rel="noopener noreferrer">bad</a></p>' +
+        '<img src="data:image/png;base64,AA" alt="ok">' +
+        "styled",
+    );
+  });
 });
 
 describe("Attachment path & URL allowlists (P0-2)", () => {
