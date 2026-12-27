@@ -6,6 +6,7 @@
   import { copySensitive } from "#lib/ipc.ts";
   import { t } from "#lib/i18n.svelte.ts";
   import AssistantMarkdown from "./AssistantMarkdown.svelte";
+  import AiSources from "./AiSources.svelte";
   import {
     acceptAiNotice,
     activeAiNotePath,
@@ -171,15 +172,6 @@
     }
     node.addEventListener("click", onclick);
     return { destroy: () => node.removeEventListener("click", onclick) };
-  }
-
-  /** Fallback label for a citation that came without a title. */
-  function hostOf(url: string): string {
-    try {
-      return new URL(url).hostname.replace(/^www\./, "");
-    } catch {
-      return url;
-    }
   }
 
   /** Shows a short result under one reply, then clears itself. */
@@ -552,42 +544,10 @@
               index === messages.length - 1 &&
               message.content.length > 0}
           />
-          {#if store.ai.citations[index]?.length}
-            <div class="cites">
-              <span class="cites-label">{t("ai.sources")}</span>
-              {#each store.ai.citations[index] as citation, position}
-                {#if /^https?:\/\//i.test(citation.url)}
-                  <a
-                    href={citation.url}
-                    class="cite"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {position + 1}. {citation.title?.trim() || hostOf(citation.url)}
-                  </a>
-                {:else}
-                  <span class="cite">
-                    {position + 1}. {citation.title?.trim() || hostOf(citation.url)}
-                  </span>
-                {/if}
-              {/each}
-            </div>
-          {/if}
-          {#if store.ai.noteCitations[index]?.length}
-            <div class="cites">
-              <span class="cites-label">{t("ai.noteSources")}</span>
-              {#each store.ai.noteCitations[index] as citation, position}
-                <button
-                  type="button"
-                  class="cite note-cite"
-                  title={citation.snippet}
-                  onclick={() => void openNote(citation.relPath)}
-                >
-                  {position + 1}. {citation.title}
-                </button>
-              {/each}
-            </div>
-          {/if}
+          <AiSources
+            citations={store.ai.citations[index]}
+            noteCitations={store.ai.noteCitations[index]}
+          />
           {#if message.content.trim()}
             <div class="msg-actions">
               <button
@@ -1109,40 +1069,6 @@
     color: var(--muted-foreground);
   }
 
-  /* Cited sources live inside the bubble, under the answer. */
-  .cites {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    margin-top: var(--space-4);
-    padding-top: var(--space-3);
-    border-top: 1px solid var(--border);
-    font-size: var(--text-xs);
-    color: var(--muted-foreground);
-  }
-
-  .cites-label {
-    font-weight: 600;
-  }
-
-  .cite {
-    color: var(--primary);
-    text-decoration: none;
-    overflow-wrap: anywhere;
-  }
-
-  .cite:hover {
-    text-decoration: underline;
-  }
-
-  .note-cite {
-    padding: 0;
-    border: none;
-    background: none;
-    font: inherit;
-    cursor: pointer;
-    text-align: left;
-  }
 
   .meta {
     display: flex;
