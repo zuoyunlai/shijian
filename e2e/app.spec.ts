@@ -62,6 +62,13 @@ function installTauriMock(config: {
   };
   /** Version returned by plugin:app|version (defaults to package.json at the call site). */
   appVersion?: string;
+  /** Master password `vault_unlock` accepts; omit to accept any password. */
+  vaultPassword?: string;
+  /**
+   * `plugin:updater|check` answers consumed in order: `null` means up to date,
+   * `{ version }` means an update is offered.
+   */
+  updates?: Array<{ version: string } | null>;
 }) {
   const { notes, label = "main", aiReady = false } = config;
   const vaultState = config.vault ?? {
@@ -169,6 +176,8 @@ function installTauriMock(config: {
   const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
   let callbackId = 100;
   let eventId = 1;
+  let updateRid = 0;
+  const updateQueue = [...(config.updates ?? [])];
   let nextNote = notes.length;
   // Mirrors the backend: a version of the previous body is kept on each real
   // body change, so the history panel has something faithful to list.
@@ -200,6 +209,23 @@ function installTauriMock(config: {
       switch (cmd) {
         case "plugin:app|version":
           return config.appVersion ?? "0.0.0";
+        case "plugin:updater|check": {
+          const next = updateQueue.shift() ?? null;
+          if (next === null) return null;
+          updateRid += 1;
+          return {
+            rid: updateRid,
+            currentVersion: config.appVersion ?? "0.0.0",
+            version: next.version,
+            date: "2026-12-27T00:00:00Z",
+            body: "E2E update",
+            rawJson: {},
+          };
+        }
+        case "plugin:updater|download_and_install":
+        case "plugin:updater|install":
+        case "plugin:resources|close":
+          return null;
         case "plugin:event|listen":
           return eventId++;
         case "plugin:event|unlisten":
@@ -211,6 +237,20 @@ function installTauriMock(config: {
         case "vault_status":
           // `configured` + `unlocked` is what reveals the batch actions.
           return JSON.parse(JSON.stringify(vaultState));
+        case "vault_unlock": {
+          const password = String(args.password ?? "");
+          if (
+            config.vaultPassword !== undefined &&
+            password !== config.vaultPassword
+          ) {
+            throw new Error("密码错误");
+          }
+          vaultState.unlocked = true;
+          return null;
+        }
+        case "vault_lock":
+          vaultState.unlocked = false;
+          return null;
         case "batch_encrypt":
         case "batch_decrypt": {
           // The configured first runs "interrupt" (write error mid-batch): the
@@ -599,6 +639,100 @@ test("settings shows the update card last with the running version", async ({ pa
   const lastCard = page.locator(".settings > .field").last();
   await expect(lastCard).toContainText("更新");
   await expect(lastCard).toContainText(`当前版本 ${APP_VERSION}`);
+});
+
+test("the vault field rejects a wrong password, unlocks, and locks again", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 420, height: 900 });
+  await page.addInitScript(installTauriMock, {
+    notes: seedNotes(2),
+    vault: { configured: true, unlocked: false, multiple: false },
+    vaultPassword: "correct-horse",
+    appVersion: APP_VERSION,
+  });
+  await page.goto("/");
+  await expect(page.getByText("Summary preview 0")).toBeVisible();
+
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "设置" })).toBeVisible();
+
+  const vaultField = page.locator(".settings > .field").filter({
+    has: page.locator(".label", { hasText: /^保险箱$/ }),
+  });
+  await expect(vaultField.locator(".state")).toHaveText("已锁定");
+
+  // Wrong password: the backend error is translated instead of shown raw.
+  await vaultField.locator('input[type="password"]').fill("wrong-password");
+  await vaultField.getByRole("button", { name: "解锁", exact: true }).click();
+  await expect(vaultField.locator(".hint.error")).toContainText(
+    "密码不对，请再试一次",
+  );
+  await expect(vaultField.locator(".state")).toHaveText("已锁定");
+
+  // Right password: the vault opens and the batch actions appear.
+  await vaultField.locator('input[type="password"]').fill("correct-horse");
+  await vaultField.getByRole("button", { name: "解锁", exact: true }).click();
+  await expect(vaultField.locator(".state")).toHaveText("已解锁");
+  await expect(
+    vaultField.getByRole("button", { name: "加密密钥类便签" }),
+  ).toBeVisible();
+  await expect(vaultField.locator(".hint.error")).toHaveCount(0);
+
+  // Locking again flips the status back and tells the backend.
+  await vaultField.getByRole("button", { name: "立即锁定" }).click();
+  await expect(vaultField.locator(".state")).toHaveText("已锁定");
+  await expect(
+    vaultField.getByRole("button", { name: "加密密钥类便签" }),
+  ).toHaveCount(0);
+
+  const calls = await invoked(page);
+  expect(
+    calls
+      .filter((call) => call.cmd === "vault_unlock")
+      .map((call) => call.args.password),
+  ).toEqual(["wrong-password", "correct-horse"]);
+  expect(calls.filter((call) => call.cmd === "vault_lock")).toHaveLength(1);
+});
+
+test("the update card reports up to date and installs an offered version", async ({
+  page,
+}) => {
+  await page.addInitScript(installTauriMock, {
+    notes: seedNotes(1),
+    // First check: no update. Second: an update is offered and installs.
+    updates: [null, { version: "9.9.9" }],
+    appVersion: APP_VERSION,
+  });
+  await page.goto("/");
+  await expect(page.getByText("Summary preview 0")).toBeVisible();
+
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "设置" })).toBeVisible();
+
+  const card = page.locator(".settings > .field").filter({
+    hasText: "检查更新",
+  });
+  await card.getByRole("button", { name: "检查更新" }).click();
+  await expect(card).toContainText(`已是最新版本（${APP_VERSION}）`);
+  await expect(card.getByRole("button", { name: "下载并安装" })).toHaveCount(0);
+
+  await card.getByRole("button", { name: "检查更新" }).click();
+  await expect(card).toContainText("发现新版本 9.9.9");
+  const install = card.getByRole("button", { name: "下载并安装" });
+  await expect(install).toBeVisible();
+  await install.click();
+  await expect(card).toContainText("已安装 9.9.9，重新打开后生效");
+
+  const calls = await invoked(page);
+  expect(
+    calls.filter((call) => call.cmd === "plugin:updater|check"),
+  ).toHaveLength(2);
+  expect(
+    calls.filter(
+      (call) => call.cmd === "plugin:updater|download_and_install",
+    ),
+  ).toHaveLength(1);
 });
 
 test("the work window edits on the left and previews on the right", async ({
