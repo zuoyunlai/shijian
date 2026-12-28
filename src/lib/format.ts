@@ -54,13 +54,22 @@ export function summarizeRecord(record: NoteRecord): NoteSummary {
   } else {
     preview = record.body;
   }
+  // 归类为密钥但未加密的便签：摘要不能留在前端的列表里，与后端的
+  // `body_withheld` 口径一致（后端列表摘要也是空的）。
+  const secretMasked =
+    !record.encrypted &&
+    (record.note.secret || record.category === "secret");
+  if (secretMasked) {
+    preview = "";
+  }
   return {
     relPath: record.relPath,
     note: record.note,
     category: record.category,
     encrypted: record.encrypted,
     locked: record.locked,
+    secretMasked,
     preview,
-    imageName: firstAttachmentImage(record.body),
+    imageName: secretMasked ? null : firstAttachmentImage(record.body),
   };
 }

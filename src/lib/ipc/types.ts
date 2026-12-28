@@ -64,6 +64,11 @@ export interface NoteSummary {
   category: string;
   encrypted: boolean;
   locked: boolean;
+  /**
+   * 归类为密钥但未加密：正文只留在文件里，摘要不随列表过 IPC。
+   * 卡片显示遮罩，用户点「显示原文」才按需取回。
+   */
+  secretMasked: boolean;
   /** Capped plaintext preview; empty while an encrypted note is locked. */
   preview: string;
   /** File name of the first `attachments/...` image referenced by the note. */

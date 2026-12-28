@@ -13,6 +13,12 @@
   import { colorFor } from "#lib/colors.ts";
   import { formatCardTime } from "#lib/format.ts";
   import { summaryRuns } from "#lib/summary.ts";
+  import {
+    forgetRevealed,
+    isRevealing,
+    revealSecret,
+    revealedFor,
+  } from "#lib/store-secret.svelte.ts";
   import { assetUrlForAttachment, attachmentsRoot } from "#lib/editor.ts";
   import CardMenu from "./CardMenu.svelte";
   import Icon from "./Icon.svelte";
@@ -76,13 +82,20 @@
   );
   const time = $derived(formatCardTime(record.note.updated, new Date()));
   const locked = $derived(record.locked);
+  /** Filed as a secret but not encrypted: the body stays in the file. */
+  const secretMasked = $derived(record.secretMasked);
+  /** The preview the user asked to see, once revealed. */
+  const revealedText = $derived(secretMasked ? revealedFor(record.relPath) : "");
+  const revealing = $derived(secretMasked ? isRevealing(record.relPath) : false);
   /** Secret content schedules a clipboard auto-clear after copying. */
   const sensitive = $derived(
     record.note.secret || record.encrypted || record.category === "secret",
   );
   /** Stripped Markdown runs: a code block stays a chip, hits can be marked. */
   const previewRuns = $derived(
-    locked ? [] : summaryRuns(record.preview, { maxLen: 90, highlight: query }),
+    locked
+      ? []
+      : summaryRuns(revealedText || record.preview, { maxLen: 90, highlight: query }),
   );
   const imageName = $derived(locked ? null : record.imageName);
   const tags = $derived(record.note.tags ?? []);
@@ -207,6 +220,10 @@
     </span>
     {#if locked}
       <span class="preview">{t("vault.masked")}</span>
+    {:else if secretMasked && !revealedText}
+      <!-- A secret note shows a mask, never its preview: the plaintext must
+           not sit on screen while the user scans the list. -->
+      <span class="preview masked">{t("noteCard.secretMasked")}</span>
     {:else if previewRuns.length > 0}
       <span class="preview"><SummaryText runs={previewRuns} /></span>
     {:else if imageName}
@@ -250,6 +267,32 @@
       >
         <Icon name="copy" />
         <span class="label">{t("noteCard.copy")}</span>
+      </button>
+    {/if}
+    <!-- The reveal lives in the footer, not inside the "open" button: a
+         button inside a button is invalid markup, and clicking the card must
+         keep meaning "open the note". -->
+    {#if secretMasked}
+      <button
+        type="button"
+        class="action"
+        title={revealedText ? t("noteCard.hideSecret") : t("noteCard.revealSecret")}
+        aria-label={revealedText ? t("noteCard.hideSecret") : t("noteCard.revealSecret")}
+        aria-pressed={revealedText ? "true" : "false"}
+        disabled={revealing}
+        onclick={() =>
+          revealedText
+            ? forgetRevealed(record.relPath)
+            : void revealSecret(record.relPath)}
+      >
+        <Icon name={revealedText ? "eyeOff" : "eye"} />
+        <span class="label">
+          {revealing
+            ? t("noteCard.revealingSecret")
+            : revealedText
+              ? t("noteCard.hideSecret")
+              : t("noteCard.revealSecret")}
+        </span>
       </button>
     {/if}
     <!-- Deliberately not gated on the vault: a locked note still opens in the
@@ -435,6 +478,13 @@
     margin-top: var(--space-3);
     border-radius: var(--radius-md);
     box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 12%, transparent);
+  }
+
+  /* The mask of a secret note: muted, and in the card's own ink rather than
+     in the foreground colour, so a scanned list does not read as content. */
+  .preview.masked {
+    color: color-mix(in oklab, currentColor 55%, transparent);
+    font-style: italic;
   }
 
   /* A real row inside the card: the two primary actions on the left, the ⋯

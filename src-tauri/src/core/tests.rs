@@ -1313,9 +1313,69 @@ fn secret_notes_keep_no_body_in_the_index_and_stay_searchable() {
     assert_eq!(c.search("密钥").len(), 1);
     assert!(c.search("not-in-this-note").is_empty());
 
-    // The card preview and the editor still show what the file holds.
-    assert_eq!(c.list_page(0, 10).items[0].preview, body);
+    // The card shows a mask, not the secret: the preview of a secret note
+    // must not ride along in every list render. The editor still shows what
+    // the file holds, and an explicit reveal hands back the preview.
+    let item = &c.list_page(0, 10).items[0];
+    assert!(item.secret_masked);
+    assert!(item.preview.is_empty());
+    assert!(item.image_name.is_none());
     assert_eq!(c.get(&rec.rel_path).unwrap().body, body);
+    assert_eq!(c.reveal_secret_preview(&rec.rel_path).unwrap(), body);
+}
+
+/// 「显示原文」只对「归类为密钥但未加密」的便签有效：普通便签的摘要本来
+/// 就已经在列表里，没有可揭示的东西。
+#[test]
+fn revealing_a_secret_preview_is_refused_for_ordinary_notes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let ordinary = c.create(Some("普通的一段笔记".into()), None).unwrap();
+    let err = c.reveal_secret_preview(&ordinary.rel_path).unwrap_err();
+    assert!(
+        err.to_string().contains("不是密钥类"),
+        "unexpected error: {err}"
+    );
+
+    // A note the user filed as a secret by hand is withheld too.
+    let secret = c.create(Some("手动标记的正文".into()), None).unwrap();
+    c.save(
+        &secret.rel_path,
+        NotePatch {
+            secret: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let page = c.list_page(0, 10);
+    let item = page
+        .items
+        .iter()
+        .find(|i| i.rel_path == secret.rel_path)
+        .unwrap();
+    assert!(item.secret_masked);
+    assert!(item.preview.is_empty());
+    assert_eq!(
+        c.reveal_secret_preview(&secret.rel_path).unwrap(),
+        "手动标记的正文"
+    );
+}
+
+/// 搜索命中一条密钥便签时，结果里也不能带明文摘要。
+#[test]
+fn search_results_mask_a_secret_note_preview() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    let token = "ghp_abcdefghijklmnopqrstuvwx1234567890";
+    let rec = c
+        .create(Some(format!("GitHub 部署密钥 {token}")), None)
+        .unwrap();
+    assert_eq!(rec.category, "secret");
+
+    let hits = c.search_summaries("ghp_abcd");
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].secret_masked);
+    assert!(hits[0].preview.is_empty(), "搜索结果不能带明文摘要");
 }
 
 /// 升级时不能只改新写入路径：旧索引里的明文字段要在打开时清掉，并截断 WAL。

@@ -111,6 +111,9 @@ pub struct NoteSummary {
     pub category: String,
     pub encrypted: bool,
     pub locked: bool,
+    /// 这条便签被归类为密钥但没有加密：正文只留在文件里，摘要不再跨
+    /// IPC 送到前端。用户要看得时点「显示原文」，正文按需从文件取。
+    pub secret_masked: bool,
     pub preview: String,
     pub image_name: Option<String>,
 }

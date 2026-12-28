@@ -5,6 +5,28 @@ impl Core {
         self.record_from_disk(rel)
     }
 
+    /// The preview of a note whose body is withheld from the index.
+    ///
+    /// A note filed as a secret but never encrypted keeps no body in SQLite,
+    /// so the card shows a mask instead of a preview. This is the explicit
+    /// reveal behind 「显示原文」: the body is read from the file (the file is
+    /// the truth) and only the capped preview comes back.
+    ///
+    /// A note that is *not* withheld has nothing to reveal — its preview is
+    /// already in the summary — so this returns an error rather than a body
+    /// the caller could have had for free.
+    pub fn reveal_secret_preview(&self, rel: &str) -> Result<String> {
+        let note = self
+            .store
+            .load(rel)
+            .with_context(|| format!("load note {rel}"))?;
+        let category = effective_category(&note);
+        if !body_withheld(&note, category) {
+            anyhow::bail!("该便签不是密钥类，无需揭示 / This note is not filed as a secret");
+        }
+        Ok(note.body.chars().take(SUMMARY_PREVIEW_CHARS).collect())
+    }
+
     /// Writes the file and updates the index. An all-whitespace body is not
     /// written, but source/color edits still apply to the stored note (its
     /// existing body is preserved). Encrypted notes can only be saved while the

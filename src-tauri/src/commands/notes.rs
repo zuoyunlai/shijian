@@ -28,6 +28,23 @@ pub async fn get_note(app: tauri::AppHandle, rel_path: String) -> Result<NoteRec
     .await
 }
 
+/// 显式揭示一条「归类为密钥但未加密」的便签的摘要。
+///
+/// 列表与时间线对这类便签只显示遮罩，正文留在文件里；这里是用户点
+/// 「显示原文」后按需取回的那一份。只取摘要长度，不返回整篇正文。
+#[tauri::command]
+pub async fn reveal_secret_preview(
+    app: tauri::AppHandle,
+    rel_path: String,
+) -> Result<String, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .reveal_secret_preview(&rel_path)
+            .map_err(to_message)
+    })
+    .await
+}
+
 /// Foreground source for a brand-new note, when capture is enabled.
 
 #[tauri::command]

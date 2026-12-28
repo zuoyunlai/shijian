@@ -33,6 +33,7 @@ import {
 import { refreshVaultStatus } from "./store-vault.svelte";
 import { resetAi } from "./store-ai.svelte";
 import { invalidateReview } from "./store-review.svelte";
+import { forgetAllRevealed } from "./store-secret.svelte";
 
 const NOTE_PAGE_SIZE = 80;
 
@@ -782,6 +783,9 @@ export async function syncPanelState(): Promise<void> {
 /** Flush any pending edit, then let the backend collapse the window. */
 export async function collapsePanel(): Promise<void> {
   store.error = null;
+  // A revealed secret must not stay on screen once the panel is out of the
+  // way: the user is no longer looking at it on purpose.
+  forgetAllRevealed();
   const seq = ++panelSeq;
   let resized = false;
   try {

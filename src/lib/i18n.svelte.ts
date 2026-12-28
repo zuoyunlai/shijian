@@ -80,6 +80,10 @@ const dict = {
     copy: { zh: "复制", en: "Copy" },
     openWork: { zh: "在大窗中编辑", en: "Edit in a larger window" },
     openWorkShort: { zh: "大窗", en: "Pop out" },
+    secretMasked: { zh: "密钥内容已隐藏", en: "Secret content hidden" },
+    revealSecret: { zh: "显示原文", en: "Show original" },
+    hideSecret: { zh: "收起原文", en: "Hide original" },
+    revealingSecret: { zh: "读取中…", en: "Loading…" },
   },
   cardMenu: {
     more: { zh: "更多", en: "More" },

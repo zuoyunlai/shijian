@@ -6,6 +6,7 @@ import { store, describeError, triggerSemanticUpdate } from "./store-state.svelt
 import type { BatchResult, NoteRecord } from "./ipc";
 import { flushEditor, invalidateReview, refreshNotes } from "./stores.svelte";
 import { refreshAiStatus, resetAi } from "./store-ai.svelte";
+import { forgetAllRevealed } from "./store-secret.svelte";
 
 export async function refreshVaultStatus(): Promise<void> {
   try {
@@ -85,6 +86,9 @@ export async function lockVault(force = false): Promise<boolean> {
     store.editingRecord = null;
     store.todoNotes = null;
     store.searchResults = null;
+    // Locking means "clear what is on screen": a revealed secret preview
+    // goes with it.
+    forgetAllRevealed();
     resetAi();
     await refreshAfterVaultChange();
     return true;
@@ -179,6 +183,7 @@ export async function onVaultAutoLocked(): Promise<void> {
   store.todoNotes = null;
   store.searchResults = null;
   store.unlockPrompt = null;
+  forgetAllRevealed();
   resetAi();
   invalidateReview();
   await refreshVaultStatus();

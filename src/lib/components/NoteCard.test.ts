@@ -8,6 +8,7 @@ const copySensitive = vi.fn();
 const writeText = vi.fn();
 const requestUnlock = vi.fn();
 const openWorkWindow = vi.fn();
+const revealSecretPreview = vi.fn();
 
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: (...args: unknown[]) => writeText(...args),
@@ -21,6 +22,7 @@ vi.mock("#lib/stores.svelte.ts", () => ({
 vi.mock("#lib/ipc.ts", () => ({
   getNote: (...args: unknown[]) => getNote(...args),
   copySensitive: (...args: unknown[]) => copySensitive(...args),
+  revealSecretPreview: (...args: unknown[]) => revealSecretPreview(...args),
   attachmentDataUrl: vi.fn(),
 }));
 
@@ -41,6 +43,7 @@ function summary(overrides: Partial<NoteSummary> = {}): NoteSummary {
     category: "note",
     encrypted: false,
     locked: false,
+    secretMasked: false,
     preview: "A short preview from the summary",
     imageName: null,
     ...overrides,
@@ -136,5 +139,28 @@ describe("NoteCard", () => {
     await fireEvent.click(open);
     expect(requestUnlock).not.toHaveBeenCalled();
     expect(openWorkWindow).toHaveBeenCalledWith("notes/01TEST.md");
+  });
+
+  it("masks a secret note and reveals it only on request", async () => {
+    // A note filed as a secret but not encrypted keeps its body out of the
+    // index, so the summary carries no preview: the card must show a mask
+    // rather than the plaintext.
+    revealSecretPreview.mockResolvedValueOnce("the secret body");
+    const record = summary({ secretMasked: true, preview: "" });
+    render(NoteCard, { props: { record, onopen: vi.fn() } });
+
+    expect(screen.queryByText("the secret body")).toBeNull();
+    expect(screen.getByText("密钥内容已隐藏")).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "显示原文" }));
+    await waitFor(() =>
+      expect(revealSecretPreview).toHaveBeenCalledWith("notes/01TEST.md"),
+    );
+    await waitFor(() => expect(screen.getByText("the secret body")).toBeTruthy());
+  });
+
+  it("offers no reveal for an ordinary note", () => {
+    render(NoteCard, { props: { record: summary(), onopen: vi.fn() } });
+    expect(screen.queryByRole("button", { name: "显示原文" })).toBeNull();
   });
 });

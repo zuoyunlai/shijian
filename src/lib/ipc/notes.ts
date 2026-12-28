@@ -22,6 +22,16 @@ export function getNote(relPath: string): Promise<NoteRecord> {
   return invoke<NoteRecord>("get_note", { relPath });
 }
 
+/**
+ * 揭示一条「归类为密钥但未加密」的便签的摘要。
+ *
+ * 列表与时间线对这类便签只显示遮罩，正文留在文件里；这是用户点
+ * 「显示原文」后按需取回的那一份。只取摘要长度，不是整篇正文。
+ */
+export function revealSecretPreview(relPath: string): Promise<string> {
+  return invoke<string>("reveal_secret_preview", { relPath });
+}
+
 export function createNote(body?: string): Promise<NoteRecord> {
   return invoke<NoteRecord>("create_note", { body });
 }

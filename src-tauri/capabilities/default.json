@@ -73,6 +73,7 @@
     "allow-review-digest",
     "allow-review-mark-opened",
     "allow-review-snooze",
+    "allow-reveal-secret-preview",
     "allow-save-note",
     "allow-save-pasted-image",
     "allow-save-settings",

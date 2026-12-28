@@ -934,6 +934,7 @@ pub fn run() {
             commands::list_note_page,
             commands::note_tag_vocabulary,
             commands::get_note,
+            commands::reveal_secret_preview,
             commands::create_note,
             commands::create_encrypted_note,
             commands::duplicate_note,

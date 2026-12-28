@@ -5,6 +5,7 @@
   import { summaryRuns } from "#lib/summary.ts";
   import { colorFor } from "#lib/colors.ts";
   import { store } from "#lib/stores.svelte.ts";
+  import { revealedFor } from "#lib/store-secret.svelte.ts";
   import { t } from "#lib/i18n.svelte.ts";
   import SummaryText from "./SummaryText.svelte";
 
@@ -21,6 +22,32 @@
 
   const now = new Date();
   const buckets = $derived(bucketByDay(notes, now));
+
+  /**
+   * The preview line of a note.
+   *
+   * A secret note shows a mask until the user reveals it in the card list:
+   * the plaintext must not sit in the timeline either.
+   */
+  function previewOf(record: NoteSummary): {
+    /** Which mask to draw: "locked" (dots), "secret" (a word), or none. */
+    mask: "locked" | "secret" | "";
+    runs: ReturnType<typeof summaryRuns>;
+  } {
+    if (record.locked) return { mask: "locked", runs: [] };
+    if (record.secretMasked) {
+      const revealedText = revealedFor(record.relPath);
+      if (!revealedText) return { mask: "secret", runs: [] };
+      return {
+        mask: "",
+        runs: summaryRuns(revealedText, { maxLen: 70, highlight: query }),
+      };
+    }
+    return {
+      mask: "",
+      runs: summaryRuns(record.preview, { maxLen: 70, highlight: query }),
+    };
+  }
 </script>
 
 <div class="timeline">
@@ -29,6 +56,7 @@
       <h3>{bucket.label}</h3>
       <ul class="axis">
         {#each bucket.notes as record (record.relPath)}
+          {@const preview = previewOf(record)}
           <li class="entry">
             <span
               class={`dot note-color-${colorFor(record).key}`}
@@ -47,8 +75,8 @@
                   <span class="dup">{t("timeline.duplicate")}</span>
                 {/if}
               </span>
-              <span class="text"
-                >{#if record.locked}{t("vault.masked")}{:else}<SummaryText runs={summaryRuns(record.preview, { maxLen: 70, highlight: query })} empty={t("timeline.emptyNote")} />{/if}</span
+              <span class="text" class:masked={preview.mask === "secret"}
+                >{#if preview.mask === "locked"}{t("vault.masked")}{:else if preview.mask === "secret"}{t("noteCard.secretMasked")}{:else}<SummaryText runs={preview.runs} empty={t("timeline.emptyNote")} />{/if}</span
               >
             </button>
           </li>
@@ -160,5 +188,12 @@
     font-size: var(--text-md);
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+
+  /* The mask of a secret note: muted, so a scanned timeline does not read as
+     content. */
+  .text.masked {
+    color: var(--muted-foreground);
+    font-style: italic;
   }
 </style>

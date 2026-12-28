@@ -190,8 +190,19 @@ fn summary_from_record(record: NoteRecord) -> NoteSummary {
         locked,
         ..
     } = record;
-    let preview: String = body.chars().take(SUMMARY_PREVIEW_CHARS).collect();
-    let image_name = first_attachment_image(&body);
+    // A note filed as a secret but never encrypted keeps its body out of the
+    // index; the search fallback reads it back from disk to match the query.
+    // The matched body must not ride along in the result: the card shows a
+    // mask, and the text is fetched only on an explicit reveal.
+    let secret_masked = !encrypted && body_withheld(&note, &category);
+    let (preview, image_name) = if secret_masked {
+        (String::new(), None)
+    } else {
+        (
+            body.chars().take(SUMMARY_PREVIEW_CHARS).collect(),
+            first_attachment_image(&body),
+        )
+    };
     note.body.clear();
     NoteSummary {
         rel_path,
@@ -199,6 +210,7 @@ fn summary_from_record(record: NoteRecord) -> NoteSummary {
         category,
         encrypted,
         locked,
+        secret_masked,
         preview,
         image_name,
     }

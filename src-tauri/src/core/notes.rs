@@ -288,6 +288,12 @@ impl Core {
         } = indexed;
         let encrypted = note.encrypted;
         let locked = encrypted && !self.vault.is_unlocked();
+        // A note filed as a secret but never encrypted has no body in the
+        // index, so the card used to read the file just to show a preview.
+        // That preview is the secret itself, crossing IPC on every list
+        // render. The card now shows a mask instead, and the body is fetched
+        // only when the user asks to see it (`reveal_secret_preview`).
+        let secret_masked = !encrypted && body_withheld(&note, &category);
         let (preview, image_name) = if encrypted {
             if locked {
                 (String::new(), None)
@@ -302,19 +308,10 @@ impl Core {
                     first_attachment_image(plain),
                 )
             }
-        } else if body_withheld(&note, &category) {
-            // The body is deliberately absent from the index; the card still
-            // shows the note as the file has it (the file is the truth, and
-            // only a handful of rows per page take this path).
-            let plain = self
-                .store
-                .load(&rel_path)
-                .map(|loaded| loaded.body)
-                .unwrap_or_default();
-            (
-                plain.chars().take(SUMMARY_PREVIEW_CHARS).collect(),
-                first_attachment_image(&plain),
-            )
+        } else if secret_masked {
+            // Neither the preview nor the attachment name leaves the backend:
+            // the first image of a secret note is part of the secret too.
+            (String::new(), None)
         } else {
             // SQL already truncated the body to the preview budget.
             let preview = note.body.clone();
@@ -328,6 +325,7 @@ impl Core {
             category,
             encrypted,
             locked,
+            secret_masked,
             preview,
             image_name,
         }
