@@ -26,3 +26,12 @@ vite.config.ts.timestamp-*
 /test-results/
 /playwright-report/
 /blob-report/
+
+# 外部项目借鉴 / 研究报告只在本机留存、不入库（2026-12-29 起）：
+# 这类是写作过程的台账（对照外部项目的证据链与批次计划），不是运行时产物，
+# 也没有任何 verify:* 门禁依赖；入仓只会把过程材料混进版本库。
+# 规则按文件名精确匹配，不忽略整个 docs/ 目录。
+/docs/reports/*借鉴*.md
+/docs/reports/*外部项目*.md
+/docs/reports/*borrowing*.md
+/docs/reports/*research*.md

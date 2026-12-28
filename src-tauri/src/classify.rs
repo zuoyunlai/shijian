@@ -2,6 +2,8 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
+use crate::secret_guard;
+
 /// Local, content-based category assigned to a note on capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
@@ -98,6 +100,14 @@ pub fn classify(body: &str) -> Category {
     if body.lines().any(|line| looks_like_random_line(line.trim())) {
         return Category::Secret;
     }
+    // 精确形状识别（PEM / JWT / Bearer / 带标签赋值 / 高熵整串）。
+    //
+    // 这一层**叠加**在上面的宽松规则之上，不是替换：上面那条「整行随机串」
+    // 抓的是没有固定前缀的裸密钥，这条抓的是有形状但被上面的正则漏掉的
+    // 形态（私钥块、JWT、Bearer、`password: xxx`）。
+    if secret_guard::detect(body).is_some() {
+        return Category::Secret;
+    }
     Category::Note
 }
 
@@ -147,5 +157,46 @@ mod tests {
             classify("95153146-46d7-425e-938e-64672b064ea7"),
             Category::Note
         ));
+    }
+
+    #[test]
+    fn precise_shapes_are_secrets_too() {
+        // 上面那条宽松规则抓不到的几类形状，这里必须判成密钥：
+        // 它们是拾笺实际会遇到的形态（私钥块、JWT、Bearer、赋值式）。
+        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+                   MIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n\
+                   -----END OPENSSH PRIVATE KEY-----";
+        assert!(matches!(classify(pem), Category::Secret));
+        assert!(matches!(
+            classify(
+                "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+            ),
+            Category::Secret
+        ));
+        assert!(matches!(
+            classify("password: hunter2fixture"),
+            Category::Secret
+        ));
+        assert!(matches!(classify("密码：j8Kd92pzQa"), Category::Secret));
+    }
+
+    #[test]
+    fn ordinary_text_stays_a_note() {
+        // 精确形状这一层不能把普通句子吃掉：中文笔记、占位符、
+        // 引用变量、URL 都不是凭据。
+        for text in [
+            "今天想到一个点子：做一个便签侧板",
+            "密码：我的生日",
+            "口令：不要告诉别人",
+            "max_tokens: 4096",
+            "api_key = \"xxxxxxxxxxxxxxxx\"",
+            "token_url=https://auth.example.test/oauth/token",
+            "普通的一段中文笔记，里面没有任何密钥。",
+        ] {
+            assert!(
+                matches!(classify(text), Category::Note),
+                "false positive: {text}"
+            );
+        }
     }
 }

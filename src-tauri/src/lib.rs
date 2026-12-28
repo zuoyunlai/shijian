@@ -14,6 +14,7 @@ mod import;
 mod index;
 mod lan;
 mod note;
+mod secret_guard;
 mod session;
 mod settings;
 mod store;
