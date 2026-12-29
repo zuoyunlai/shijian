@@ -5,6 +5,9 @@ description = "拾笺 — 常驻屏幕边缘的便签工具"
 authors = ["zuoyunlai"]
 license = "Apache-2.0"
 edition = "2024"
+# `cargo run` / `tauri dev` must know which binary to start: the crate also
+# ships the `shijian-agent` CLI (see `src/bin/shijian-agent.rs`).
+default-run = "shijian"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
