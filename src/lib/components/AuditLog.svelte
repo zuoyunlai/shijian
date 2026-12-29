@@ -9,12 +9,15 @@
   import { auditClear, auditList } from "#lib/ipc.ts";
   import type { AuditEntry } from "#lib/ipc.ts";
   import { describeBackendError } from "#lib/errors.ts";
+  import { formatCardTime } from "#lib/format.ts";
   import { t } from "#lib/i18n.svelte.ts";
 
   let entries = $state<AuditEntry[]>([]);
   let loading = $state(false);
   let error = $state<string | null>(null);
   let confirming = $state(false);
+  /** Stable "now" for the relative day labels; the list is a short snapshot. */
+  const now = new Date();
 
   onMount(() => {
     void refresh();
@@ -81,11 +84,15 @@
     <ul class="entries">
       {#each entries as entry (entry.at + entry.action + (entry.target ?? ""))}
         <li>
-          <time datetime={entry.at}>{entry.at}</time>
-          <span class="action">{actionLabel(entry.action)}</span>
-          {#if entry.target}
-            <span class="target">{entry.target}</span>
-          {/if}
+          <div class="what">
+            <span class="action">{actionLabel(entry.action)}</span>
+            {#if entry.target}
+              <span class="target" title={entry.target}>{entry.target}</span>
+            {/if}
+          </div>
+          <time datetime={entry.at} title={entry.at}
+            >{formatCardTime(entry.at, now)}</time
+          >
         </li>
       {/each}
     </ul>
@@ -111,38 +118,70 @@
 
 <style>
   .entries {
-    max-height: 220px;
-    margin: var(--space-3) 0;
+    display: flex;
+    flex-direction: column;
+    max-height: 260px;
+    margin: 0;
     padding: 0;
     overflow-y: auto;
     list-style: none;
-    font-size: var(--text-xs);
   }
 
+  /* One row = one event: what happened on the left (with the object it
+     touched as a quieter second line), when on the right. */
   .entries li {
     display: flex;
-    gap: var(--space-3);
+    gap: var(--space-4);
     align-items: baseline;
-    padding: var(--space-1) 0;
-    border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+    padding: var(--space-3) 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .entries li:last-child {
+    border-bottom: none;
+  }
+
+  .what {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+
+  .action {
+    color: var(--foreground);
+    font-size: var(--text-sm);
+    line-height: var(--lh-ui);
+  }
+
+  .target {
+    overflow: hidden;
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+    line-height: var(--lh-ui);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   time {
+    flex: none;
     color: var(--muted-foreground);
+    font-size: var(--text-xs);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
 
-  .action {
-    flex: 1;
+  /* Global .link draws the action; the card column pins it to the start. */
+  .link {
+    align-self: flex-start;
   }
 
-  .target {
-    color: var(--muted-foreground);
-    overflow: hidden;
-    max-width: 45%;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
   }
 
   .hint.error {

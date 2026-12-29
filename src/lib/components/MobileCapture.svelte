@@ -193,12 +193,6 @@
     gap: var(--space-4);
   }
 
-  .label {
-    color: var(--muted-foreground);
-    font-size: var(--text-sm);
-    font-weight: 600;
-  }
-
   .head > .label {
     color: var(--foreground);
     font-size: var(--text-sm);
@@ -218,28 +212,6 @@
   .state.on {
     background: var(--primary-surface);
     color: var(--primary);
-  }
-
-  .toggle {
-    display: flex;
-    align-items: center;
-    gap: var(--space-4);
-    color: var(--foreground);
-    font-size: var(--text-md);
-    cursor: pointer;
-  }
-
-  .toggle input {
-    flex: none;
-    width: 16px;
-    height: 16px;
-    accent-color: var(--primary);
-  }
-
-  .hint {
-    color: var(--muted-foreground);
-    font-size: var(--text-sm);
-    line-height: var(--lh-ui);
   }
 
   .hint.error {

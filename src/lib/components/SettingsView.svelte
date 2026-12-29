@@ -666,21 +666,6 @@ import { describeBackendError } from "#lib/errors.ts";
     color: var(--accent-foreground);
   }
 
-  .label {
-    color: var(--muted-foreground);
-    font-size: var(--text-sm);
-    font-weight: 600;
-  }
-
-  /* The group's own title is a landmark, not a headline: it keeps the
-     foreground colour and the 600 weight, which is what separates it from
-     the muted labels below it. */
-  .field > .label:first-child {
-    color: var(--foreground);
-    font-size: var(--text-sm);
-    font-weight: 600;
-  }
-
   /* A grouped card: one title, then rows divided by hairlines instead of a
      separate bordered card per control. Nine stacked cards read as one long
      form; two grouped cards read as two settings. */
@@ -704,35 +689,7 @@ import { describeBackendError } from "#lib/errors.ts";
     font-weight: 600;
   }
 
-  .input {
-    box-sizing: border-box;
-    width: 100%;
-    padding: var(--space-4) var(--space-5);
-    border: 1px solid var(--input);
-    border-radius: var(--radius-sm);
-    background: var(--card);
-    color: var(--foreground);
-    font: inherit;
-    font-size: var(--text-md);
-  }
 
-
-
-  .toggle {
-    display: flex;
-    align-items: center;
-    gap: var(--space-4);
-    color: var(--foreground);
-    font-size: var(--text-md);
-    cursor: pointer;
-  }
-
-  .toggle input {
-    flex: none;
-    width: 16px;
-    height: 16px;
-    accent-color: var(--primary);
-  }
 
   .hint {
     color: var(--muted-foreground);
@@ -821,20 +778,8 @@ import { describeBackendError } from "#lib/errors.ts";
 
   /* The directory swap flow: a sub-block inside the group, split off by a
      hairline rather than a second card. */
+  /* Global .link draws the action; the card column only pins it to the start. */
   .link {
     align-self: flex-start;
-    padding: var(--space-2) 0;
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--primary);
-    font: inherit;
-    font-size: var(--text-sm);
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .link:hover {
-    text-decoration: underline;
   }
 </style>

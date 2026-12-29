@@ -91,30 +91,12 @@
 </section>
 
 <style>
-  .label {
-    color: var(--muted-foreground);
-    font-size: var(--text-sm);
-    font-weight: 600;
-  }
-
-  .field > .label:first-child {
-    color: var(--foreground);
-    font-size: var(--text-sm);
-    font-weight: 600;
-  }
-
   .value {
     min-width: 0;
     overflow-wrap: anywhere;
     word-break: break-all;
     color: var(--foreground);
     font-size: var(--text-md);
-  }
-
-  .hint {
-    color: var(--muted-foreground);
-    font-size: var(--text-sm);
-    line-height: var(--lh-ui);
   }
 
   .hint.error {

@@ -1062,19 +1062,6 @@
     padding-top: var(--space-4);
   }
 
-  .label {
-    color: var(--muted-foreground);
-    font-size: var(--text-sm);
-    font-weight: 600;
-  }
-
-  /* The group's own title: the one 15px line inside the card. */
-  .field > .label:first-child {
-    color: var(--foreground);
-    font-size: var(--text-sm);
-    font-weight: 600;
-  }
-
   /* The key state is a badge, so it is the one place a pill is allowed. */
   .state {
     flex: none;
@@ -1096,39 +1083,11 @@
     color: var(--primary);
   }
 
-  .input {
-    box-sizing: border-box;
-    width: 100%;
-    padding: var(--space-4) var(--space-5);
-    border: 1px solid var(--input);
-    border-radius: var(--radius-sm);
-    background: var(--card);
-    color: var(--foreground);
-    font: inherit;
-    font-size: var(--text-md);
-  }
 
-
-
-  .toggle {
-    display: flex;
-    align-items: center;
-    gap: var(--space-4);
-    color: var(--foreground);
-    font-size: var(--text-md);
-    cursor: pointer;
-  }
 
   .toggle.disabled {
     opacity: 0.55;
     cursor: default;
-  }
-
-  .toggle input {
-    flex: none;
-    width: 16px;
-    height: 16px;
-    accent-color: var(--primary);
   }
 
   /* Two actions do not fit one 277px line in every state, so the row wraps

@@ -919,14 +919,14 @@
     display: inline-flex;
     align-items: center;
     gap: var(--space-2);
-    min-height: 28px;
+    min-height: 30px;
     padding: 0 var(--space-4);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--card);
     color: var(--muted-foreground);
     font: inherit;
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
     line-height: var(--lh-tight);
     cursor: pointer;
   }
@@ -1103,6 +1103,11 @@
     flex-basis: 100%;
     padding-inline-start: 18px;
     color: var(--muted-foreground);
+  }
+
+  .extend.disabled {
+    opacity: 0.55;
+    cursor: default;
   }
 
 

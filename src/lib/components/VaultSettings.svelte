@@ -559,12 +559,6 @@
     gap: var(--space-4);
   }
 
-  .label {
-    color: var(--muted-foreground);
-    font-size: var(--text-sm);
-    font-weight: 600;
-  }
-
   /* The group's own title: the one 15px line inside the card. */
   .head > .label,
   .field > .label:not(.batch-label) {
@@ -598,18 +592,6 @@
     color: var(--primary);
   }
 
-  .input {
-    box-sizing: border-box;
-    width: 100%;
-    padding: var(--space-4) var(--space-5);
-    border: 1px solid var(--input);
-    border-radius: var(--radius-sm);
-    background: var(--card);
-    color: var(--foreground);
-    font: inherit;
-    font-size: var(--text-md);
-  }
-
 
 
   /* Two actions do not fit one 277px line in every state, so the row wraps
@@ -629,28 +611,6 @@
     padding: var(--space-4);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
-  }
-
-  .toggle {
-    display: flex;
-    align-items: center;
-    gap: var(--space-4);
-    color: var(--foreground);
-    font-size: var(--text-md);
-    cursor: pointer;
-  }
-
-  .toggle input {
-    flex: none;
-    width: 16px;
-    height: 16px;
-    accent-color: var(--primary);
-  }
-
-  .hint {
-    color: var(--muted-foreground);
-    font-size: var(--text-sm);
-    line-height: var(--lh-ui);
   }
 
   .hint.error {
@@ -752,21 +712,6 @@
     cursor: default;
   }
 
-  .link {
-    padding: var(--space-2) 0;
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--primary);
-    font: inherit;
-    font-size: var(--text-sm);
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .link:hover {
-    text-decoration: underline;
-  }
 
   .ghost {
     padding: var(--space-3) var(--space-4);

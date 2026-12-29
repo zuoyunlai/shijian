@@ -338,6 +338,58 @@ textarea {
   color: var(--card-foreground);
 }
 
+/* Settings-card primitives: every settings screen shares one label, hint,
+   input and toggle. They are scoped under .field so a component's own
+   .label/.hint elsewhere in the app is not touched. */
+.field .label {
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+/* The card's own title is the first label: a landmark, not a headline. It
+   keeps the foreground colour, which is what separates it from the muted
+   labels below it. */
+.field > .label:first-child {
+  color: var(--foreground);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.field .hint {
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+  line-height: var(--lh-ui);
+}
+
+.field .input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--input);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--text-md);
+}
+
+.field .toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--foreground);
+  font-size: var(--text-md);
+  cursor: pointer;
+}
+
+.field .toggle input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+}
+
 /* Text-entry surfaces. Every field is its own box, so on focus the edge
    takes the palette hue and a soft halo rings it; the element-level
    focus-visible outline is suppressed here so the field never wears two
@@ -480,6 +532,34 @@ select:focus {
 .icon-btn:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* A text action inside a card (settings, activity log, alias list): quiet
+   until hovered, never a slab, always the palette hue. */
+.link {
+  padding: var(--space-2) 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: var(--lh-tight);
+  cursor: pointer;
+}
+
+.link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.link.danger {
+  color: var(--destructive);
 }
 
 ::selection {

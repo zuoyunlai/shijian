@@ -258,7 +258,11 @@
     margin-top: var(--space-3);
   }
 
-  .link.danger {
-    color: var(--destructive);
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
   }
+
 </style>
