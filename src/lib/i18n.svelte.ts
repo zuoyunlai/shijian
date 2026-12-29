@@ -427,24 +427,30 @@ const dict = {
       en: "Opens a small service on this machine that listens on the loopback address only: command-line tools can ask it for a secret, and the secret is injected straight into the child process's environment instead of passing through the tool's output. Every use needs your nod in the panel.",
     },
     listening: {
-      zh: "正在监听 127.0.0.1:{0}",
-      en: "Listening on 127.0.0.1:{0}",
+      zh: (port: number) => `正在监听 127.0.0.1:${port}`,
+      en: (port: number) => `Listening on 127.0.0.1:${port}`,
     },
     approvalTitle: { zh: "有工具要用一条密钥", en: "A tool wants to use a secret" },
     approvalDetail: {
-      zh: "别名 {0}，注入环境变量 {1}。允许后密钥会直接进入那个子进程。",
-      en: "Alias {0}, injected into the environment variable {1}. If you allow it, the secret goes straight into that child process.",
+      zh: (alias: string, envName: string) =>
+        `别名 ${alias}，注入环境变量 ${envName}。允许后密钥会直接进入那个子进程。`,
+      en: (alias: string, envName: string) =>
+        `Alias ${alias}, injected into the environment variable ${envName}. If you allow it, the secret goes straight into that child process.`,
     },
     allowOnce: { zh: "允许这一次", en: "Allow this once" },
     deny: { zh: "拒绝", en: "Deny" },
     requestTitle: { zh: "有工具要一条新密钥", en: "A tool asked for a new secret" },
     requestDetail: {
-      zh: "别名 {0}。在这里填入密钥，它会存进保险箱，工具看不到内容。",
-      en: "Alias {0}. Enter the secret here: it goes into the vault and the tool never sees it.",
+      zh: (alias: string) =>
+        `别名 ${alias}。在这里填入密钥，它会存进保险箱，工具看不到内容。`,
+      en: (alias: string) =>
+        `Alias ${alias}. Enter the secret here: it goes into the vault and the tool never sees it.`,
     },
     requestDetailLabel: {
-      zh: "别名 {0}（{1}）。在这里填入密钥，它会存进保险箱，工具看不到内容。",
-      en: "Alias {0} ({1}). Enter the secret here: it goes into the vault and the tool never sees it.",
+      zh: (alias: string, label: string) =>
+        `别名 ${alias}（${label}）。在这里填入密钥，它会存进保险箱，工具看不到内容。`,
+      en: (alias: string, label: string) =>
+        `Alias ${alias} (${label}). Enter the secret here: it goes into the vault and the tool never sees it.`,
     },
     requestPlaceholder: { zh: "在这里粘贴密钥", en: "Paste the secret here" },
     store: { zh: "存入保险箱", en: "Store in the vault" },
