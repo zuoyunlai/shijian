@@ -54,6 +54,23 @@
   const activeMore = $derived(
     MORE_CHIPS.find((chip) => chip.key === store.filter) ?? null,
   );
+  /** The tag chip currently narrowing the list; `null` when a fixed chip is on. */
+  const activeTag = $derived(tagOfFilter(store.filter));
+  /** The filter that lives in the dropdown rather than on the tab rail. */
+  const filterLabel = $derived(
+    activeMore
+      ? t(activeMore.labelKey)
+      : activeTag
+        ? `#${activeTag}`
+        : t("noteList.filterMore"),
+  );
+  const extraFilterActive = $derived(activeMore !== null || activeTag !== null);
+
+  /** Picking the active option again clears it, so the menu alone can undo a filter. */
+  function chooseMore(key: (typeof MORE_CHIPS)[number]["key"]): void {
+    store.filter = store.filter === key ? "all" : key;
+    filterMenuOpen = false;
+  }
 
   $effect(() => {
     if (!filterMenuOpen) return;
@@ -88,8 +105,6 @@
   }
 
   const visible = $derived(visibleNotes());
-  /** The tag chip currently narrowing the list; `null` when a fixed chip is on. */
-  const activeTag = $derived(tagOfFilter(store.filter));
   const todoVisible = $derived(visibleTodoNotes());
   const searching = $derived(store.query.trim().length > 0);
   const canLoadMore = $derived(
@@ -306,6 +321,10 @@
 
 <div class="screen">
   <div class="toolbar">
+    <!-- Tabs and Filter share the first rail: Filter stays pinned to its far
+         end, and tabs wrap onto a second line rather than being clipped when
+         the system text size makes them wider. -->
+    <div class="rail">
     <div class="chips" role="group" aria-label={t("noteList.filterByCategory")}>
       {#each CHIPS as chip (chip.key)}
         <button
@@ -318,78 +337,85 @@
           {t(chip.labelKey)}
         </button>
       {/each}
-      {#if activeMore}
-        <button
-          type="button"
-          class="chip active"
-          aria-pressed="true"
-          title={t("noteList.clearFilter")}
-          onclick={() => (store.filter = "all")}
-        >
-          {t(activeMore.labelKey)}
-        </button>
-      {/if}
-      {#if activeTag}
-        <!-- The tag filter has no fixed chip of its own, so without this it
-             would be invisible: the list would just look mysteriously short. -->
-        <button
-          type="button"
-          class="chip active"
-          aria-pressed="true"
-          title={t("noteList.clearTagFilter")}
-          onclick={() => (store.filter = "all")}
-        >
-          #{activeTag}
-        </button>
-      {/if}
     </div>
     <div class="filter-more" bind:this={filterRoot}>
-        <button
-          type="button"
-          class="filter-btn"
-          title={t("noteList.filterMoreAria")}
-          aria-label={t("noteList.filterMoreAria")}
-          aria-expanded={filterMenuOpen}
-          onclick={() => (filterMenuOpen = !filterMenuOpen)}
+      <!-- The filter that lives in the menu (链接/置顶/有来源, or a tag picked
+           on a card) is shown on the trigger itself: no extra tab appears on
+           the rail, so the row never jumps or wraps when a filter is picked. -->
+      <button
+        type="button"
+        class="filter-btn"
+        class:active={extraFilterActive}
+        title={extraFilterActive
+          ? `${filterLabel} · ${t("noteList.clearFilter")}`
+          : t("noteList.filterMoreAria")}
+        aria-expanded={filterMenuOpen}
+        aria-haspopup="true"
+        onclick={() => (filterMenuOpen = !filterMenuOpen)}
+      >
+        <svg
+          viewBox="0 0 24 24"
+          width="14"
+          height="14"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
         >
-          <svg
-            viewBox="0 0 24 24"
-            width="14"
-            height="14"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M4 6h16M7 12h10M10 18h4" />
-          </svg>
-          {t("noteList.filterMore")}
-        </button>
-        {#if filterMenuOpen}
-          <div
-            class="filter-menu"
-            role="group"
-            aria-label={t("noteList.filterMoreAria")}
-          >
-            {#each MORE_CHIPS as chip (chip.key)}
-              <button
-                type="button"
-                class="filter-item"
-                class:active={store.filter === chip.key}
-                aria-pressed={store.filter === chip.key}
-                onclick={() => {
-                  store.filter = chip.key;
-                  filterMenuOpen = false;
-                }}
-              >
-                {t(chip.labelKey)}
-              </button>
-            {/each}
-          </div>
-        {/if}
-      </div>
+          <path d="M4 6h16M7 12h10M10 18h4" />
+        </svg>
+        <span class="filter-label">{filterLabel}</span>
+        <svg
+          class="caret"
+          class:open={filterMenuOpen}
+          viewBox="0 0 24 24"
+          width="10"
+          height="10"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M6 9l6 6 6-6" />
+        </svg>
+      </button>
+      {#if filterMenuOpen}
+        <div
+          class="filter-menu"
+          role="group"
+          aria-label={t("noteList.filterMoreAria")}
+        >
+          {#each MORE_CHIPS as chip (chip.key)}
+            <button
+              type="button"
+              class="filter-item"
+              class:active={store.filter === chip.key}
+              aria-pressed={store.filter === chip.key}
+              onclick={() => chooseMore(chip.key)}
+            >
+              {t(chip.labelKey)}
+            </button>
+          {/each}
+          {#if extraFilterActive}
+            <button
+              type="button"
+              class="filter-item clear"
+              onclick={() => {
+                store.filter = "all";
+                filterMenuOpen = false;
+              }}
+            >
+              {t("noteList.clearFilter")}
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </div>
+    </div>
     <div
       class="views seg-track"
       role="group"
@@ -681,13 +707,15 @@
     padding: var(--space-4) 0 var(--space-5);
   }
 
-  /* One row, one hairline: the category tabs, the "filter" menu and the
-     icon-only view switch share a single rail so the card stream starts as
-     high as possible in a 360px panel. */
+  /* One rail while it fits: the category tabs, the "filter" menu and the
+     icon-only view switch. When the text is too wide for one line (a docked
+     360px panel with a larger system text size, say) the view switch drops
+     to a second line on the right while tabs and filter keep the first. */
   .toolbar {
     position: relative;
     display: flex;
     flex: none;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-3);
     padding-bottom: var(--space-3);
@@ -695,27 +723,33 @@
     border-bottom: 1px solid var(--border);
   }
 
+  /* Tabs + filter travel together: the filter never gets pushed to a line of
+     its own. Its intrinsic width is what decides whether the view switch
+     still fits on the rail. */
+  .rail {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: flex-start;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
   /* The category filters are flat tabs, not pills: the row reads as a set of
-     labels on a rail. Only four daily tabs stay visible. */
+     labels on a rail. They wrap onto a second line instead of scrolling when
+     they outgrow the rail, so no label is ever clipped. */
   .chips {
     display: flex;
-    flex: 1;
-    flex-wrap: nowrap;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-1);
     min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .chips::-webkit-scrollbar {
-    display: none;
   }
 
   .chip {
     flex: none;
     min-height: 28px;
-    padding: 0 var(--space-2);
+    padding: 0 var(--space-3);
     border: none;
     border-radius: var(--radius-xs);
     background: transparent;
@@ -741,7 +775,6 @@
   .filter-more {
     position: relative;
     flex: none;
-    margin-left: auto;
   }
 
   .filter-btn {
@@ -755,7 +788,7 @@
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
     white-space: nowrap;
     cursor: pointer;
   }
@@ -764,6 +797,38 @@
   .filter-btn[aria-expanded="true"] {
     background: var(--accent);
     color: var(--foreground);
+  }
+
+  /* A filter chosen from the menu (or a tag picked on a card) is shown on
+     the trigger itself, in the palette hue: it reads as a dropdown's
+     current selection instead of a stray tab on the rail. */
+  .filter-btn.active {
+    background: var(--primary-surface);
+    color: var(--primary);
+    font-weight: 600;
+  }
+
+  .filter-btn.active:hover,
+  .filter-btn.active[aria-expanded="true"] {
+    background: var(--primary-surface-hover);
+    color: var(--primary);
+  }
+
+  .filter-label {
+    max-width: 7.5em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .caret {
+    flex: none;
+    opacity: 0.7;
+    transition: transform 0.16s ease;
+  }
+
+  .caret.open {
+    transform: rotate(180deg);
   }
 
   .filter-menu {
@@ -808,10 +873,20 @@
     font-weight: 600;
   }
 
-  /* Compact icon-only view switch: same track language, three 28px targets. */
+  .filter-item.clear {
+    margin-top: var(--space-1);
+    border-top: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--muted-foreground);
+  }
+
+  /* Compact icon-only view switch: same track language, three 28px targets.
+     When the rail wraps, it drops to the second line on its own and stays
+     right-aligned; "Filter" keeps the first line's far end. */
   .views {
     flex: none;
     align-items: center;
+    margin-left: auto;
   }
 
   .view {
