@@ -15,6 +15,7 @@ mod hotkey;
 mod import;
 mod index;
 mod lan;
+mod lookup;
 mod note;
 mod secret_guard;
 mod session;
@@ -129,6 +130,9 @@ pub struct AppState {
     /// loopback port is listening: the server is stopped, the token file is
     /// gone, and nothing in this process can hand out a secret.
     pub agent: Mutex<Option<commands::AgentRuntime>>,
+    /// Recently opened notes, newest first. The lookup window puts them on
+    /// top so the常用便签 are one keystroke away.
+    pub recent_notes: Mutex<Vec<String>>,
     /// Per-request cancellation flag for the active chat stream. A single
     /// shared bool meant a new stream reset the previous stream's cancel state,
     /// and cancelling one request could cancel another.
@@ -709,10 +713,14 @@ pub fn run() {
                     if event.state() != tauri_plugin_global_shortcut::ShortcutState::Pressed {
                         return;
                     }
-                    // Both hotkeys share one handler, so the combination decides
-                    // what happens. The settings hold the only copy of each
-                    // combination; see `hotkey::is_clip_combo`.
-                    if hotkey::is_clip_combo(app, shortcut) {
+                    // Every hotkey shares one handler, so the combination
+                    // decides what happens. The settings hold the only copy of
+                    // each combination; see `hotkey::is_clip_combo`.
+                    if hotkey::is_lookup_combo(app, shortcut) {
+                        if let Err(err) = lookup::toggle(app) {
+                            eprintln!("打开查找窗失败：{err}");
+                        }
+                    } else if hotkey::is_clip_combo(app, shortcut) {
                         clip_selection_then_show(app);
                     } else {
                         show_and_emit(app, "new-note-requested");
@@ -809,6 +817,15 @@ pub fn run() {
             } else {
                 eprintln!("剪藏热键无效：{}", settings.clip_hotkey);
             }
+            // The lookup hotkey opens the quick-lookup window. Same rule: a
+            // conflict is a comfort, not a reason to refuse to start.
+            if hotkey::validate_shortcut(&settings.lookup_hotkey) {
+                if let Err(err) = hotkey::register(&handle, &settings.lookup_hotkey) {
+                    eprintln!("{err}");
+                }
+            } else {
+                eprintln!("查找热键无效：{}", settings.lookup_hotkey);
+            }
             create_tray(&handle, settings.autostart, &settings.locale)?;
 
             // A click on a "task due" toast opens the note it was about. Only
@@ -862,6 +879,7 @@ pub fn run() {
                 toast_seq: std::sync::atomic::AtomicI32::new(1),
                 lan: Mutex::new(None),
                 agent: Mutex::new(None),
+                recent_notes: Mutex::new(Vec::new()),
                 ai_stream_cancel: Mutex::new(None),
                 settings_op: tokio::sync::Mutex::new(()),
             });
@@ -934,6 +952,11 @@ pub fn run() {
             tauri::WindowEvent::Destroyed if window.label() == work::LABEL => {
                 work::on_destroyed(window.app_handle())
             }
+            // The lookup window hides itself when it loses focus: a floating
+            // panel left behind other windows is just clutter.
+            tauri::WindowEvent::Focused(false) if window.label() == lookup::LABEL => {
+                lookup::on_focus_lost(window.app_handle())
+            }
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
@@ -951,6 +974,10 @@ pub fn run() {
             commands::agent_reject_request,
             commands::audit_list,
             commands::audit_clear,
+            commands::recent_notes,
+            commands::toggle_lookup,
+            commands::close_lookup,
+            work::open_note_from_lookup,
             commands::create_note,
             commands::create_encrypted_note,
             commands::duplicate_note,

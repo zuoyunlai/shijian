@@ -23,6 +23,7 @@ import { describeBackendError } from "#lib/errors.ts";
 
   let hotkey = $state("");
   let clipHotkey = $state("");
+  let lookupHotkey = $state("");
   let autostart = $state(false);
   let captureSource = $state(true);
   let edge = $state<Edge>("Right");
@@ -66,6 +67,7 @@ import { describeBackendError } from "#lib/errors.ts";
     if (settings && !initialized) {
       hotkey = settings.hotkey;
       clipHotkey = settings.clipHotkey;
+      lookupHotkey = settings.lookupHotkey ?? "";
       autostart = settings.autostart;
       captureSource = settings.captureSource;
       edge = settings.edge;
@@ -81,9 +83,12 @@ import { describeBackendError } from "#lib/errors.ts";
 
   const hotkeyValid = $derived(isValidHotkey(hotkey));
   const clipHotkeyValid = $derived(isValidHotkey(clipHotkey));
-  /** Both hotkeys must differ, otherwise the second registration is refused. */
+  const lookupHotkeyValid = $derived(isValidHotkey(lookupHotkey));
+  /** Every hotkey must differ, otherwise the second registration is refused. */
   const hotkeysDistinct = $derived(
-    normalizeHotkey(hotkey) !== normalizeHotkey(clipHotkey),
+    normalizeHotkey(hotkey) !== normalizeHotkey(clipHotkey) &&
+      normalizeHotkey(hotkey) !== normalizeHotkey(lookupHotkey) &&
+      normalizeHotkey(clipHotkey) !== normalizeHotkey(lookupHotkey),
   );
 
   /** Fold macOS modifier names the way the backend does before comparing. */
@@ -140,13 +145,21 @@ import { describeBackendError } from "#lib/errors.ts";
   });
 
   async function save(): Promise<void> {
-    if (!store.settings || !hotkeyValid || !clipHotkeyValid || saving) return;
+    if (
+      !store.settings ||
+      !hotkeyValid ||
+      !clipHotkeyValid ||
+      !lookupHotkeyValid ||
+      saving
+    )
+      return;
     saving = true;
     saved = false;
     const ok = await saveSettings({
       ...store.settings,
       hotkey: hotkey.trim(),
       clipHotkey: clipHotkey.trim(),
+      lookupHotkey: lookupHotkey.trim(),
       autostart,
       captureSource,
       edge,
@@ -169,6 +182,7 @@ import { describeBackendError } from "#lib/errors.ts";
     return (
       hotkey.trim() !== s.hotkey ||
       clipHotkey.trim() !== s.clipHotkey ||
+      lookupHotkey.trim() !== (s.lookupHotkey ?? "") ||
       autostart !== s.autostart ||
       captureSource !== s.captureSource ||
       edge !== s.edge ||
@@ -189,7 +203,7 @@ import { describeBackendError } from "#lib/errors.ts";
   async function leaveSettings(): Promise<void> {
     if (saving) return;
     if (dirty) {
-      if (!hotkeyValid || !clipHotkeyValid || !hotkeysDistinct) return;
+      if (!hotkeyValid || !clipHotkeyValid || !lookupHotkeyValid || !hotkeysDistinct) return;
       await save();
       if (dirty) return;
     }
@@ -347,6 +361,27 @@ import { describeBackendError } from "#lib/errors.ts";
       <span class="hint error">{t("settings.hotkeyConflict")}</span>
     {:else}
       <span class="hint">{t("settings.clipHotkeyHint")}</span>
+    {/if}
+  </section>
+
+  <section class="field">
+    <label class="label" for="lookup-hotkey-input">{t("settings.lookupHotkey")}</label>
+    <input
+      id="lookup-hotkey-input"
+      class="input"
+      type="text"
+      bind:value={lookupHotkey}
+      placeholder="Ctrl+Alt+K"
+      spellcheck="false"
+      autocomplete="off"
+      oninput={() => (saved = false)}
+    />
+    {#if lookupHotkey.trim() && !lookupHotkeyValid}
+      <span class="hint error">{t("settings.hotkeyError")}</span>
+    {:else if !hotkeysDistinct}
+      <span class="hint error">{t("settings.hotkeyConflict")}</span>
+    {:else}
+      <span class="hint">{t("settings.lookupHotkeyHint")}</span>
     {/if}
   </section>
 
@@ -531,7 +566,7 @@ import { describeBackendError } from "#lib/errors.ts";
       type="button"
       class="save"
       onclick={() => void save()}
-      disabled={!hotkeyValid || !clipHotkeyValid || !hotkeysDistinct || saving || !store.settings}
+      disabled={!hotkeyValid || !clipHotkeyValid || !lookupHotkeyValid || !hotkeysDistinct || saving || !store.settings}
     >
       {saving ? t("settings.saving") : t("settings.save")}
     </button>

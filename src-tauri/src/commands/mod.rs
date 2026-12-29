@@ -55,6 +55,7 @@ mod audit;
 mod clipboard;
 mod history;
 mod lan;
+mod lookup;
 mod maintenance;
 mod notes;
 mod review;
@@ -69,6 +70,7 @@ pub use audit::*;
 pub use clipboard::*;
 pub use history::*;
 pub use lan::*;
+pub use lookup::*;
 pub use maintenance::*;
 pub use notes::*;
 pub use review::*;
@@ -188,6 +190,19 @@ pub(crate) fn require_main(window: &tauri::WebviewWindow) -> Result<(), String> 
         Ok(())
     } else {
         Err("该操作只能在主面板执行 / This action is only available from the main window".into())
+    }
+}
+
+/// Sensitive commands are valid from the main panel **and** the lookup window.
+///
+/// The lookup window shows note metadata only and exists to copy a note or
+/// open it, so it needs the clipboard. It does not need the rest: the work
+/// window stays excluded because it renders note content.
+pub(crate) fn require_main_or_lookup(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" || window.label() == crate::lookup::LABEL {
+        Ok(())
+    } else {
+        Err("该操作只能在主面板或查找窗执行 / This action is only available from the main panel or the lookup window".into())
     }
 }
 

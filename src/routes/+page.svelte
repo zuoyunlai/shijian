@@ -5,6 +5,7 @@
   import { onMount } from "svelte";
   import AgentApprovalCard from "#lib/components/AgentApprovalCard.svelte";
   import Handle from "#lib/components/Handle.svelte";
+  import LookupWindow from "#lib/components/LookupWindow.svelte";
   import Header from "#lib/components/Header.svelte";
   import AiView from "#lib/components/AiView.svelte";
   import DuplicateBanner from "#lib/components/DuplicateBanner.svelte";
@@ -62,6 +63,7 @@
     }
   }
   const isWorkWindow = windowLabel() === "work";
+  const isLookupWindow = windowLabel() === "lookup";
 
   const editing = $derived(editingNote());
   /** First run (or settings reset): show the data-directory wizard. */
@@ -152,8 +154,15 @@
 
   onMount(() => {
     // The work window has its own bootstrap (and its own store); none of the
-    // panel's window plumbing belongs to it.
-    if (isWorkWindow) return;
+    // panel's window plumbing belongs to it. The lookup window is the same:
+    // it is a finder, not a second panel — it must not load the note list or
+    // start the due-reminder timers.
+    if (isWorkWindow || isLookupWindow) {
+      // The appearance still has to be painted: the panel's settings are the
+      // app's settings, and a lookup window in the wrong theme looks broken.
+      applyAppearance("system", "ink");
+      return;
+    }
 
     // Paint the default appearance immediately so a dark system does not flash
     // the light palette before settings arrive.
@@ -294,7 +303,9 @@
   });
 </script>
 
-{#if isWorkWindow}
+{#if isLookupWindow}
+  <LookupWindow />
+{:else if isWorkWindow}
   <WorkWindow />
 {:else if !store.expanded}
   <Handle />

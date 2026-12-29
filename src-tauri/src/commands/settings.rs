@@ -32,6 +32,7 @@ pub async fn save_settings(
     let changed_hotkeys: Vec<(String, String)> = [
         (old.hotkey.clone(), settings.hotkey.clone()),
         (old.clip_hotkey.clone(), settings.clip_hotkey.clone()),
+        (old.lookup_hotkey.clone(), settings.lookup_hotkey.clone()),
     ]
     .into_iter()
     .filter(|(old_key, new_key)| old_key != new_key)

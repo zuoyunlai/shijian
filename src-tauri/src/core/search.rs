@@ -181,9 +181,17 @@ impl Core {
 }
 
 fn summary_from_record(record: NoteRecord) -> NoteSummary {
+    summary_of(&record)
+}
+
+/// A record reduced to the summary shape the list works with.
+///
+/// The body never crosses into a summary: only a capped preview does, and for
+/// a note filed as a secret not even that.
+pub(crate) fn summary_of(record: &NoteRecord) -> NoteSummary {
     let NoteRecord {
         rel_path,
-        mut note,
+        note,
         body,
         category,
         encrypted,
@@ -194,22 +202,23 @@ fn summary_from_record(record: NoteRecord) -> NoteSummary {
     // index; the search fallback reads it back from disk to match the query.
     // The matched body must not ride along in the result: the card shows a
     // mask, and the text is fetched only on an explicit reveal.
-    let secret_masked = !encrypted && body_withheld(&note, &category);
+    let secret_masked = !encrypted && body_withheld(note, category);
     let (preview, image_name) = if secret_masked {
         (String::new(), None)
     } else {
         (
             body.chars().take(SUMMARY_PREVIEW_CHARS).collect(),
-            first_attachment_image(&body),
+            first_attachment_image(body),
         )
     };
+    let mut note = note.clone();
     note.body.clear();
     NoteSummary {
-        rel_path,
+        rel_path: rel_path.clone(),
         note,
-        category,
-        encrypted,
-        locked,
+        category: category.clone(),
+        encrypted: *encrypted,
+        locked: *locked,
         secret_masked,
         preview,
         image_name,

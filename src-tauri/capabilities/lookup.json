@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "lookup",
+  "description": "Lookup window: search, recent notes, copy a note and open it; nothing that edits or unlocks.",
+  "windows": [
+    "lookup"
+  ],
+  "permissions": [
+    "core:default",
+    "allow-get-note",
+    "allow-search-notes",
+    "allow-recent-notes",
+    "allow-copy-sensitive",
+    "allow-open-note-from-lookup",
+    "allow-close-lookup"
+  ]
+}

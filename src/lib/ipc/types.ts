@@ -318,6 +318,8 @@ export interface AppSettings {
   hotkey: string;
   /** Second global hotkey: clip the clipboard straight into a note. */
   clipHotkey: string;
+  /** Third global hotkey: pop up the quick-lookup window. */
+  lookupHotkey: string;
   captureSource: boolean;
   autostart: boolean;
   alwaysOnTop: boolean;

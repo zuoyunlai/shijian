@@ -350,6 +350,14 @@ impl Core {
         self.index.tag_vocabulary()
     }
 
+    /// A record reduced to the summary shape the list works with.
+    ///
+    /// The body never crosses into a summary: only a capped preview does, and
+    /// for a note filed as a secret not even that.
+    pub fn summary_of(&self, record: &NoteRecord) -> NoteSummary {
+        crate::core::search::summary_of(record)
+    }
+
     /// One page of lightweight summaries for the note list. Full bodies are
     /// fetched on demand via [`Core::get`] when a note is opened.
     pub fn list_page(&self, offset: usize, limit: usize) -> NotePage {

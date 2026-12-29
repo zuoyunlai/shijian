@@ -10,6 +10,7 @@ export * from "./ipc/types";
 export * from "./ipc/notes";
 export * from "./ipc/agent";
 export * from "./ipc/audit";
+export * from "./ipc/lookup";
 export * from "./ipc/review";
 export * from "./ipc/vault";
 export * from "./ipc/settings";

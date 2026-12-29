@@ -199,6 +199,8 @@ pub struct AppSettings {
     /// The second global hotkey: clip the current clipboard straight into a
     /// note, without going through the panel.
     pub clip_hotkey: String,
+    /// The third global hotkey: pop up the quick-lookup window.
+    pub lookup_hotkey: String,
     pub capture_source: bool,
     pub autostart: bool,
     pub always_on_top: bool,
@@ -241,6 +243,7 @@ impl Default for AppSettings {
             collapse_on_blur: true,
             hotkey: "Ctrl+Alt+N".into(),
             clip_hotkey: "Ctrl+Alt+C".into(),
+            lookup_hotkey: "Ctrl+Alt+K".into(),
             capture_source: true,
             autostart: false,
             always_on_top: true,

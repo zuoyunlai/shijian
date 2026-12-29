@@ -22,11 +22,45 @@ pub async fn note_tag_vocabulary(app: tauri::AppHandle) -> Vec<String> {
 
 #[tauri::command]
 pub async fn get_note(app: tauri::AppHandle, rel_path: String) -> Result<NoteRecord, String> {
-    run_blocking(app, move |state| {
-        crate::lock(&state.core).get(&rel_path).map_err(to_message)
+    // 闭包要拿走 `rel_path`，而「最近使用」还要用它：在闭包外克隆一份。
+    let target = rel_path.clone();
+    let record = run_blocking(app.clone(), move |state| {
+        crate::lock(&state.core).get(&target).map_err(to_message)
+    })
+    .await;
+    if record.is_ok() {
+        // 「最近使用」：打开过就算用过。查找窗靠它把常用便签放在最上面。
+        let state = app.state::<AppState>();
+        let mut guard = crate::lock(&state.recent_notes);
+        guard.retain(|item| item != &rel_path);
+        guard.insert(0, rel_path.clone());
+        guard.truncate(RECENT_NOTES_LIMIT);
+    }
+    record
+}
+
+/// 最近打开过的便签（新的在前）。
+///
+/// 只返回摘要，不返回正文——查找窗要的是「哪几条」，不是「哪几条的内容」。
+#[tauri::command]
+pub async fn recent_notes(app: tauri::AppHandle) -> Vec<NoteSummary> {
+    run_blocking(app, |state| {
+        let recent = crate::lock(&state.recent_notes).clone();
+        let core = crate::lock(&state.core);
+        let mut items = Vec::new();
+        for rel_path in recent {
+            let Some(record) = core.get(&rel_path).ok() else {
+                continue;
+            };
+            items.push(core.summary_of(&record));
+        }
+        items
     })
     .await
 }
+
+/// 「最近使用」最多留多少条。
+const RECENT_NOTES_LIMIT: usize = 20;
 
 /// 显式揭示一条「归类为密钥但未加密」的便签的摘要。
 ///

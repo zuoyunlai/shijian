@@ -189,6 +189,11 @@ const dict = {
     clipHotkey: { zh: "剪藏热键", en: "Clip hotkey" },
     hotkeyConflict: { zh: "两个热键不能相同", en: "The two hotkeys must differ" },
     clipHotkeyHint: { zh: "选中文字后按一下，直接把选区存成便签；没有选区时存剪贴板内容", en: "With text selected, one press saves the selection as a note; otherwise it clips the current clipboard" },
+    lookupHotkey: { zh: "快速查找热键", en: "Quick-lookup hotkey" },
+    lookupHotkeyHint: {
+      zh: "按一下弹出一个查找框：输入关键词找便签，回车复制，Ctrl+回车打开",
+      en: "One press opens a finder: type to search, Enter copies, Ctrl+Enter opens",
+    },
     hotkeyError: { zh: "需包含修饰键（Ctrl/Alt/Shift/Super/Cmd）和至少一个按键", en: "Must include a modifier (Ctrl/Alt/Shift/Super/Cmd) and at least one key" },
     hotkeyHint: { zh: "唤起面板并新建便签，例如 Ctrl+Alt+N", en: "Opens the panel and creates a note, e.g. Ctrl+Alt+N" },
     edge: { zh: "贴边方向", en: "Dock side" },
@@ -380,6 +385,22 @@ const dict = {
   },
   handle: {
     expand: { zh: "展开拾笺", en: "Expand Shijian" },
+  },
+  lookup: {
+    title: { zh: "快速查找", en: "Quick lookup" },
+    placeholder: { zh: "搜索便签…", en: "Search notes…" },
+    recent: { zh: "最近使用", en: "Recently used" },
+    empty: { zh: "还没有用过任何便签。", en: "No notes used yet." },
+    noMatch: { zh: "没有匹配的便签。", en: "No matching notes." },
+    masked: { zh: "（内容已隐藏）", en: "(content hidden)" },
+    copied: { zh: "已复制，30 秒后自动清空", en: "Copied — cleared in 30 s" },
+    copiedSecret: {
+      zh: "已复制密钥内容，30 秒后自动清空",
+      en: "Secret copied — cleared in 30 s",
+    },
+    hintCopy: { zh: "回车 复制", en: "↵ copy" },
+    hintOpen: { zh: "Ctrl+回车 打开", en: "Ctrl+↵ open" },
+    hintClose: { zh: "Esc 关闭", en: "Esc close" },
   },
   audit: {
     title: { zh: "操作记录", en: "Activity log" },

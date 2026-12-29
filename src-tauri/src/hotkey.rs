@@ -61,14 +61,28 @@ pub fn validate_shortcut(s: &str) -> bool {
 /// carries a registration id that is not part of the user's setting, so the
 /// comparison is on modifiers and key only.
 pub fn is_clip_combo(app: &AppHandle, shortcut: &Shortcut) -> bool {
+    matches_combo(app, "clip_hotkey", shortcut)
+}
+
+/// Whether `shortcut` is the configured "quick lookup" combination.
+pub fn is_lookup_combo(app: &AppHandle, shortcut: &Shortcut) -> bool {
+    matches_combo(app, "lookup_hotkey", shortcut)
+}
+
+/// Whether `shortcut` matches the combination stored under `field`.
+fn matches_combo(app: &AppHandle, field: &str, shortcut: &Shortcut) -> bool {
     let Some(state) = app.try_state::<AppState>() else {
         return false;
     };
-    let configured = crate::lock(&state.settings).clip_hotkey.clone();
-    let Ok(clip) = normalize_shortcut(&configured).parse::<Shortcut>() else {
+    let configured = match field {
+        "clip_hotkey" => crate::lock(&state.settings).clip_hotkey.clone(),
+        "lookup_hotkey" => crate::lock(&state.settings).lookup_hotkey.clone(),
+        _ => String::new(),
+    };
+    let Ok(parsed) = normalize_shortcut(&configured).parse::<Shortcut>() else {
         return false;
     };
-    clip.mods == shortcut.mods && clip.key == shortcut.key
+    parsed.mods == shortcut.mods && parsed.key == shortcut.key
 }
 
 /// Register `shortcut` as a global hotkey, surfacing a readable error so the

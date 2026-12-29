@@ -64,7 +64,7 @@ pub fn copy_sensitive(
     state: State<'_, AppState>,
     text: String,
 ) -> Result<(), String> {
-    require_main(&window)?;
+    require_main_or_lookup(&window)?;
     write_clipboard(&app, &text)?;
     // 审计记「复制过一次敏感内容」，不记内容本身。
     crate::audit::record("note.copy", None);

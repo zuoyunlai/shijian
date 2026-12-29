@@ -300,6 +300,23 @@ pub async fn open_work_window(window: WebviewWindow, rel_path: String) -> Result
     open(&window, &rel_path)
 }
 
+/// Open a note in the work window, from the lookup window.
+///
+/// The lookup window shows metadata only, and "open" means "show me this note
+/// in a real editing surface". The lookup window then loses the focus and
+/// hides itself, which is the right thing to do — the user moved on to the
+/// note.
+///
+/// The **panel** is the window whose geometry and always-on-top state are
+/// adjusted, so the main window is looked up rather than the caller.
+#[tauri::command]
+pub async fn open_note_from_lookup(app: tauri::AppHandle, rel_path: String) -> Result<(), String> {
+    let Some(panel) = app.get_webview_window("main") else {
+        return Err("侧板没有打开 / the panel is not open".into());
+    };
+    open(&panel, &rel_path)
+}
+
 /// The note the work window should show. Read on mount, because the event that
 /// announced it may have been emitted before the window's listener existed.
 #[tauri::command]
