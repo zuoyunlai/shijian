@@ -1,7 +1,7 @@
 // IPC commands for `notes`; re-exported through `$lib/ipc`.
 
 import { invoke } from "@tauri-apps/api/core";
-import type { ClipboardExcerpt, DuplicateGroup, NotePage, NotePatch, NoteRecord, NoteSummary, NoteVersion, NoteVersionContent, SaveResult, TrashEntry } from "./types";
+import type { ClipboardExcerpt, DuplicateGroup, LinkPreview, NotePage, NotePatch, NoteRecord, NoteSummary, NoteVersion, NoteVersionContent, SaveResult, TrashEntry } from "./types";
 
 export function listNotes(): Promise<NoteRecord[]> {
   return invoke<NoteRecord[]>("list_notes");
@@ -54,6 +54,22 @@ export function createEncryptedNote(body?: string): Promise<NoteRecord> {
  */
 export function createTemplateNote(template: string, body: string): Promise<NoteRecord> {
   return invoke<NoteRecord>("create_template_note", { template, body });
+}
+
+/**
+ * The favicon of a login card's site as a cached `data:` URL (fetched by the
+ * backend once and cached on disk), or `null` when there is no usable icon.
+ */
+export function siteIcon(url: string): Promise<string | null> {
+  return invoke<string | null>("site_icon", { url });
+}
+
+/**
+ * A concise preview of a web page (site name, title, description, favicon)
+ * for link cards, fetched and cached by the backend.
+ */
+export function linkPreview(url: string): Promise<LinkPreview | null> {
+  return invoke<LinkPreview | null>("link_preview", { url });
 }
 
 /** Atomically duplicates a note (keeps encrypted notes encrypted on disk). */

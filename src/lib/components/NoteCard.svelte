@@ -5,9 +5,13 @@
     attachmentDataUrl,
     copySensitive,
     getNote,
+    linkPreview,
+    siteIcon,
+    type LinkPreview,
     type Note,
     type NoteSummary,
   } from "#lib/ipc.ts";
+  import { firstUrl, isBareLink } from "#lib/links.ts";
   import { openWorkWindow, requestUnlock, store } from "#lib/stores.svelte.ts";
   import { tagFilter } from "#lib/filter.ts";
   import { colorFor } from "#lib/colors.ts";
@@ -63,29 +67,7 @@
     return () => observer.disconnect();
   });
 
-  /** `sourceTitle`, else the URL host, else the app name; `null` when no source. */
-  function displaySource(note: Note): string | null {
-    const title = note.sourceTitle?.trim();
-    if (title) return title;
-
-    const url = note.sourceUrl?.trim();
-    if (url) {
-      try {
-        return new URL(url).hostname.replace(/^www\./, "");
-      } catch {
-        return url;
-      }
-    }
-
-    const app = note.sourceApp?.trim();
-    return app || null;
-  }
-
   const color = $derived(colorFor(record));
-  const source = $derived(displaySource(record.note));
-  const initial = $derived(
-    source ? (Array.from(source)[0] ?? "").toUpperCase() : "",
-  );
   const time = $derived(formatCardTime(record.note.updated, new Date()));
   const locked = $derived(record.locked);
   /** Filed as a secret but not encrypted: the body stays in the file. */
@@ -155,6 +137,103 @@
           (field) => field.copy && (!templateValues || templateValues[field.key]),
         ),
   );
+  // --- link notes: favicon, site name and a concise link page --------------
+  const linkText = $derived(locked ? "" : revealedText || record.preview);
+  /** The page a link/captured note points at: its source URL, or the URL it is. */
+  const linkUrl = $derived.by(() => {
+    if (locked || templateDef) return null;
+    const sourceUrl = record.note.sourceUrl?.trim();
+    if (sourceUrl && /^https?:\/\//i.test(sourceUrl)) return sourceUrl;
+    if (record.category === "link") return firstUrl(linkText);
+    return null;
+  });
+  let linkData = $state<LinkPreview | null>(null);
+  $effect(() => {
+    const url = linkUrl;
+    if (!url) {
+      linkData = null;
+      return;
+    }
+    let cancelled = false;
+    linkPreview(url)
+      .then((preview) => {
+        if (!cancelled) linkData = preview;
+      })
+      .catch(() => {
+        if (!cancelled) linkData = null;
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+  /** A note whose body is just the URL is drawn as a compact link page. */
+  const linkCard = $derived(
+    record.category === "link" &&
+      !templateDef &&
+      !secretMasked &&
+      isBareLink(linkText)
+      ? linkData
+      : null,
+  );
+
+  /** `sourceTitle`, else the previewed site name, else the URL host, else the app name. */
+  function displaySource(note: Note, siteName: string | null): string | null {
+    const title = note.sourceTitle?.trim();
+    if (title) return title;
+
+    const url = note.sourceUrl?.trim();
+    if (url) {
+      if (siteName) return siteName;
+      try {
+        return new URL(url).hostname.replace(/^www\./, "");
+      } catch {
+        return url;
+      }
+    }
+
+    const app = note.sourceApp?.trim();
+    return app || null;
+  }
+  const source = $derived(displaySource(record.note, linkData?.siteName ?? null));
+  const initial = $derived(
+    source ? (Array.from(source)[0] ?? "").toUpperCase() : "",
+  );
+
+  /**
+   * The card's favicon: a template that names a web address (login `site`,
+   * API key `baseUrl`) is fetched directly; link/captured notes take theirs
+   * from the cached link preview. Locked cards and masked template bodies
+   * have no site to ask for.
+   */
+  const templateSite = $derived.by(() => {
+    if (!templateDef || locked) return null;
+    if (templateDef.id === "login") return templateValues?.site ?? null;
+    if (templateDef.id === "apikey") return templateValues?.baseUrl ?? null;
+    return null;
+  });
+  let templateLogo = $state<string | null>(null);
+  $effect(() => {
+    const site = templateSite;
+    if (!site) {
+      templateLogo = null;
+      return;
+    }
+    let cancelled = false;
+    siteIcon(site)
+      .then((url) => {
+        if (!cancelled) templateLogo = url;
+      })
+      .catch(() => {
+        if (!cancelled) templateLogo = null;
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+  const siteLogo = $derived(
+    templateLogo ?? (templateDef ? null : (linkData?.icon ?? null)),
+  );
+
   /** Whether the reveal/hide toggle is offered on this card. */
   const canToggleReveal = $derived(hasTemplate || secretMasked);
   const revealActive = $derived(
@@ -268,8 +347,13 @@
   <button type="button" class="open" onclick={() => open()}>
     {#if source || record.encrypted || record.note.excerpt || duplicate || templateDef}
       <span class="meta">
+        {#if siteLogo}
+          <img class="site-logo" src={siteLogo} alt="" decoding="async" />
+        {/if}
         {#if source}
-          <span class="badge" aria-hidden="true">{initial}</span>
+          {#if !siteLogo}
+            <span class="badge" aria-hidden="true">{initial}</span>
+          {/if}
           <span class="source" title={source}>{source}</span>
         {/if}
         {#if templateDef}
@@ -319,6 +403,18 @@
             <span class="tpl-value" class:masked={row.show}>{row.display}</span>
           </span>
         {/each}
+      </span>
+    {:else if linkCard}
+      <span class="link-card">
+        {#if linkCard.title}
+          <span class="link-title">{linkCard.title}</span>
+        {/if}
+        {#if linkCard.description}
+          <span class="link-desc">{linkCard.description}</span>
+        {/if}
+        {#if !linkCard.title && !linkCard.description}
+          <span class="link-title">{linkCard.siteName}</span>
+        {/if}
       </span>
     {:else if secretMasked && !revealedText}
       <!-- A secret note shows a mask, never its preview: the plaintext must
@@ -629,6 +725,52 @@
   /* A real row inside the card: the two primary actions on the left, the ⋯
      menu on the right. The row is always laid out, so hovering never shifts
      the list. */
+  /* A bare link note as a compact link page: page title + one-line
+     description; the site's logo and name sit in the header row. */
+  .link-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+  }
+
+  .open > .link-card:first-child {
+    margin-top: 0;
+  }
+
+  .link-title {
+    display: -webkit-box;
+    overflow: hidden;
+    color: currentColor;
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: var(--lh-body);
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .link-desc {
+    display: -webkit-box;
+    overflow: hidden;
+    color: color-mix(in oklab, currentColor 72%, transparent);
+    font-size: var(--text-sm);
+    line-height: var(--lh-body);
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  /* The site's favicon, ahead of the source title / template badge. */
+  .site-logo {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border-radius: var(--radius-xs);
+    object-fit: contain;
+    background: color-mix(in oklab, currentColor 8%, transparent);
+  }
+
   /* Credential template fields: label column + value, one row per field. */
   .tpl {
     display: flex;

@@ -101,6 +101,8 @@
     "allow-semantic-status",
     "allow-semantic-update",
     "allow-set-panel-expanded",
+    "allow-site-icon",
+    "allow-link-preview",
     "allow-snt-import",
     "allow-snt-probe",
     "allow-touch-activity",

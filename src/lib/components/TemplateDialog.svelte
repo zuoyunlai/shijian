@@ -3,6 +3,7 @@
   // Submitting writes the filled fields as `key: value` lines and creates a
   // secret note through the backend (encrypted when the vault is unlocked).
 
+  import { siteIcon } from "#lib/ipc.ts";
   import { createFromTemplate } from "#lib/stores.svelte.ts";
   import { store } from "#lib/store-state.svelte.ts";
   import { trapFocus } from "#lib/focus.ts";
@@ -36,6 +37,15 @@
     );
     busy = false;
     if (record) {
+      // Warm the favicon cache for cards that name a web address (login site,
+      // API base URL), so the logo is there the moment the card shows it.
+      const site =
+        def.id === "login"
+          ? (values.site ?? "").trim()
+          : def.id === "apikey"
+            ? (values.baseUrl ?? "").trim()
+            : "";
+      if (site) void siteIcon(site).catch(() => {});
       onclose();
     } else {
       error = store.error ?? t("templates.createFailed");

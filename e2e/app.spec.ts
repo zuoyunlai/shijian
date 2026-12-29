@@ -12,6 +12,10 @@ interface SeedNote {
   updated: string;
   preview: string;
   body: string;
+  /** Optional link metadata for link-category fixtures. */
+  sourceUrl?: string;
+  sourceTitle?: string;
+  category?: string;
 }
 
 /** Local `YYYY-MM-DD`, the same key `localDayKey()` gives the panel. */
@@ -97,38 +101,38 @@ function installTauriMock(config: {
     }
     return `mock-${(hash >>> 0).toString(16)}-${text.length}`;
   };
-  const state = notes.map((note) => ({
-    record: {
-      relPath: note.relPath,
-      note: {
-        id: note.id,
-        created: note.updated,
-        updated: note.updated,
-        pinned: false,
-        secret: false,
+  const state = notes.map((note) => {
+    const category = note.category ?? (note.sourceUrl ? "link" : "note");
+    const meta = {
+      id: note.id,
+      created: note.updated,
+      updated: note.updated,
+      pinned: false,
+      secret: false,
+      ...(note.sourceUrl ? { sourceUrl: note.sourceUrl } : {}),
+      ...(note.sourceTitle ? { sourceTitle: note.sourceTitle } : {}),
+    };
+    return {
+      record: {
+        relPath: note.relPath,
+        note: meta,
+        body: note.body,
+        bodyHash: hashBody(note.body),
+        category,
+        encrypted: false,
+        locked: false,
       },
-      body: note.body,
-      bodyHash: hashBody(note.body),
-      category: "note",
-      encrypted: false,
-      locked: false,
-    },
-    summary: {
-      relPath: note.relPath,
-      note: {
-        id: note.id,
-        created: note.updated,
-        updated: note.updated,
-        pinned: false,
-        secret: false,
+      summary: {
+        relPath: note.relPath,
+        note: meta,
+        category,
+        encrypted: false,
+        locked: false,
+        preview: note.preview,
+        imageName: null,
       },
-      category: "note",
-      encrypted: false,
-      locked: false,
-      preview: note.preview,
-      imageName: null,
-    },
-  }));
+    };
+  });
   const settings = {
     dataDir: config.dataDir ?? "C:/Notes",
     edge: "Right",
@@ -411,6 +415,20 @@ function installTauriMock(config: {
           if (!found) throw new Error("note not found");
           return found.record.body.slice(0, 512);
         }
+        case "link_preview":
+          return String(args.url ?? "").includes("example.com")
+            ? {
+                url: String(args.url),
+                siteName: "Example",
+                title: "Design systems are not component libraries",
+                description: "A concise description of the linked page.",
+                icon: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+              }
+            : null;
+        case "site_icon":
+          return /example\.com|siliconflow/.test(String(args.url ?? ""))
+            ? "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+            : null;
         case "copy_sensitive":
           e2e.clipboard = String(args.text ?? "");
           return null;
@@ -1512,8 +1530,12 @@ test("a template note is created from the menu, masks its secret and copies a fi
   await card.getByRole("button", { name: "显示原文" }).click();
   await expect(card).toContainText("me@example.com");
   await expect(card).toContainText("hunter2");
+  // The site's favicon (backend-fetched, cached data URL) sits before the badge.
+  await expect(card.locator(".site-logo")).toHaveAttribute("src", /^data:image\/png/);
   await card.getByRole("button", { name: "收起原文" }).click();
   await expect(card).toContainText("密钥内容已隐藏");
+  const logoCall = (await invoked(page)).find((call) => call.cmd === "site_icon");
+  expect(logoCall?.args.url).toBe("https://example.com");
 
   // The note was stored as a secret with the template in its front matter.
   const created = (await invoked(page)).find(
@@ -1521,4 +1543,38 @@ test("a template note is created from the menu, masks its secret and copies a fi
   );
   expect(created?.args.template).toBe("login");
   expect(String(created?.args.body)).toContain("password: hunter2");
+});
+
+test("a bare link note becomes a concise link page with logo and site name", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 380, height: 820 });
+  const notes = seedNotes(1);
+  notes[0].preview = "https://example.com/article";
+  notes[0].body = "https://example.com/article";
+  notes[0].sourceUrl = "https://example.com/article";
+  await boot(page, notes);
+  const card = page.locator(".card").first();
+  await expect(card.locator(".site-logo")).toHaveAttribute("src", /^data:image\/png/);
+  await expect(card.locator(".source")).toHaveText("Example");
+  await expect(card).toContainText("Design systems are not component libraries");
+  await expect(card).toContainText("A concise description of the linked page.");
+  const preview = (await invoked(page)).find((call) => call.cmd === "link_preview");
+  expect(preview?.args.url).toBe("https://example.com/article");
+});
+
+test("an API key card shows the favicon of its base URL", async ({ page }) => {
+  await page.setViewportSize({ width: 380, height: 820 });
+  await boot(page, seedNotes(1));
+  await page.getByRole("button", { name: "按模板新建" }).click();
+  await page.getByRole("menuitem", { name: "API 密钥" }).click();
+  await page.getByRole("textbox", { name: "名称" }).fill("硅基流动");
+  await page.getByRole("textbox", { name: "接口地址" }).fill("https://api.siliconflow.cn/v1");
+  await page.getByRole("textbox", { name: "密钥" }).fill("sk-test");
+  await page.getByRole("button", { name: "创建" }).click();
+  const card = page.locator(".card").first();
+  await card.getByRole("button", { name: "显示原文" }).click();
+  await expect(card.locator(".site-logo")).toHaveAttribute("src", /^data:image\/png/);
+  const call = (await invoked(page)).find((entry) => entry.cmd === "site_icon");
+  expect(call?.args.url).toBe("https://api.siliconflow.cn/v1");
 });

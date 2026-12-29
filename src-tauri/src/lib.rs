@@ -20,6 +20,7 @@ mod note;
 mod secret_guard;
 mod session;
 mod settings;
+mod site_icon;
 mod store;
 mod vault;
 mod watcher;
@@ -984,6 +985,8 @@ pub fn run() {
             commands::create_note,
             commands::create_encrypted_note,
             commands::create_template_note,
+            commands::site_icon,
+            commands::link_preview,
             commands::duplicate_note,
             commands::save_note,
             commands::discard_empty_note,

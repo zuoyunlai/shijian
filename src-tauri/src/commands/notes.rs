@@ -140,6 +140,20 @@ pub async fn create_template_note(
     .await
 }
 
+/// The favicon of a login card's site as a cached `data:` URL, or `None`
+/// when the site has no usable icon or cannot be reached.
+#[tauri::command]
+pub async fn site_icon(url: String) -> Option<String> {
+    crate::site_icon::fetch_site_icon(&url).await
+}
+
+/// A concise preview of a web page (site name, title, description, icon) for
+/// link cards, fetched and cached by the backend.
+#[tauri::command]
+pub async fn link_preview(url: String) -> Option<crate::site_icon::LinkPreview> {
+    crate::site_icon::fetch_link_preview(&url).await
+}
+
 /// Atomically duplicates one note (preserving encryption without ever writing
 /// a plaintext copy to disk).
 #[tauri::command]

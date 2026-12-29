@@ -81,6 +81,18 @@ export interface NoteSummary {
   imageName: string | null;
 }
 
+/** A concise preview of a web page for link cards (backend-fetched, cached). */
+export interface LinkPreview {
+  /** The final URL after redirects. */
+  url: string;
+  /** `og:site_name`, else the host without `www.`. */
+  siteName: string;
+  title?: string | null;
+  description?: string | null;
+  /** Favicon as a `data:` URL, when the page has a usable one. */
+  icon?: string | null;
+}
+
 /** One page of note summaries plus the total number of notes. */
 export interface NotePage {
   items: NoteSummary[];
