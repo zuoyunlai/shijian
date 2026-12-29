@@ -371,6 +371,45 @@ impl Core {
         Ok(())
     }
 
+    /// Creates or overwrites an Agent credential alias from the card template
+    /// and returns the note behind it.
+    ///
+    /// The alias is normalized the way tags are (trimmed, inner whitespace
+    /// collapsed) so the tag written and the alias read back always match.
+    /// The body is the secret alone — the proxy injects the whole decrypted
+    /// body — and the vault must be unlocked so the note is encrypted.
+    pub fn create_alias_note(&mut self, alias: &str, secret: &str) -> Result<NoteRecord> {
+        let alias: String = alias.split_whitespace().collect::<Vec<_>>().join(" ");
+        if alias.is_empty() {
+            anyhow::bail!("别名不能为空 / alias cannot be empty");
+        }
+        let max_alias =
+            crate::note::MAX_TAG_CHARS.saturating_sub(crate::agent::host::ALIAS_TAG_PREFIX.len());
+        if alias.chars().count() > max_alias {
+            anyhow::bail!(
+                "别名过长（最多 {max_alias} 个字符） / alias is too long (max {max_alias} characters)"
+            );
+        }
+        if secret.trim().is_empty() {
+            anyhow::bail!("密钥不能为空 / secret cannot be empty");
+        }
+        self.store_secret_for_alias(&alias, secret)?;
+        let rel = self
+            .index
+            .list_all()
+            .into_iter()
+            .find(|row| {
+                row.note.encrypted
+                    && crate::agent::host::alias_of(&row.note.tags).as_deref()
+                        == Some(alias.as_str())
+            })
+            .map(|row| row.rel_path)
+            .ok_or_else(|| {
+                anyhow::anyhow!("别名已保存但未能读回 / alias saved but could not be read back")
+            })?;
+        self.get(&rel)
+    }
+
     /// Removes the `agent:<alias>` tag from the note behind an alias.
     ///
     /// The note itself is kept: the secret is still the user's note, it is
@@ -506,17 +545,19 @@ impl Core {
         self.create_with_encryption(body, source, false)
     }
 
-    /// Creates a note from one of the built-in credential templates.
+    /// Creates a note from one of the built-in templates.
     ///
-    /// Template notes are secrets by definition. When the vault is unlocked
-    /// the body is encrypted before the first write, so the plaintext never
-    /// touches disk; otherwise it is stored as a plaintext secret note (masked
-    /// in the list, revealed on demand) like a manually marked secret.
+    /// Credential templates (login, API key, bank card, ID) are secrets by
+    /// definition: when the vault is unlocked the body is encrypted before the
+    /// first write, so the plaintext never touches disk; otherwise it is stored
+    /// as a plaintext secret note (masked in the list, revealed on demand).
+    /// The `todo` template is an ordinary note holding a GFM task list.
     pub fn create_template(&mut self, body: &str, template: &str) -> Result<NoteRecord> {
         if !crate::note::VALID_TEMPLATES.contains(&template) {
             anyhow::bail!("未知的模板：{template}");
         }
-        let encrypted = self.vault.is_unlocked();
+        let credential = crate::note::is_credential_template(template);
+        let encrypted = credential && self.vault.is_unlocked();
         self.create_typed(Some(body.to_owned()), None, encrypted, Some(template))
     }
 
@@ -585,7 +626,7 @@ impl Core {
             source_title,
             source_app,
             template: template.map(str::to_owned),
-            secret: template.is_some(),
+            secret: template.is_some_and(crate::note::is_credential_template),
             ..Default::default()
         };
         if encrypted {

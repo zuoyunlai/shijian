@@ -11,14 +11,31 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use super::run_blocking;
 use crate::AppState;
 use crate::agent::host::{CoreSecretSource, UiApprovalGate};
 use crate::agent::{AgentServer, PendingRequests};
+use crate::core::NoteRecord;
 
 /// 审批请求送到界面时带的事件名。
 pub const APPROVAL_EVENT: &str = "agent-approval-requested";
 /// 待处理密钥请求送到界面时带的事件名。
 pub const REQUEST_EVENT: &str = "agent-request-declared";
+
+/// Creates or overwrites an Agent credential alias from the card template.
+#[tauri::command]
+pub async fn create_agent_alias(
+    app: AppHandle,
+    alias: String,
+    secret: String,
+) -> Result<NoteRecord, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .create_alias_note(&alias, &secret)
+            .map_err(|err| format!("{err:#}"))
+    })
+    .await
+}
 
 /// 代理的运行状态（给设置页看）。
 #[derive(Clone, Debug, serde::Serialize)]

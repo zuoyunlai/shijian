@@ -36,6 +36,7 @@ import type {
   VaultStatus,
 } from "./ipc";
 import { dismissedReviewDay } from "./review";
+import type { TemplateId } from "./templates";
 
 export type PanelView = "list" | "timeline" | "todo";
 export type PanelScreen = "notes" | "settings" | "ai";
@@ -148,6 +149,8 @@ export const store = $state({
    * unlock (e.g. opening the locked note the user clicked).
    */
   unlockPrompt: null as { onSuccess?: () => void } | null,
+  /** Template whose "new from template" dialog is open (opened from the header or the todo view). */
+  templateDialog: null as TemplateId | null,
   /** AI assistant screen state: status, transcript and current context. */
   ai: {
     status: null as AiStatus | null,

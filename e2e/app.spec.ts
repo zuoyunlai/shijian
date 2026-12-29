@@ -373,15 +373,18 @@ function installTauriMock(config: {
           const now = new Date().toISOString();
           const body = String(args.body ?? "");
           const template = String(args.template ?? "");
-          // An unlocked vault encrypts before the first write; the list then
-          // carries the plaintext preview (sensitive fields masked by the card).
-          const sealed = vaultState.configured && vaultState.unlocked;
+          // Credential templates are secrets; an unlocked vault encrypts them
+          // before the first write and the list carries the plaintext preview
+          // (sensitive fields masked by the card). The todo template is a
+          // plain note holding a task list.
+          const credential = template !== "todo";
+          const sealed = credential && vaultState.configured && vaultState.unlocked;
           const note = {
             id,
             created: now,
             updated: now,
             pinned: false,
-            secret: true,
+            secret: credential,
             template,
             encrypted: sealed,
           };
@@ -390,7 +393,7 @@ function installTauriMock(config: {
             note,
             body,
             bodyHash: hashBody(body),
-            category: "secret",
+            category: credential ? "secret" : "note",
             encrypted: sealed,
             locked: false,
           };
@@ -399,15 +402,66 @@ function installTauriMock(config: {
             summary: {
               relPath,
               note,
-              category: "secret",
+              category: credential ? "secret" : "note",
               encrypted: sealed,
               locked: false,
-              secretMasked: !sealed,
-              preview: sealed ? body : "",
+              secretMasked: credential && !sealed,
+              preview: credential ? (sealed ? body : "") : body,
               imageName: null,
             } as never,
           });
           nextNote++;
+          return record;
+        }
+        case "create_agent_alias": {
+          const alias = String(args.alias ?? "").trim();
+          const secret = String(args.secret ?? "");
+          const existing = state.find((entry) => {
+            const tags = (entry.record.note as { tags?: string[] }).tags ?? [];
+            return tags.includes(`agent:${alias}`);
+          });
+          const id = existing
+            ? (existing.record.note as { id: string }).id
+            : `01AGT${String(nextNote).padStart(4, "0")}`;
+          const relPath = existing
+            ? existing.record.relPath
+            : `notes/agent-${nextNote}.md`;
+          const now = new Date().toISOString();
+          const note = {
+            id,
+            created: now,
+            updated: now,
+            pinned: false,
+            secret: true,
+            encrypted: true,
+            tags: [`agent:${alias}`],
+          };
+          const record = {
+            relPath,
+            note,
+            body: secret,
+            bodyHash: hashBody(secret),
+            category: "secret",
+            encrypted: true,
+            locked: false,
+          };
+          const summary = {
+            relPath,
+            note,
+            category: "secret",
+            encrypted: true,
+            locked: false,
+            secretMasked: false,
+            preview: secret,
+            imageName: null,
+          };
+          if (existing) {
+            existing.record = record as never;
+            existing.summary = summary as never;
+          } else {
+            state.unshift({ record, summary } as never);
+            nextNote++;
+          }
           return record;
         }
         case "reveal_secret_preview": {
@@ -422,12 +476,12 @@ function installTauriMock(config: {
                 siteName: "Example",
                 title: "Design systems are not component libraries",
                 description: "A concise description of the linked page.",
-                icon: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+                icon: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGNUTX7NgA0wYRUdtBIAJUMBgy4eB/0AAAAASUVORK5CYII=",
               }
             : null;
         case "site_icon":
-          return /example\.com|siliconflow/.test(String(args.url ?? ""))
-            ? "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+          return /example\.com|siliconflow|npmjs/.test(String(args.url ?? ""))
+            ? "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGNUTX7NgA0wYRUdtBIAJUMBgy4eB/0AAAAASUVORK5CYII="
             : null;
         case "copy_sensitive":
           e2e.clipboard = String(args.text ?? "");
@@ -1532,6 +1586,8 @@ test("a template note is created from the menu, masks its secret and copies a fi
   await expect(card).toContainText("hunter2");
   // The site's favicon (backend-fetched, cached data URL) sits before the badge.
   await expect(card.locator(".site-logo")).toHaveAttribute("src", /^data:image\/png/);
+  // The blue logo tints the card blue instead of the secret default purple.
+  await expect(card).toHaveClass(/note-color-blue/);
   await card.getByRole("button", { name: "收起原文" }).click();
   await expect(card).toContainText("密钥内容已隐藏");
   const logoCall = (await invoked(page)).find((call) => call.cmd === "site_icon");
@@ -1575,6 +1631,102 @@ test("an API key card shows the favicon of its base URL", async ({ page }) => {
   const card = page.locator(".card").first();
   await card.getByRole("button", { name: "显示原文" }).click();
   await expect(card.locator(".site-logo")).toHaveAttribute("src", /^data:image\/png/);
+  await expect(card).toHaveClass(/note-color-blue/);
   const call = (await invoked(page)).find((entry) => entry.cmd === "site_icon");
   expect(call?.args.url).toBe("https://api.siliconflow.cn/v1");
+});
+
+test("an Agent credential template creates an encrypted alias card", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 380, height: 820 });
+  await page.addInitScript(installTauriMock, {
+    notes: seedNotes(1),
+    vault: { configured: true, unlocked: true, multiple: false },
+    appVersion: APP_VERSION,
+  });
+  await page.goto("/");
+  await expect(page.getByText("Summary preview 0")).toBeVisible();
+
+  await page.getByRole("button", { name: "按模板新建" }).click();
+  await page.getByRole("menuitem", { name: "Agent 凭据" }).click();
+  await page.getByRole("textbox", { name: "别名" }).fill("npm");
+  await page.getByRole("textbox", { name: "密钥" }).fill("npm-token-123");
+  await page.getByRole("button", { name: "创建" }).click();
+
+  const card = page.locator(".card").first();
+  await expect(card).toContainText("Agent 凭据");
+  await expect(card).toContainText("npm");
+  await expect(card).toContainText("••••••••");
+  await expect(card).not.toContainText("npm-token-123");
+  // The alias names the service: npm → npmjs.com, so its favicon is shown.
+  await expect(card.locator(".site-logo")).toHaveAttribute("src", /^data:image\/png/);
+  expect(
+    (await invoked(page)).find((call) => call.cmd === "site_icon")?.args.url,
+  ).toBe("https://npmjs.com");
+
+  await card.getByRole("button", { name: "复制密钥" }).click();
+  await expect(card.getByText("已复制")).toBeVisible();
+  const clipboard = await page.evaluate(
+    () => (window as unknown as { __E2E__: { clipboard: string } }).__E2E__.clipboard,
+  );
+  expect(clipboard).toBe("npm-token-123");
+
+  await card.getByRole("button", { name: "显示原文" }).click();
+  await expect(card).toContainText("npm-token-123");
+
+  const created = (await invoked(page)).find(
+    (call) => call.cmd === "create_agent_alias",
+  );
+  expect(created?.args).toMatchObject({ alias: "npm", secret: "npm-token-123" });
+});
+
+test("a todo template note becomes a tickable checklist card", async ({ page }) => {
+  await page.setViewportSize({ width: 380, height: 820 });
+  await boot(page, seedNotes(1));
+  await page.getByRole("button", { name: "按模板新建" }).click();
+  await page.getByRole("menuitem", { name: "待办" }).click();
+  await expect(page.getByRole("dialog", { name: "新建待办" })).toBeVisible();
+
+  const taskInputs = page.getByLabel("待办内容");
+  const dueInputs = page.getByLabel("截止日期（可选）");
+  await taskInputs.nth(0).fill("交季度报表");
+  await dueInputs.nth(0).fill("2026-12-31");
+  await page.getByRole("button", { name: "再加一条" }).click();
+  await taskInputs.nth(1).fill("预约体检");
+  await page.getByRole("button", { name: "创建" }).click();
+
+  const card = page.locator(".card").first();
+  await expect(card).toContainText("待办");
+  await expect(card).toContainText("交季度报表");
+  await expect(card).toContainText("2026-12-31");
+  await expect(card).toContainText("预约体检");
+
+  const created = (await invoked(page)).find(
+    (call) => call.cmd === "create_template_note",
+  );
+  expect(created?.args).toMatchObject({
+    template: "todo",
+    body: "- [ ] 交季度报表 @2026-12-31\n- [ ] 预约体检",
+  });
+
+  // Ticking the first task on the card flips its marker through save_note.
+  await card.getByRole("checkbox").first().check();
+  await expect(card.locator(".todo-row").first()).toHaveClass(/done/);
+  const saved = (await invoked(page))
+    .filter((call) => call.cmd === "save_note")
+    .pop();
+  expect((saved?.args.patch as { body?: string })?.body).toBe(
+    "- [x] 交季度报表 @2026-12-31\n- [ ] 预约体检",
+  );
+});
+
+test("the todo view offers a new-todo button that opens the template form", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 380, height: 820 });
+  await boot(page, seedNotes(1));
+  await page.getByTitle("待办").click();
+  await page.getByRole("button", { name: "+ 新建待办" }).click();
+  await expect(page.getByRole("dialog", { name: "新建待办" })).toBeVisible();
 });

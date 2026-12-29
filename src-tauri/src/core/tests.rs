@@ -3235,3 +3235,50 @@ fn template_notes_are_secret_and_encrypted_when_the_vault_is_unlocked() {
 
     assert!(c.create_template("x", "nope").is_err());
 }
+
+#[test]
+fn agent_alias_template_creates_and_overwrites_an_encrypted_tagged_note() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("pw").unwrap();
+    c.unlock("pw").unwrap();
+    let first = c.create_alias_note("npm", "value-one").unwrap();
+    assert!(first.encrypted && first.note.encrypted);
+    assert_eq!(first.note.tags, vec!["agent:npm".to_string()]);
+    assert_eq!(
+        c.secret_body_for_alias("npm").unwrap().1.as_str(),
+        "value-one"
+    );
+
+    let again = c.create_alias_note("  npm  ", "value-two").unwrap();
+    assert_eq!(again.rel_path, first.rel_path);
+    assert_eq!(
+        c.secret_body_for_alias("npm").unwrap().1.as_str(),
+        "value-two"
+    );
+    assert_eq!(c.list().len(), 1);
+
+    assert!(c.create_alias_note("", "x").is_err());
+    assert!(c.create_alias_note(&"a".repeat(35), "x").is_err());
+    assert!(c.create_alias_note("ok", "   ").is_err());
+    c.lock();
+    assert!(c.create_alias_note("other", "x").is_err());
+}
+
+#[test]
+fn todo_template_is_a_plain_note_with_a_task_list() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("pw").unwrap();
+    c.unlock("pw").unwrap();
+    let rec = c
+        .create_template("- [ ] 交季度报表 @2026-12-31\n- [ ] 预约体检", "todo")
+        .unwrap();
+    assert_eq!(rec.note.template.as_deref(), Some("todo"));
+    assert!(!rec.note.secret);
+    assert!(!rec.encrypted);
+    assert_eq!(rec.body, "- [ ] 交季度报表 @2026-12-31\n- [ ] 预约体检");
+    let summary = c.summary_of(&rec);
+    assert!(!summary.secret_masked);
+    assert!(summary.preview.contains("交季度报表"));
+}

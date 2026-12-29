@@ -72,6 +72,14 @@ export function linkPreview(url: string): Promise<LinkPreview | null> {
   return invoke<LinkPreview | null>("link_preview", { url });
 }
 
+/**
+ * Creates or overwrites an Agent credential alias: an encrypted note tagged
+ * `agent:<alias>` whose body is the secret alone. Requires an unlocked vault.
+ */
+export function createAgentAlias(alias: string, secret: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("create_agent_alias", { alias, secret });
+}
+
 /** Atomically duplicates a note (keeps encrypted notes encrypted on disk). */
 export function duplicateNote(relPath: string): Promise<NoteRecord> {
   return invoke<NoteRecord>("duplicate_note", { relPath });

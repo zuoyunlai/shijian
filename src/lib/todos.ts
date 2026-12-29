@@ -150,6 +150,28 @@ function scanTasks(body: string): MatchedTask[] {
   return matches;
 }
 
+/** One task line as the card checklist shows it (checked or not). */
+export interface NoteTask {
+  /** 0-based task index, matching [`toggleTask`]. */
+  index: number;
+  /** Task text without the `@date` suffix. */
+  text: string;
+  due: string | null;
+  checked: boolean;
+}
+
+/** Every task line of one body, in source order, with its checked state. */
+export function listTasks(body: string): NoteTask[] {
+  return scanTasks(body).map((task, index) => ({
+    index,
+    checked: task.checked,
+    text: task.due
+      ? task.text.replace(DUE_SUFFIX_RE, "").trim()
+      : task.text,
+    due: task.due,
+  }));
+}
+
 /** Open (unchecked) tasks across `notes`, in note order. */
 export function collectOpenTodos(notes: NoteRecord[]): TodoItem[] {
   const items: TodoItem[] = [];

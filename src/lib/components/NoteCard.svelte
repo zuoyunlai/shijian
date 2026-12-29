@@ -12,9 +12,12 @@
     type NoteSummary,
   } from "#lib/ipc.ts";
   import { firstUrl, isBareLink } from "#lib/links.ts";
-  import { openWorkWindow, requestUnlock, store } from "#lib/stores.svelte.ts";
+  import { openWorkWindow, requestUnlock, saveNote, store } from "#lib/stores.svelte.ts";
+  import { listTasks, toggleTask, type NoteTask } from "#lib/todos.ts";
   import { tagFilter } from "#lib/filter.ts";
-  import { colorFor } from "#lib/colors.ts";
+  import { agentAliasSite } from "#lib/agent-icon.ts";
+  import { colorByKey, colorFor, logoTints } from "#lib/colors.ts";
+  import { tintForLogo } from "#lib/logo-color.ts";
   import { formatCardTime } from "#lib/format.ts";
   import { summaryRuns } from "#lib/summary.ts";
   import {
@@ -25,6 +28,8 @@
   } from "#lib/store-secret.svelte.ts";
   import { assetUrlForAttachment, attachmentsRoot } from "#lib/editor.ts";
   import {
+    AGENT_TAG_PREFIX,
+    agentAliasOf,
     maskTemplateValue,
     parseTemplateBody,
     templateById,
@@ -86,16 +91,40 @@
       : summaryRuns(revealedText || record.preview, { maxLen: 90, highlight: query }),
   );
   const imageName = $derived(locked ? null : record.imageName);
-  const tags = $derived(record.note.tags ?? []);
+  const rawTags = $derived(record.note.tags ?? []);
+  // `agent:<alias>` is an internal marker; the alias row already shows it.
+  const tags = $derived(
+    rawTags.filter((tag) => !tag.startsWith(AGENT_TAG_PREFIX)),
+  );
 
   // --- credential templates -------------------------------------------------
   const templateDef = $derived(templateById(record.note.template));
+  const agentDef = templateById("agent");
+  /**
+   * An encrypted note tagged `agent:<alias>` is an Agent credential. It uses
+   * the same structured-card path as templates, but its body is the secret
+   * alone (no `key: value` lines) and the alias lives in the tag.
+   */
+  const agentAlias = $derived(
+    record.encrypted && !templateDef ? agentAliasOf(rawTags) : null,
+  );
+  /** The template whose fields this card draws (front-matter template or Agent alias). */
+  const activeDef = $derived(
+    templateDef ?? (agentAlias ? agentDef : null),
+  );
   /** The body text available to the card right now (empty while locked/masked). */
   const templateText = $derived(locked ? "" : revealedText || record.preview);
   const templateValues = $derived.by(() => {
-    if (!templateDef || !templateText) return null;
-    const values = parseTemplateBody(templateDef, templateText);
-    return Object.keys(values).length > 0 ? values : null;
+    if (!templateText) return null;
+    if (templateDef) {
+      const values = parseTemplateBody(templateDef, templateText);
+      return Object.keys(values).length > 0 ? values : null;
+    }
+    if (agentAlias) {
+      const secret = templateText.trim();
+      return secret ? { alias: agentAlias, secret } : null;
+    }
+    return null;
   });
   /** Local reveal of the sensitive values of an unlocked template note. */
   let revealTemplate = $state(false);
@@ -108,8 +137,8 @@
   );
   /** The rows to draw: defined fields with their masked (or clear) display text. */
   const templateRows = $derived.by(() => {
-    if (!templateDef || !templateValues) return [];
-    return templateDef.fields
+    if (!activeDef || !templateValues) return [];
+    return activeDef.fields
       .filter((field) => templateValues[field.key])
       .map((field) => {
         const value = templateValues[field.key];
@@ -131,9 +160,9 @@
    * in hand only the filled ones stay.
    */
   const copyFields = $derived(
-    locked || !templateDef
+    locked || !activeDef
       ? []
-      : templateDef.fields.filter(
+      : activeDef.fields.filter(
           (field) => field.copy && (!templateValues || templateValues[field.key]),
         ),
   );
@@ -141,7 +170,7 @@
   const linkText = $derived(locked ? "" : revealedText || record.preview);
   /** The page a link/captured note points at: its source URL, or the URL it is. */
   const linkUrl = $derived.by(() => {
-    if (locked || templateDef) return null;
+    if (locked || templateDef || agentAlias) return null;
     const sourceUrl = record.note.sourceUrl?.trim();
     if (sourceUrl && /^https?:\/\//i.test(sourceUrl)) return sourceUrl;
     if (record.category === "link") return firstUrl(linkText);
@@ -206,9 +235,14 @@
    * have no site to ask for.
    */
   const templateSite = $derived.by(() => {
-    if (!templateDef || locked) return null;
-    if (templateDef.id === "login") return templateValues?.site ?? null;
-    if (templateDef.id === "apikey") return templateValues?.baseUrl ?? null;
+    if (locked) return null;
+    if (templateDef) {
+      if (templateDef.id === "login") return templateValues?.site ?? null;
+      if (templateDef.id === "apikey") return templateValues?.baseUrl ?? null;
+      return null;
+    }
+    // Agent credentials: the alias names the service (npm → npmjs.com).
+    if (agentAlias) return agentAliasSite(agentAlias);
     return null;
   });
   let templateLogo = $state<string | null>(null);
@@ -233,6 +267,57 @@
   const siteLogo = $derived(
     templateLogo ?? (templateDef ? null : (linkData?.icon ?? null)),
   );
+  // A logo tints the card with its nearest brand colour unless the user
+  // picked one explicitly. The derived tint is shared through `logoTints`
+  // (display-only; nothing is written back to the note).
+  $effect(() => {
+    const logo = siteLogo;
+    if (!logo || colorByKey(record.note.color)) {
+      logoTints.delete(record.relPath);
+      return;
+    }
+    let cancelled = false;
+    tintForLogo(logo)
+      .then((tint) => {
+        if (cancelled) return;
+        if (tint) logoTints.set(record.relPath, tint);
+        else logoTints.delete(record.relPath);
+      })
+      .catch(() => {
+        if (!cancelled) logoTints.delete(record.relPath);
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  // --- todo template: a checklist that can be ticked on the card -----------
+  const todoTemplate = $derived(templateDef?.id === "todo");
+  const todoBody = $derived(locked ? "" : revealedText || record.preview);
+  const todoRows = $derived(todoTemplate ? listTasks(todoBody) : []);
+  let todoBusy = $state<Set<number>>(new Set());
+
+  /** Ticks a task on the card: reads the full body, flips the marker, saves. */
+  async function toggleTodo(task: NoteTask): Promise<void> {
+    if (locked || todoBusy.has(task.index)) return;
+    todoBusy = new Set([...todoBusy, task.index]);
+    try {
+      const full = await getNote(record.relPath);
+      if (full.locked) return;
+      const next = toggleTask(full.body, task.index);
+      if (next === full.body) return;
+      await saveNote(record.relPath, {
+        body: next,
+        ...(full.bodyHash ? { baseBodyHash: full.bodyHash } : {}),
+      });
+    } catch {
+      showToast(t("noteEditor.saveFailed"));
+    } finally {
+      const next = new Set(todoBusy);
+      next.delete(task.index);
+      todoBusy = next;
+    }
+  }
 
   /** Whether the reveal/hide toggle is offered on this card. */
   const canToggleReveal = $derived(hasTemplate || secretMasked);
@@ -242,15 +327,22 @@
 
   /** Copies one template field; secrets use the timed-clear clipboard path. */
   async function copyTemplateField(field: TemplateField): Promise<void> {
-    if (locked || !templateDef) return;
+    if (locked || !activeDef) return;
     try {
-      let values = templateValues;
-      if (!values || !values[field.key]) {
-        // Masked secret before reveal: the text lives in the file only.
+      let value: string | undefined;
+      if (activeDef.id === "agent" && field.key === "secret") {
+        // Always read the full body: the list preview is capped.
         const full = await getNote(record.relPath);
-        values = parseTemplateBody(templateDef, full.body);
+        value = full.body.trim();
+      } else {
+        let values = templateValues;
+        if (!values || !values[field.key]) {
+          // Masked secret before reveal: the text lives in the file only.
+          const full = await getNote(record.relPath);
+          values = parseTemplateBody(activeDef, full.body);
+        }
+        value = values[field.key];
       }
-      const value = values[field.key];
       if (!value) {
         showToast(t("noteCard.copyFailed"));
         return;
@@ -345,7 +437,7 @@
 
 <div class={`card note-color-${color.key}`} class:locked bind:this={root}>
   <button type="button" class="open" onclick={() => open()}>
-    {#if source || record.encrypted || record.note.excerpt || duplicate || templateDef}
+    {#if source || record.encrypted || record.note.excerpt || duplicate || activeDef}
       <span class="meta">
         {#if siteLogo}
           <img class="site-logo" src={siteLogo} alt="" decoding="async" />
@@ -356,8 +448,8 @@
           {/if}
           <span class="source" title={source}>{source}</span>
         {/if}
-        {#if templateDef}
-          <span class="excerpt">{t(templateDef.labelKey)}</span>
+        {#if activeDef}
+          <span class="excerpt">{t(activeDef.labelKey)}</span>
         {/if}
         {#if record.encrypted}
           <span
@@ -395,6 +487,9 @@
     {/if}
     {#if locked}
       <span class="preview">{t("vault.masked")}</span>
+    {:else if todoTemplate && todoRows.length > 0}
+      <!-- The checklist is rendered below the "open" button: a checkbox
+           nested in a button is invalid markup. -->
     {:else if hasTemplate}
       <span class="tpl">
         {#each templateRows as row (row.field.key)}
@@ -432,6 +527,29 @@
       <span class="preview">{t("noteCard.emptyNote")}</span>
     {/if}
   </button>
+
+  {#if todoTemplate && !locked && todoRows.length > 0}
+    <div class="todo-checklist">
+      {#each todoRows as task (task.index)}
+        <div class="todo-row" class:done={task.checked}>
+          <input
+            type="checkbox"
+            class="todo-check"
+            checked={task.checked}
+            disabled={todoBusy.has(task.index)}
+            aria-label={task.checked ? t("todo.reopen") : t("todo.complete")}
+            onchange={() => void toggleTodo(task)}
+          />
+          <button type="button" class="todo-text" onclick={() => open()}>
+            {task.text || t("todo.untitled")}
+          </button>
+          {#if task.due}
+            <time class="todo-due" datetime={task.due}>{task.due}</time>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
 
   {#if copyFields.length > 0}
     <!-- One-tap copies live outside the "open" button (no nested buttons):
@@ -474,7 +592,7 @@
 
   <div class="footer-row">
     <time class="time footer-time" datetime={record.note.updated}>{time}</time>
-    {#if !locked && !templateDef}
+    {#if !locked && !activeDef}
       <button
         type="button"
         class="action"
@@ -759,6 +877,64 @@
     -webkit-line-clamp: 2;
     line-clamp: 2;
     -webkit-box-orient: vertical;
+  }
+
+  /* Todo template card: a checklist ticked in place. */
+  .todo-checklist {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: 0 var(--space-5);
+    margin-top: var(--space-3);
+  }
+
+  .todo-row {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
+  .todo-check {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    align-self: center;
+    border-radius: var(--radius-xs);
+    accent-color: var(--primary);
+    cursor: pointer;
+  }
+
+  .todo-text {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: var(--text-md);
+    line-height: var(--lh-ui);
+    text-align: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+
+  .todo-text:hover {
+    text-decoration: underline;
+  }
+
+  .todo-row.done .todo-text {
+    color: color-mix(in oklab, currentColor 55%, transparent);
+    text-decoration: line-through;
+  }
+
+  .todo-due {
+    flex: none;
+    color: color-mix(in oklab, currentColor 65%, transparent);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   /* The site's favicon, ahead of the source title / template badge. */

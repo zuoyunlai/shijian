@@ -79,10 +79,14 @@ const dict = {
     apikey: { zh: "API 密钥", en: "API key" },
     bank: { zh: "银行卡", en: "Bank card" },
     id: { zh: "证件号", en: "ID document" },
+    agent: { zh: "Agent 凭据", en: "Agent credential" },
+    todo: { zh: "待办", en: "Todo" },
     newTitle: { zh: (name: string) => `新建${name}`, en: (name: string) => `New ${name}` },
     create: { zh: "创建", en: "Create" },
     creating: { zh: "创建中…", en: "Creating…" },
     createFailed: { zh: "创建失败", en: "Could not create" },
+    agentVaultLocked: { zh: "解锁保险箱后才能创建 Agent 凭据（密钥必须加密保存）。", en: "Unlock the vault to create an Agent credential (the secret must be stored encrypted)." },
+    agentVaultUnset: { zh: "请先在「数据 → 保险箱」设置主密码，Agent 凭据需要加密保存。", en: "Set a vault master password under Data → Vault first; Agent credentials must be stored encrypted." },
     cancel: { zh: "取消", en: "Cancel" },
     copyField: { zh: (label: string) => `复制${label}`, en: (label: string) => `Copy ${label}` },
     fields: {
@@ -101,6 +105,13 @@ const dict = {
       idName: { zh: "姓名", en: "Name" },
       idNumber: { zh: "证件号", en: "Number" },
       expiryTo: { zh: "有效期至", en: "Valid until" },
+      alias: { zh: "别名", en: "Alias" },
+      secret: { zh: "密钥", en: "Secret" },
+      todoText: { zh: "待办内容", en: "Task" },
+      todoPlaceholder: { zh: "要做什么…", en: "What needs doing…" },
+      todoDue: { zh: "截止日期（可选）", en: "Due date (optional)" },
+      addTodo: { zh: "再加一条", en: "Add another" },
+      removeTodo: { zh: "删除这一条", en: "Remove this task" },
     },
   },
   noteCard: {
@@ -618,6 +629,7 @@ const dict = {
   todo: {
     empty: { zh: "没有未完成的待办。", en: "No open todos." },
     complete: { zh: "完成", en: "Complete" },
+    reopen: { zh: "重新打开", en: "Reopen" },
     untitled: { zh: "（未命名待办）", en: "(untitled todo)" },
     scan: { zh: "让 AI 找漏掉的待办", en: "Find missing todos" },
     scanHint: {

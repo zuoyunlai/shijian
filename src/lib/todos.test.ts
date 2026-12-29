@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   collectDueTodos,
   collectOpenTodos,
+  listTasks,
   resolveOpenTask,
   toggleTask,
   toggleTaskLines,
@@ -234,5 +235,15 @@ describe("toggleTaskLines", () => {
     const body = "  - [ ] nested";
     const result = toggleTaskLines(body, 2, 2);
     expect(result.body).toBe("  nested");
+  });
+});
+
+describe("listTasks", () => {
+  it("lists every task with checked state, text without the due suffix and its date", () => {
+    const body = "- [ ] 交季度报表 @2026-12-31\n- [x] 已完成的\n普通文字";
+    expect(listTasks(body)).toEqual([
+      { index: 0, checked: false, text: "交季度报表", due: "2026-12-31" },
+      { index: 1, checked: true, text: "已完成的", due: null },
+    ]);
   });
 });

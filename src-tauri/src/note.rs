@@ -28,10 +28,20 @@ const MANAGED_KEYS: [&str; 17] = [
     "template",
 ];
 
-/// Built-in credential templates a note may be filed under. The field layout
-/// lives in the frontend (`src/lib/templates.ts`); the backend only stores the
-/// id so cards, filters and the editor agree on what kind of note this is.
-pub const VALID_TEMPLATES: [&str; 4] = ["login", "apikey", "bank", "id"];
+/// Built-in templates a note may be filed under. The field layout lives in
+/// the frontend (`src/lib/templates.ts`); the backend only stores the id so
+/// cards, filters and the editor agree on what kind of note this is.
+pub const VALID_TEMPLATES: [&str; 5] = ["login", "apikey", "bank", "id", "todo"];
+
+/// Templates that hold credentials: they are filed as secrets (and encrypted
+/// when the vault is unlocked). The `todo` template is an ordinary note whose
+/// body is a GFM task list.
+pub const CREDENTIAL_TEMPLATES: [&str; 4] = ["login", "apikey", "bank", "id"];
+
+/// Whether notes created from `template` must be treated as secrets.
+pub fn is_credential_template(template: &str) -> bool {
+    CREDENTIAL_TEMPLATES.contains(&template)
+}
 
 /// How many tags one note may carry. The chips and the card footer both render
 /// the list, so an unbounded one would become a layout problem, not a feature.

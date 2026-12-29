@@ -14,12 +14,14 @@ const login = templateById("login")!;
 const bank = templateById("bank")!;
 
 describe("templates", () => {
-  it("exposes the four built-in templates and rejects unknown ids", () => {
+  it("exposes the built-in templates and rejects unknown ids", () => {
     expect(TEMPLATES.map((def) => def.id)).toEqual([
       "login",
       "apikey",
       "bank",
       "id",
+      "agent",
+      "todo",
     ]);
     expect(templateById("login")?.id).toBe("login");
     expect(templateById("unknown")).toBeNull();
@@ -43,7 +45,7 @@ describe("templates", () => {
       });
       const text = serializeTemplateBody(def, values);
       expect(parseTemplateBody(def, text)).toEqual(values);
-      expect(hasTemplateFields(def, text)).toBe(true);
+      expect(hasTemplateFields(def, text)).toBe(def.fields.length > 0);
     }
   });
 

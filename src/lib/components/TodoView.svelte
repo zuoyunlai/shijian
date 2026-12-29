@@ -64,6 +64,16 @@
   }
 </script>
 
+<div class="new-todo-row">
+  <button
+    type="button"
+    class="btn btn-primary new-todo"
+    onclick={() => (store.templateDialog = "todo")}
+  >
+    + {t("templates.newTitle", t("templates.todo"))}
+  </button>
+</div>
+
 {#if aiReady}
 <div class="scan">
   <button
@@ -196,6 +206,15 @@
 {/if}
 
 <style>
+  .new-todo-row {
+    display: flex;
+    padding: 0 var(--space-4) var(--space-4);
+  }
+
+  .new-todo {
+    flex: 1;
+  }
+
   .todos {
     display: flex;
     flex-direction: column;

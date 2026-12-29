@@ -300,6 +300,31 @@ export async function createFromTemplate(
 }
 
 /**
+ * Creates or overwrites an Agent credential alias (encrypted note tagged
+ * `agent:<alias>`) from the template form, leaving the new card in the list.
+ */
+export async function createAgentAliasNote(
+  alias: string,
+  secret: string,
+): Promise<NoteRecord | null> {
+  store.error = null;
+  if (!(await flushEditor())) return null;
+  try {
+    const record = await ipc.createAgentAlias(alias, secret);
+    store.notes.unshift(summarizeRecord(record));
+    store.notesTotal += 1;
+    store.notesRevision++;
+    store.todoNotes = null;
+    store.screen = "notes";
+    triggerSemanticUpdate(record);
+    return record;
+  } catch (error) {
+    store.error = describeError(error);
+    return null;
+  }
+}
+
+/**
  * Copy a note: creates a new note with the same body, source and color, then
  * patches the captured/empty source fields to match the original exactly.
  * The copy stays in the list (no editor navigation).

@@ -13,7 +13,7 @@
 
 import type { TranslationKey } from "#lib/i18n.svelte.ts";
 
-export type TemplateId = "login" | "apikey" | "bank" | "id";
+export type TemplateId = "login" | "apikey" | "bank" | "id" | "agent" | "todo";
 
 export interface TemplateField {
   /** Stable key written into the body (`site: …`) and read back by parsers. */
@@ -162,9 +162,48 @@ export const TEMPLATES: readonly TemplateDef[] = [
       },
     ],
   },
+  {
+    id: "agent",
+    labelKey: "templates.agent",
+    fields: [
+      {
+        key: "alias",
+        labelKey: "templates.fields.alias",
+        sensitive: false,
+        placeholder: "github",
+      },
+      {
+        key: "secret",
+        labelKey: "templates.fields.secret",
+        sensitive: true,
+        inputType: "password",
+        copy: true,
+      },
+    ],
+  },
+  {
+    // The todo template has a custom multi-row form and a checklist card; it
+    // keeps no `key: value` fields, only a GFM task list in the body.
+    id: "todo",
+    labelKey: "templates.todo",
+    fields: [],
+  },
 ];
 
 const BY_ID = new Map<string, TemplateDef>(TEMPLATES.map((def) => [def.id, def]));
+
+/** Tag prefix that marks an encrypted note as an Agent credential alias. */
+export const AGENT_TAG_PREFIX = "agent:";
+
+/** The alias an `agent:<alias>` tag declares, or `null` for ordinary notes. */
+export function agentAliasOf(tags: readonly string[] | null | undefined): string | null {
+  for (const tag of tags ?? []) {
+    if (!tag.startsWith(AGENT_TAG_PREFIX)) continue;
+    const alias = tag.slice(AGENT_TAG_PREFIX.length).trim();
+    if (alias) return alias;
+  }
+  return null;
+}
 
 export function templateById(id: string | null | undefined): TemplateDef | null {
   return id ? (BY_ID.get(id) ?? null) : null;

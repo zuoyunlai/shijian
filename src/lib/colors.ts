@@ -2,6 +2,7 @@
  *  The actual tints live as CSS variables in theme.css so light/dark each get
  *  their own paper. */
 
+import { SvelteMap } from "svelte/reactivity";
 import type { NoteRecord } from "./ipc";
 import { t, type TranslationKey } from "./i18n.svelte";
 
@@ -39,14 +40,24 @@ export function colorByKey(key: string | null | undefined): NoteColor | null {
 }
 
 /**
- * The card color: explicit `note.color` when valid, otherwise the category
- * default (secret → purple, link → blue, note → yellow).
+ * Auto tints derived from each card's logo, keyed by note relPath. The card
+ * that fetched the logo fills this in; the timeline dot and the colour menu
+ * read the same map so every surface agrees on the tint.
+ */
+export const logoTints = new SvelteMap<string, string>();
+
+/**
+ * The card color: explicit `note.color` when valid, otherwise the tint
+ * derived from the card's logo, otherwise the category default
+ * (secret → purple, link → blue, note → yellow).
  */
 export function colorFor(
-  record: Pick<NoteRecord, "note" | "category">,
+  record: Pick<NoteRecord, "note" | "category"> & { relPath?: string },
 ): NoteColor {
   const explicit = colorByKey(record.note.color);
   if (explicit) return explicit;
+  const fromLogo = record.relPath ? colorByKey(logoTints.get(record.relPath)) : null;
+  if (fromLogo) return fromLogo;
   const fallback = DEFAULT_BY_CATEGORY[record.category] ?? "yellow";
   return colorByKey(fallback) ?? NOTE_COLORS[0];
 }

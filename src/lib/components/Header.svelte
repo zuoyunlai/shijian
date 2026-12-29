@@ -11,11 +11,11 @@
   import SearchBar from "./SearchBar.svelte";
   import TemplateDialog from "./TemplateDialog.svelte";
   import { t } from "#lib/i18n.svelte.ts";
-  import { TEMPLATES, type TemplateId } from "#lib/templates.ts";
+  import { TEMPLATES } from "#lib/templates.ts";
 
-  /** The "new from template" dropdown and the dialog it opens. */
+  /** The "new from template" dropdown; the dialog itself lives in the store
+   *  so the todo view can open the same template form. */
   let templateMenuOpen = $state(false);
-  let templateDialog = $state<TemplateId | null>(null);
   let menuRoot: HTMLDivElement | undefined = $state();
 
   $effect(() => {
@@ -114,7 +114,7 @@
               class="template-item"
               onclick={() => {
                 templateMenuOpen = false;
-                templateDialog = item.id;
+                store.templateDialog = item.id;
               }}
             >
               {t(item.labelKey)}
@@ -235,10 +235,10 @@
   <div class="search-wrap">
     <SearchBar />
   </div>
-  {#if templateDialog}
+  {#if store.templateDialog}
     <TemplateDialog
-      template={templateDialog}
-      onclose={() => (templateDialog = null)}
+      template={store.templateDialog}
+      onclose={() => (store.templateDialog = null)}
     />
   {/if}
 </header>

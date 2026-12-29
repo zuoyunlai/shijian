@@ -49,6 +49,7 @@
     "allow-close-work-window",
     "allow-copy-sensitive",
     "allow-create-encrypted-note",
+    "allow-create-agent-alias",
     "allow-create-note",
     "allow-create-template-note",
     "allow-decrypt-note",

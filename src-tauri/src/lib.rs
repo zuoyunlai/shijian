@@ -975,6 +975,7 @@ pub fn run() {
             commands::agent_reject_request,
             commands::agent_list_aliases,
             commands::agent_add_alias,
+            commands::create_agent_alias,
             commands::agent_remove_alias,
             commands::audit_list,
             commands::audit_clear,
