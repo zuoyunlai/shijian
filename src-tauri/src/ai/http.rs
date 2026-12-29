@@ -24,6 +24,42 @@ pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
+/// A second client for loopback targets, with the system proxy switched off.
+///
+/// Ollama runs on `127.0.0.1:11434`, and the test suite talks to mock servers
+/// on loopback too. A system proxy (a corporate VPN client, a local Clash, …)
+/// must not sit in that path: the proxy cannot reach a port on the same
+/// machine, and the request fails with a 502 that reads like "the model is
+/// down" rather than "the proxy is in the way".
+///
+/// External providers keep using the shared client, so a user behind a
+/// corporate proxy still reaches them.
+static LOOPBACK_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+/// Whether a base URL points at this machine.
+///
+/// `localhost`, `127.0.0.0/8` and `::1` count: they are the addresses a
+/// local model server listens on.
+pub fn is_loopback(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    // `Url::host_str` keeps the brackets around an IPv6 literal ("[::1]"),
+    // which `IpAddr::parse` does not accept.
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
+        Ok(std::net::IpAddr::V6(v6)) => v6.is_loopback(),
+        Err(_) => false,
+    }
+}
+
 /// The pooled client every AI request goes through.
 ///
 /// No client-level timeout: chat needs 60s, a search 150s, and one client
@@ -45,6 +81,27 @@ pub fn client() -> Result<&'static reqwest::Client, AiError> {
         .map_err(|err| AiError::Io(err.to_string()))?;
     // A concurrent first call may win the race; either client is equivalent.
     Ok(CLIENT.get_or_init(|| built))
+}
+
+/// The client to use for a given base URL.
+///
+/// Loopback targets get the proxy-free client; everything else gets the
+/// shared one (which honours the system proxy).
+pub fn client_for(base_url: &str) -> Result<&'static reqwest::Client, AiError> {
+    if !is_loopback(base_url) {
+        return client();
+    }
+    if let Some(client) = LOOPBACK_CLIENT.get() {
+        return Ok(client);
+    }
+    let built = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        // The whole point of this client: no proxy, not even the system one.
+        .no_proxy()
+        .build()
+        .map_err(|err| AiError::Io(err.to_string()))?;
+    Ok(LOOPBACK_CLIENT.get_or_init(|| built))
 }
 
 /// Reads the body as text, refusing anything past [`MAX_BODY_BYTES`].
@@ -124,5 +181,28 @@ mod tests {
         assert!(!clean.contains("sk-abcdefgh"));
         assert!(!clean.contains("tok.abc.def"));
         assert!(clean.contains("[redacted]"));
+    }
+
+    #[test]
+    fn loopback_targets_are_recognised() {
+        // 本机模型服务（Ollama）与测试用的 mock 服务都跑在回环地址上：
+        // 这些请求不能被系统代理截走。
+        for url in [
+            "http://127.0.0.1:11434/v1",
+            "http://127.1.2.3:8080/v1",
+            "http://localhost:11434/v1",
+            "http://LOCALHOST:1234/v1",
+            "http://[::1]:11434/v1",
+        ] {
+            assert!(is_loopback(url), "{url} should be loopback");
+        }
+        for url in [
+            "https://api.deepseek.com/v1",
+            "http://192.168.1.10:11434/v1",
+            "https://ollama.example.com/v1",
+            "",
+        ] {
+            assert!(!is_loopback(url), "{url} should not be loopback");
+        }
     }
 }

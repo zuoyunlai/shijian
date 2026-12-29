@@ -129,7 +129,7 @@ pub async fn search(
     api_key: Option<&str>,
     query: &str,
 ) -> Result<Vec<Hit>, AiError> {
-    let client = super::http::client()?;
+    let client = super::http::client_for(base_url)?;
     let mut request = super::http::with_timeout(
         client
             .post(search_endpoint(base_url))

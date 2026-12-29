@@ -50,6 +50,7 @@ fn vault_message(err: VaultError) -> String {
     err.to_string()
 }
 
+mod agent;
 mod clipboard;
 mod history;
 mod lan;
@@ -62,6 +63,7 @@ mod system;
 mod trash;
 mod vault;
 
+pub use agent::*;
 pub use clipboard::*;
 pub use history::*;
 pub use lan::*;

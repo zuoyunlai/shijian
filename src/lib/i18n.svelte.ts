@@ -69,8 +69,7 @@ const dict = {
     undecryptableHint: { zh: "文件本身还在，但当前保险箱密钥打不开它们。可能是同步冲突或密文损坏；请先保留数据目录备份，再检查是否使用了正确的 vault.json。", en: "The files are still there but the current vault key cannot open them. This can be a sync conflict or damaged ciphertext; back up the data folder before investigating vault.json." },
   },
   noteCard: {
-    emptyNote: { zh: "（空便签）", en: "(empty note)" },
-    imageOnly: { zh: "图片", en: "Image" },
+    emptyNote: { zh: "（空便签）", en: "(empty note)" },    imageOnly: { zh: "图片", en: "Image" },
     excerpt: { zh: "摘录", en: "Excerpt" },
     copied: { zh: "已复制", en: "Copied" },
     copyFailed: { zh: "复制失败", en: "Copy failed" },
@@ -381,6 +380,35 @@ const dict = {
   },
   handle: {
     expand: { zh: "展开拾笺", en: "Expand Shijian" },
+  },
+  agent: {
+    enable: { zh: "Agent 凭据代理", en: "Agent credential proxy" },
+    enableHint: {
+      zh: "在本机开一个只监听回环地址的小服务：本机的命令行工具可以请它代取密钥，密钥直接注入子进程的环境变量，不经过工具的输出。开启后每一次取用都要你在面板上点头。",
+      en: "Opens a small service on this machine that listens on the loopback address only: command-line tools can ask it for a secret, and the secret is injected straight into the child process's environment instead of passing through the tool's output. Every use needs your nod in the panel.",
+    },
+    listening: {
+      zh: "正在监听 127.0.0.1:{0}",
+      en: "Listening on 127.0.0.1:{0}",
+    },
+    approvalTitle: { zh: "有工具要用一条密钥", en: "A tool wants to use a secret" },
+    approvalDetail: {
+      zh: "别名 {0}，注入环境变量 {1}。允许后密钥会直接进入那个子进程。",
+      en: "Alias {0}, injected into the environment variable {1}. If you allow it, the secret goes straight into that child process.",
+    },
+    allowOnce: { zh: "允许这一次", en: "Allow this once" },
+    deny: { zh: "拒绝", en: "Deny" },
+    requestTitle: { zh: "有工具要一条新密钥", en: "A tool asked for a new secret" },
+    requestDetail: {
+      zh: "别名 {0}。在这里填入密钥，它会存进保险箱，工具看不到内容。",
+      en: "Alias {0}. Enter the secret here: it goes into the vault and the tool never sees it.",
+    },
+    requestDetailLabel: {
+      zh: "别名 {0}（{1}）。在这里填入密钥，它会存进保险箱，工具看不到内容。",
+      en: "Alias {0} ({1}). Enter the secret here: it goes into the vault and the tool never sees it.",
+    },
+    requestPlaceholder: { zh: "在这里粘贴密钥", en: "Paste the secret here" },
+    store: { zh: "存入保险箱", en: "Store in the vault" },
   },
   vault: {
     title: { zh: "保险箱", en: "Vault" },

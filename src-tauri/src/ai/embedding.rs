@@ -77,7 +77,7 @@ pub async fn embed(
     api_key: Option<&str>,
     inputs: &[String],
 ) -> Result<Vec<Vec<f32>>, AiError> {
-    let client = super::http::client()?;
+    let client = super::http::client_for(base_url)?;
 
     let mut request = super::http::with_timeout(
         client

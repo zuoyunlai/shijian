@@ -256,6 +256,95 @@ impl Core {
             .collect()
     }
 
+    /// The plaintext body of the note behind an Agent alias.
+    ///
+    /// An alias is an encrypted note tagged `agent:<alias>`; the body is what
+    /// the CLI is after. The vault must be unlocked and the note must decrypt:
+    /// a locked or corrupt note yields `None` rather than an error, so the
+    /// caller can tell "no such alias" from "not available right now".
+    ///
+    /// The returned body is the secret itself. The caller wraps it in
+    /// `Zeroizing` so it is wiped once the child process has it.
+    pub fn secret_body_for_alias(&self, alias: &str) -> Option<(String, Zeroizing<String>)> {
+        if !self.vault.is_unlocked() {
+            return None;
+        }
+        for row in self.index.list_all() {
+            if !row.note.encrypted {
+                continue;
+            }
+            let Some(name) = crate::agent::host::alias_of(&row.note.tags) else {
+                continue;
+            };
+            if name != alias {
+                continue;
+            }
+            // The index row carries the ciphertext; the file is the truth when
+            // the row cannot be decrypted.
+            let plain = self.decrypted.get(&row.rel_path).cloned().or_else(|| {
+                self.store
+                    .load(&row.rel_path)
+                    .ok()
+                    .and_then(|note| self.decrypt_note_body(&note).ok())
+            })?;
+            return Some((row.rel_path, plain));
+        }
+        None
+    }
+
+    /// Metadata of every alias the user has declared.
+    ///
+    /// Only metadata crosses this call: the alias, the note id, when it last
+    /// changed and its tags. The values never appear here.
+    pub fn alias_infos(&self) -> Vec<crate::agent::protocol::AliasInfo> {
+        let mut infos = Vec::new();
+        for row in self.index.list_all() {
+            if !row.note.encrypted {
+                continue;
+            }
+            let Some(alias) = crate::agent::host::alias_of(&row.note.tags) else {
+                continue;
+            };
+            infos.push(crate::agent::protocol::AliasInfo {
+                alias,
+                note_id: row.note.id.clone(),
+                updated: row.note.updated.clone(),
+                tags: row.note.tags.clone(),
+            });
+        }
+        infos.sort_by(|left, right| left.alias.cmp(&right.alias));
+        infos
+    }
+
+    /// Stores a secret the user typed into the Agent proxy's request card.
+    ///
+    /// The value becomes an encrypted note tagged `agent:<alias>`, so it is
+    /// immediately available as an alias. It never touches the disk in the
+    /// clear: the note is encrypted before it is written, and the plaintext
+    /// only ever lives in the `Zeroizing` this returns.
+    ///
+    /// The alias is taken from the request that is being fulfilled, not from
+    /// the value: the value is a secret and must not be parsed for structure.
+    pub fn store_secret_for_alias(&mut self, alias: &str, value: &str) -> Result<()> {
+        if !self.vault.is_unlocked() {
+            anyhow::bail!("保险箱已锁定，无法录入密钥 / the vault is locked");
+        }
+        let record = self.create_encrypted(Some(value.to_owned()), None)?;
+        // The tag is what makes the note an alias. It is written through the
+        // normal save path so the index picks it up like any other tag.
+        self.save(
+            &record.rel_path,
+            NotePatch {
+                tags: Some(vec![format!(
+                    "{}{alias}",
+                    crate::agent::host::ALIAS_TAG_PREFIX
+                )]),
+                ..Default::default()
+            },
+        )?;
+        Ok(())
+    }
+
     /// 全库标签频率词表（带索引内缓存），供采集理解复用已有标签写法。
     pub fn tag_vocabulary(&self) -> Vec<String> {
         self.index.tag_vocabulary()

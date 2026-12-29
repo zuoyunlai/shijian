@@ -3,6 +3,7 @@
   import { readText } from "@tauri-apps/plugin-clipboard-manager";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
+  import AgentApprovalCard from "#lib/components/AgentApprovalCard.svelte";
   import Handle from "#lib/components/Handle.svelte";
   import Header from "#lib/components/Header.svelte";
   import AiView from "#lib/components/AiView.svelte";
@@ -315,6 +316,9 @@
       {:else}
         <Header />
         <DuplicateBanner />
+        <!-- The proxy's approval cards sit above the list: a tool is waiting
+             for an answer, and the answer must be given while it waits. -->
+        <AgentApprovalCard />
         {#if editing && !editing.locked}
           {#key editing.relPath}
             <NoteEditor record={editing} />

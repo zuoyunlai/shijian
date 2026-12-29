@@ -6,6 +6,7 @@
   import AiSettings from "./AiSettings.svelte";
   import DataDirSettings from "./DataDirSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
+  import AgentProxySettings from "./AgentProxySettings.svelte";
   import MobileCapture from "./MobileCapture.svelte";
   import type { Edge, PaletteId, ThemeMode } from "#lib/ipc.ts";
   import {
@@ -413,6 +414,8 @@ import { describeBackendError } from "#lib/errors.ts";
   </section>
 
   <MobileCapture />
+
+  <AgentProxySettings />
 
   <section class="field">
     <span class="label">{t("settings.cleanup")}</span>

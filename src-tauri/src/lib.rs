@@ -1,3 +1,4 @@
+pub mod agent;
 mod ai;
 #[cfg(test)]
 mod bench;
@@ -123,6 +124,10 @@ pub struct AppState {
     /// The phone capture listener, when it is switched on. `None` means the port
     /// is closed — the server is stopped and dropped, not merely flagged.
     pub lan: Mutex<Option<lan::LanServer>>,
+    /// The Agent credential proxy, when it is switched on. `None` means no
+    /// loopback port is listening: the server is stopped, the token file is
+    /// gone, and nothing in this process can hand out a secret.
+    pub agent: Mutex<Option<commands::AgentRuntime>>,
     /// Per-request cancellation flag for the active chat stream. A single
     /// shared bool meant a new stream reset the previous stream's cancel state,
     /// and cancelling one request could cancel another.
@@ -855,6 +860,7 @@ pub fn run() {
                 toast_targets: Mutex::new(Vec::new()),
                 toast_seq: std::sync::atomic::AtomicI32::new(1),
                 lan: Mutex::new(None),
+                agent: Mutex::new(None),
                 ai_stream_cancel: Mutex::new(None),
                 settings_op: tokio::sync::Mutex::new(()),
             });
@@ -935,6 +941,13 @@ pub fn run() {
             commands::note_tag_vocabulary,
             commands::get_note,
             commands::reveal_secret_preview,
+            commands::agent_start,
+            commands::agent_stop,
+            commands::agent_status,
+            commands::agent_decide,
+            commands::agent_pending_requests,
+            commands::agent_fulfill_request,
+            commands::agent_reject_request,
             commands::create_note,
             commands::create_encrypted_note,
             commands::duplicate_note,

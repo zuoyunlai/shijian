@@ -437,7 +437,7 @@ fn prepare_request(
     } else {
         TIMEOUT_SECS
     };
-    let client = super::http::client()?;
+    let client = super::http::client_for(params.base_url)?;
 
     let mut body = build_request(
         params.model,
