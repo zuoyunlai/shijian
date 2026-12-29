@@ -506,6 +506,20 @@ impl Core {
         self.create_with_encryption(body, source, false)
     }
 
+    /// Creates a note from one of the built-in credential templates.
+    ///
+    /// Template notes are secrets by definition. When the vault is unlocked
+    /// the body is encrypted before the first write, so the plaintext never
+    /// touches disk; otherwise it is stored as a plaintext secret note (masked
+    /// in the list, revealed on demand) like a manually marked secret.
+    pub fn create_template(&mut self, body: &str, template: &str) -> Result<NoteRecord> {
+        if !crate::note::VALID_TEMPLATES.contains(&template) {
+            anyhow::bail!("未知的模板：{template}");
+        }
+        let encrypted = self.vault.is_unlocked();
+        self.create_typed(Some(body.to_owned()), None, encrypted, Some(template))
+    }
+
     /// Creates a note whose body is encrypted **before the first write**.
     ///
     /// `create` followed by `encrypt_note` leaves a plaintext `.md` on disk for
@@ -524,6 +538,16 @@ impl Core {
         body: Option<String>,
         source: Option<CapturedSource>,
         encrypted: bool,
+    ) -> Result<NoteRecord> {
+        self.create_typed(body, source, encrypted, None)
+    }
+
+    fn create_typed(
+        &mut self,
+        body: Option<String>,
+        source: Option<CapturedSource>,
+        encrypted: bool,
+        template: Option<&str>,
     ) -> Result<NoteRecord> {
         if encrypted && !self.vault.is_unlocked() {
             anyhow::bail!("保险箱已锁定");
@@ -560,6 +584,8 @@ impl Core {
             body: String::new(),
             source_title,
             source_app,
+            template: template.map(str::to_owned),
+            secret: template.is_some(),
             ..Default::default()
         };
         if encrypted {
@@ -629,6 +655,7 @@ impl Core {
             tags: source.tags.clone(),
             encrypted: source.encrypted,
             crypto: None,
+            template: source.template.clone(),
             import_key: None,
             duplicate_ack: false,
             body: String::new(),

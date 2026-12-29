@@ -20,6 +20,12 @@
     revealedFor,
   } from "#lib/store-secret.svelte.ts";
   import { assetUrlForAttachment, attachmentsRoot } from "#lib/editor.ts";
+  import {
+    maskTemplateValue,
+    parseTemplateBody,
+    templateById,
+    type TemplateField,
+  } from "#lib/templates.ts";
   import CardMenu from "./CardMenu.svelte";
   import Icon from "./Icon.svelte";
   import SummaryText from "./SummaryText.svelte";
@@ -100,6 +106,87 @@
   const imageName = $derived(locked ? null : record.imageName);
   const tags = $derived(record.note.tags ?? []);
 
+  // --- credential templates -------------------------------------------------
+  const templateDef = $derived(templateById(record.note.template));
+  /** The body text available to the card right now (empty while locked/masked). */
+  const templateText = $derived(locked ? "" : revealedText || record.preview);
+  const templateValues = $derived.by(() => {
+    if (!templateDef || !templateText) return null;
+    const values = parseTemplateBody(templateDef, templateText);
+    return Object.keys(values).length > 0 ? values : null;
+  });
+  /** Local reveal of the sensitive values of an unlocked template note. */
+  let revealTemplate = $state(false);
+  // A masked note reveals through the shared store; a locked note shows nothing.
+  $effect(() => {
+    if (locked || secretMasked) revealTemplate = false;
+  });
+  const templateRevealed = $derived(
+    secretMasked ? revealedText.length > 0 : revealTemplate,
+  );
+  /** The rows to draw: defined fields with their masked (or clear) display text. */
+  const templateRows = $derived.by(() => {
+    if (!templateDef || !templateValues) return [];
+    return templateDef.fields
+      .filter((field) => templateValues[field.key])
+      .map((field) => {
+        const value = templateValues[field.key];
+        return {
+          field,
+          show: field.sensitive && !templateRevealed,
+          display:
+            field.sensitive && !templateRevealed
+              ? maskTemplateValue(field, value)
+              : value,
+        };
+      });
+  });
+  /** True when the card can draw the template's fields instead of raw text. */
+  const hasTemplate = $derived(templateRows.length > 0);
+  /**
+   * Fields offered as one-tap copies. While the body is still masked the
+   * values are unknown, so every copyable field is offered; once the text is
+   * in hand only the filled ones stay.
+   */
+  const copyFields = $derived(
+    locked || !templateDef
+      ? []
+      : templateDef.fields.filter(
+          (field) => field.copy && (!templateValues || templateValues[field.key]),
+        ),
+  );
+  /** Whether the reveal/hide toggle is offered on this card. */
+  const canToggleReveal = $derived(hasTemplate || secretMasked);
+  const revealActive = $derived(
+    hasTemplate ? templateRevealed : revealedText.length > 0,
+  );
+
+  /** Copies one template field; secrets use the timed-clear clipboard path. */
+  async function copyTemplateField(field: TemplateField): Promise<void> {
+    if (locked || !templateDef) return;
+    try {
+      let values = templateValues;
+      if (!values || !values[field.key]) {
+        // Masked secret before reveal: the text lives in the file only.
+        const full = await getNote(record.relPath);
+        values = parseTemplateBody(templateDef, full.body);
+      }
+      const value = values[field.key];
+      if (!value) {
+        showToast(t("noteCard.copyFailed"));
+        return;
+      }
+      if (field.sensitive) {
+        await copySensitive(value);
+      } else {
+        await writeText(value);
+      }
+      showToast(t("noteCard.copied"));
+    } catch {
+      showToast(t("noteCard.copyFailed"));
+    }
+  }
+
   /** Thumbnail for an image-only note. A plaintext image loads straight from
    * the asset protocol; only an encrypted note needs the backend to decrypt
    * it. */
@@ -179,11 +266,14 @@
 
 <div class={`card note-color-${color.key}`} class:locked bind:this={root}>
   <button type="button" class="open" onclick={() => open()}>
-    {#if source || record.encrypted || record.note.excerpt || duplicate}
+    {#if source || record.encrypted || record.note.excerpt || duplicate || templateDef}
       <span class="meta">
         {#if source}
           <span class="badge" aria-hidden="true">{initial}</span>
           <span class="source" title={source}>{source}</span>
+        {/if}
+        {#if templateDef}
+          <span class="excerpt">{t(templateDef.labelKey)}</span>
         {/if}
         {#if record.encrypted}
           <span
@@ -221,6 +311,15 @@
     {/if}
     {#if locked}
       <span class="preview">{t("vault.masked")}</span>
+    {:else if hasTemplate}
+      <span class="tpl">
+        {#each templateRows as row (row.field.key)}
+          <span class="tpl-row">
+            <span class="tpl-label">{t(row.field.labelKey)}</span>
+            <span class="tpl-value" class:masked={row.show}>{row.display}</span>
+          </span>
+        {/each}
+      </span>
     {:else if secretMasked && !revealedText}
       <!-- A secret note shows a mask, never its preview: the plaintext must
            not sit on screen while the user scans the list. -->
@@ -237,6 +336,26 @@
       <span class="preview">{t("noteCard.emptyNote")}</span>
     {/if}
   </button>
+
+  {#if copyFields.length > 0}
+    <!-- One-tap copies live outside the "open" button (no nested buttons):
+         the password / key / card number is copied without being shown, even while
+         the card is still masked. -->
+    <div class="tpl-actions">
+      {#each copyFields as field (field.key)}
+        <button
+          type="button"
+          class="action"
+          title={t("templates.copyField", t(field.labelKey))}
+          aria-label={t("templates.copyField", t(field.labelKey))}
+          onclick={() => void copyTemplateField(field)}
+        >
+          <Icon name="copy" />
+          <span class="label">{t("templates.copyField", t(field.labelKey))}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
 
   {#if tags.length > 0}
     <!-- Tags live outside the "open" button: a button inside a button is
@@ -259,7 +378,7 @@
 
   <div class="footer-row">
     <time class="time footer-time" datetime={record.note.updated}>{time}</time>
-    {#if !locked}
+    {#if !locked && !templateDef}
       <button
         type="button"
         class="action"
@@ -274,24 +393,28 @@
     <!-- The reveal lives in the footer, not inside the "open" button: a
          button inside a button is invalid markup, and clicking the card must
          keep meaning "open the note". -->
-    {#if secretMasked}
+    {#if canToggleReveal}
       <button
         type="button"
         class="action"
-        title={revealedText ? t("noteCard.hideSecret") : t("noteCard.revealSecret")}
-        aria-label={revealedText ? t("noteCard.hideSecret") : t("noteCard.revealSecret")}
-        aria-pressed={revealedText ? "true" : "false"}
+        title={revealActive ? t("noteCard.hideSecret") : t("noteCard.revealSecret")}
+        aria-label={revealActive ? t("noteCard.hideSecret") : t("noteCard.revealSecret")}
+        aria-pressed={revealActive ? "true" : "false"}
         disabled={revealing}
-        onclick={() =>
-          revealedText
-            ? forgetRevealed(record.relPath)
-            : void revealSecret(record.relPath)}
+        onclick={() => {
+          if (secretMasked) {
+            if (revealedText) forgetRevealed(record.relPath);
+            else void revealSecret(record.relPath);
+          } else {
+            revealTemplate = !revealTemplate;
+          }
+        }}
       >
-        <Icon name={revealedText ? "eyeOff" : "eye"} />
+        <Icon name={revealActive ? "eyeOff" : "eye"} />
         <span class="label">
           {revealing
             ? t("noteCard.revealingSecret")
-            : revealedText
+            : revealActive
               ? t("noteCard.hideSecret")
               : t("noteCard.revealSecret")}
         </span>
@@ -506,6 +629,56 @@
   /* A real row inside the card: the two primary actions on the left, the ⋯
      menu on the right. The row is always laid out, so hovering never shifts
      the list. */
+  /* Credential template fields: label column + value, one row per field. */
+  .tpl {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+  }
+
+  .open > .tpl:first-child {
+    margin-top: 0;
+  }
+
+  .tpl-row {
+    display: flex;
+    gap: var(--space-4);
+    align-items: baseline;
+    color: inherit;
+    font-size: var(--text-md);
+    line-height: var(--lh-ui);
+  }
+
+  .tpl-label {
+    flex: none;
+    min-width: 4.5em;
+    color: color-mix(in oklab, currentColor 62%, transparent);
+    font-size: var(--text-sm);
+  }
+
+  .tpl-value {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: currentColor;
+    font-weight: 500;
+  }
+
+  .tpl-value.masked {
+    letter-spacing: 0.04em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* One-tap copies for template fields, in a row of their own above the
+     footer actions. */
+  .tpl-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    padding: 0 var(--space-5);
+    margin-top: var(--space-3);
+  }
+
   /* Tags sit between the body and the actions: they describe what the note is
      about, not what you can do with it. */
   .tags {

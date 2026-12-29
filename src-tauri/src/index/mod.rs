@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS notes(
   encrypted INTEGER NOT NULL DEFAULT 0, excerpt INTEGER NOT NULL DEFAULT 0,
   category_override TEXT,
   body_enc TEXT, body_nonce TEXT, body_alg TEXT, body_aad INTEGER,
-  tags TEXT NOT NULL DEFAULT '[]');
+  tags TEXT NOT NULL DEFAULT '[]', template TEXT);
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_created ON notes(created DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_hash ON notes(content_hash);
@@ -92,7 +92,7 @@ fn split_vector_key(key: &str) -> (&str, usize) {
 /// Columns selected for every `IndexedNote` query; `n` is the `notes` alias.
 const SELECT_COLUMNS: &str = "n.path, n.id, n.created, n.updated, n.source_url, \
      n.source_title, n.source_app, n.color, n.pinned, n.secret, n.body, n.norm_body, \
-     n.content_hash, n.category, n.encrypted, n.excerpt, n.category_override, n.tags";
+     n.content_hash, n.category, n.encrypted, n.excerpt, n.category_override, n.tags, n.template";
 
 /// 常用标签词表保留的条数（与前端 `captureTagVocabulary` 的上限一致）。
 const TAG_VOCABULARY_LIMIT: usize = 30;
@@ -249,6 +249,7 @@ impl Index {
         let mut has_category_override = false;
         let mut has_body_enc = false;
         let mut has_tags = false;
+        let mut has_template = false;
         {
             let mut stmt = conn.prepare("PRAGMA table_info(notes)")?;
             let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -260,9 +261,14 @@ impl Index {
                     // The four ciphertext columns were added together.
                     "body_enc" => has_body_enc = true,
                     "tags" => has_tags = true,
+                    "template" => has_template = true,
                     _ => {}
                 }
             }
+        }
+        if !has_template {
+            // The startup rebuild refills the column from each note's file.
+            conn.execute("ALTER TABLE notes ADD COLUMN template TEXT", [])?;
         }
         if !has_tags {
             // 启动时的索引重建会从便签文件回填标签。
@@ -440,6 +446,7 @@ fn row_to_indexed(row: &Row<'_>) -> rusqlite::Result<IndexedNote> {
     note.excerpt = row.get(15)?;
     note.category_override = row.get(16)?;
     note.tags = tags_from_index(&row.get::<_, String>(17)?);
+    note.template = row.get(18)?;
     Ok(IndexedNote {
         rel_path: row.get(0)?,
         note,

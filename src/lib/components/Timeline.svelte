@@ -7,6 +7,7 @@
   import { store } from "#lib/stores.svelte.ts";
   import { revealedFor } from "#lib/store-secret.svelte.ts";
   import { t } from "#lib/i18n.svelte.ts";
+  import { templatePreview } from "#lib/templates.ts";
   import SummaryText from "./SummaryText.svelte";
 
   let {
@@ -38,14 +39,19 @@
     if (record.secretMasked) {
       const revealedText = revealedFor(record.relPath);
       if (!revealedText) return { mask: "secret", runs: [] };
+      const shown =
+        templatePreview(record.note.template, revealedText) ?? revealedText;
       return {
         mask: "",
-        runs: summaryRuns(revealedText, { maxLen: 70, highlight: query }),
+        runs: summaryRuns(shown, { maxLen: 70, highlight: query }),
       };
     }
+    // Template notes never show their sensitive fields in the timeline.
+    const shown =
+      templatePreview(record.note.template, record.preview) ?? record.preview;
     return {
       mask: "",
-      runs: summaryRuns(record.preview, { maxLen: 70, highlight: query }),
+      runs: summaryRuns(shown, { maxLen: 70, highlight: query }),
     };
   }
 </script>

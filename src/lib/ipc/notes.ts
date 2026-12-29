@@ -47,6 +47,15 @@ export function createEncryptedNote(body?: string): Promise<NoteRecord> {
   return invoke<NoteRecord>("create_encrypted_note", { body });
 }
 
+/**
+ * Creates a credential note from a built-in template. The backend encrypts the
+ * body before the first write whenever the vault is unlocked, and stores a
+ * masked plaintext secret otherwise.
+ */
+export function createTemplateNote(template: string, body: string): Promise<NoteRecord> {
+  return invoke<NoteRecord>("create_template_note", { template, body });
+}
+
 /** Atomically duplicates a note (keeps encrypted notes encrypted on disk). */
 export function duplicateNote(relPath: string): Promise<NoteRecord> {
   return invoke<NoteRecord>("duplicate_note", { relPath });

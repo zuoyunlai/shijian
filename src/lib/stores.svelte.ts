@@ -274,6 +274,32 @@ export async function createNote(body?: string): Promise<NoteRecord | null> {
 }
 
 /**
+ * Creates a credential note from a built-in template and leaves it in the list
+ * (the card renders the fields itself, so opening the raw body is not needed).
+ * The backend encrypts the body when the vault is unlocked.
+ */
+export async function createFromTemplate(
+  template: string,
+  body: string,
+): Promise<NoteRecord | null> {
+  store.error = null;
+  if (!(await flushEditor())) return null;
+  try {
+    const record = await ipc.createTemplateNote(template, body);
+    store.notes.unshift(summarizeRecord(record));
+    store.notesTotal += 1;
+    store.notesRevision++;
+    store.todoNotes = null;
+    store.screen = "notes";
+    triggerSemanticUpdate(record);
+    return record;
+  } catch (error) {
+    store.error = describeError(error);
+    return null;
+  }
+}
+
+/**
  * Copy a note: creates a new note with the same body, source and color, then
  * patches the captured/empty source fields to match the original exactly.
  * The copy stays in the list (no editor navigation).

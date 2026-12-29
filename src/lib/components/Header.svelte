@@ -9,7 +9,36 @@
     store,
   } from "#lib/stores.svelte.ts";
   import SearchBar from "./SearchBar.svelte";
+  import TemplateDialog from "./TemplateDialog.svelte";
   import { t } from "#lib/i18n.svelte.ts";
+  import { TEMPLATES, type TemplateId } from "#lib/templates.ts";
+
+  /** The "new from template" dropdown and the dialog it opens. */
+  let templateMenuOpen = $state(false);
+  let templateDialog = $state<TemplateId | null>(null);
+  let menuRoot: HTMLDivElement | undefined = $state();
+
+  $effect(() => {
+    if (!templateMenuOpen) return;
+    function onPointerDown(event: PointerEvent): void {
+      if (
+        menuRoot &&
+        event.target instanceof Node &&
+        !menuRoot.contains(event.target)
+      ) {
+        templateMenuOpen = false;
+      }
+    }
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.key === "Escape") templateMenuOpen = false;
+    }
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  });
 
   /**
    * Whether the assistant is switched on at all. When it is not, the entry is
@@ -29,27 +58,71 @@
 
 <header class="header">
   <div class="row">
-    <button
-      type="button"
-      class="new btn btn-primary"
-      title={t("header.newNote")}
-      onclick={() => void createNote()}
-    >
-      <svg
-        class="plus"
-        width="10"
-        height="10"
-        viewBox="0 0 10 10"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.5"
-        stroke-linecap="round"
-        aria-hidden="true"
+    <div class="new-group" bind:this={menuRoot}>
+      <button
+        type="button"
+        class="new btn btn-primary"
+        title={t("header.newNote")}
+        onclick={() => void createNote()}
       >
-        <path d="M5 1.5v7M1.5 5h7" />
-      </svg>
-      {t("header.new")}
-    </button>
+        <svg
+          class="plus"
+          width="10"
+          height="10"
+          viewBox="0 0 10 10"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <path d="M5 1.5v7M1.5 5h7" />
+        </svg>
+        {t("header.new")}
+      </button>
+      <!-- The caret opens the credential templates (login, API key, bank
+           card, ID). A plain click on "New" still makes an ordinary note. -->
+      <button
+        type="button"
+        class="new-caret btn btn-primary"
+        title={t("templates.menu")}
+        aria-label={t("templates.menu")}
+        aria-haspopup="menu"
+        aria-expanded={templateMenuOpen}
+        onclick={() => (templateMenuOpen = !templateMenuOpen)}
+      >
+        <svg
+          viewBox="0 0 24 24"
+          width="12"
+          height="12"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M6 9l6 6 6-6" />
+        </svg>
+      </button>
+      {#if templateMenuOpen}
+        <div class="template-menu" role="menu" aria-label={t("templates.menu")}>
+          {#each TEMPLATES as item (item.id)}
+            <button
+              type="button"
+              role="menuitem"
+              class="template-item"
+              onclick={() => {
+                templateMenuOpen = false;
+                templateDialog = item.id;
+              }}
+            >
+              {t(item.labelKey)}
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
     <button
       type="button"
       class="ai icon-btn"
@@ -162,6 +235,12 @@
   <div class="search-wrap">
     <SearchBar />
   </div>
+  {#if templateDialog}
+    <TemplateDialog
+      template={templateDialog}
+      onclose={() => (templateDialog = null)}
+    />
+  {/if}
 </header>
 
 <style>
@@ -185,17 +264,71 @@
     min-width: 0;
   }
 
-  /* The new button stays at the leading edge; the chrome cluster follows it. */
-  .row .new {
+  /* The new group stays at the leading edge; the chrome cluster follows it. */
+  .new-group {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: stretch;
     margin-right: auto;
   }
 
   /* The one raised thing in the header: the primary action is a solid slab
-     that sits above the rails. */
+     that sits above the rails. The caret is the same slab, split off by a
+     hairline so it opens the template menu without creating a note. */
   .new {
     flex: none;
     padding: 0 var(--space-5);
+    border-radius: var(--radius-sm) 0 0 var(--radius-sm);
     white-space: nowrap;
+  }
+
+  .new-caret {
+    flex: none;
+    padding: 0 var(--space-3);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    box-shadow:
+      inset 1px 0 0 color-mix(in oklab, var(--primary-foreground) 28%, transparent),
+      var(--shadow-raised);
+  }
+
+  .template-menu {
+    position: absolute;
+    top: calc(100% + var(--space-2));
+    inset-inline-start: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 152px;
+    padding: var(--space-2);
+    border: 1px solid var(--popover-border);
+    border-radius: var(--radius-lg);
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow: var(--shadow-popover);
+  }
+
+  .template-item {
+    display: block;
+    width: 100%;
+    min-height: 28px;
+    padding: var(--space-2) var(--space-4);
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: var(--text-sm);
+    text-align: start;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .template-item:hover,
+  .template-item:focus-visible {
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 
   /* A drawn cross, not the "+" glyph: a text plus sits on the font's math

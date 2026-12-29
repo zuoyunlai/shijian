@@ -102,7 +102,7 @@ impl Index {
             "SELECT n.path, n.id, n.created, n.updated, n.source_url, n.source_title, \
                     n.source_app, n.color, n.pinned, n.secret, substr(n.body, 1, ?3) AS body, \
                     '' AS norm_body, n.content_hash, n.category, n.encrypted, n.excerpt, \
-                    n.category_override, n.tags \
+                    n.category_override, n.tags, n.template \
              FROM notes n ORDER BY n.updated DESC, n.path ASC LIMIT ?1 OFFSET ?2",
             params![limit as i64, offset as i64, preview_chars as i64],
         )

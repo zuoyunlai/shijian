@@ -196,7 +196,8 @@ function installTauriMock(config: {
   }> = [];
   let versionSeq = 0;
 
-  (window as unknown as Record<string, unknown>).__E2E__ = { calls };
+  const e2e = { calls, clipboard: "" };
+  (window as unknown as Record<string, unknown>).__E2E__ = e2e;
 
   const internals = {
     metadata: {
@@ -362,6 +363,60 @@ function installTauriMock(config: {
           }
           return removed;
         }
+        case "create_template_note": {
+          const id = `01TPL${String(nextNote).padStart(4, "0")}`;
+          const relPath = `notes/tpl-${nextNote}.md`;
+          const now = new Date().toISOString();
+          const body = String(args.body ?? "");
+          const template = String(args.template ?? "");
+          // An unlocked vault encrypts before the first write; the list then
+          // carries the plaintext preview (sensitive fields masked by the card).
+          const sealed = vaultState.configured && vaultState.unlocked;
+          const note = {
+            id,
+            created: now,
+            updated: now,
+            pinned: false,
+            secret: true,
+            template,
+            encrypted: sealed,
+          };
+          const record = {
+            relPath,
+            note,
+            body,
+            bodyHash: hashBody(body),
+            category: "secret",
+            encrypted: sealed,
+            locked: false,
+          };
+          state.unshift({
+            record,
+            summary: {
+              relPath,
+              note,
+              category: "secret",
+              encrypted: sealed,
+              locked: false,
+              secretMasked: !sealed,
+              preview: sealed ? body : "",
+              imageName: null,
+            } as never,
+          });
+          nextNote++;
+          return record;
+        }
+        case "reveal_secret_preview": {
+          const found = state.find((entry) => entry.record.relPath === args.relPath);
+          if (!found) throw new Error("note not found");
+          return found.record.body.slice(0, 512);
+        }
+        case "copy_sensitive":
+          e2e.clipboard = String(args.text ?? "");
+          return null;
+        case "plugin:clipboard-manager|write_text":
+          e2e.clipboard = String(args.text ?? "");
+          return null;
         case "clipboard_source":
           return null;
         case "clipboard_excerpt":
@@ -1421,4 +1476,49 @@ test("an interrupted batch encrypt reports it and a retry finishes the run", asy
     (call) => call.cmd === "batch_encrypt",
   );
   expect(runs).toHaveLength(2);
+});
+
+test("a template note is created from the menu, masks its secret and copies a field", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 380, height: 820 });
+  await boot(page, seedNotes(1));
+  await expect(page.getByText("Summary preview 0")).toBeVisible();
+
+  // New → template menu → website login form.
+  await page.getByRole("button", { name: "按模板新建" }).click();
+  await page.getByRole("menuitem", { name: "网站登录" }).click();
+  await expect(page.getByRole("dialog", { name: "新建网站登录" })).toBeVisible();
+  await page.getByLabel("站点").fill("https://example.com");
+  await page.getByLabel("账号").fill("me@example.com");
+  await page.getByLabel("密码").fill("hunter2");
+  await page.getByRole("button", { name: "创建" }).click();
+
+  const card = page.locator(".card").first();
+  await expect(card).toContainText("网站登录");
+  // Untouched vault: a masked plaintext secret, its text not on screen.
+  await expect(card).toContainText("密钥内容已隐藏");
+  await expect(card).not.toContainText("hunter2");
+
+  // The secret field can be copied straight from the masked card.
+  await card.getByRole("button", { name: "复制密码" }).click();
+  await expect(card.getByText("已复制")).toBeVisible();
+  const clipboard = await page.evaluate(
+    () => (window as unknown as { __E2E__: { clipboard: string } }).__E2E__.clipboard,
+  );
+  expect(clipboard).toBe("hunter2");
+
+  // Revealing shows the template's fields; hiding masks them again.
+  await card.getByRole("button", { name: "显示原文" }).click();
+  await expect(card).toContainText("me@example.com");
+  await expect(card).toContainText("hunter2");
+  await card.getByRole("button", { name: "收起原文" }).click();
+  await expect(card).toContainText("密钥内容已隐藏");
+
+  // The note was stored as a secret with the template in its front matter.
+  const created = (await invoked(page)).find(
+    (call) => call.cmd === "create_template_note",
+  );
+  expect(created?.args.template).toBe("login");
+  expect(String(created?.args.body)).toContain("password: hunter2");
 });

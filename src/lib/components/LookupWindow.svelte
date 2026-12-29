@@ -22,6 +22,17 @@
   import type { NoteSummary } from "#lib/ipc.ts";
   import { describeBackendError } from "#lib/errors.ts";
   import { t } from "#lib/i18n.svelte.ts";
+  import { templatePreview } from "#lib/templates.ts";
+
+  /** Row preview; template notes show their non-sensitive fields only. */
+  function previewLine(record: NoteSummary): string {
+    if (record.locked || record.secretMasked) return t("lookup.masked");
+    return (
+      templatePreview(record.note.template, record.preview) ||
+      record.preview ||
+      t("noteCard.emptyNote")
+    );
+  }
 
   /** Keystrokes settle for a moment before a query is sent. */
   const SEARCH_DEBOUNCE_MS = 80;
@@ -210,11 +221,7 @@
               <span class="title">
                 {record.note.sourceTitle?.trim() || record.relPath}
               </span>
-              <span class="preview">
-                {record.locked || record.secretMasked
-                  ? t("lookup.masked")
-                  : (record.preview || t("noteCard.emptyNote"))}
-              </span>
+              <span class="preview">{previewLine(record)}</span>
             </button>
           </li>
         {/each}

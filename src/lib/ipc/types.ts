@@ -30,6 +30,12 @@ export interface Note {
    * Notes). It is what makes a re-import idempotent instead of a duplicate.
    */
   importKey?: string | null;
+  /**
+   * Built-in credential template the note was created from (`login`,
+   * `apikey`, `bank`, `id`). The structured fields live in the body; see
+   * `src/lib/templates.ts`.
+   */
+  template?: string | null;
 }
 
 /** Serialized with nonce in base64; `aadVersion` marks the domain-separated note AAD (v2). */

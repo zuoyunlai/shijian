@@ -39,8 +39,8 @@ impl Index {
         tx.execute(
             "INSERT INTO notes(path, id, created, updated, source_url, source_title, \
              source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted, excerpt, category_override, \
-             body_enc, body_nonce, body_alg, body_aad, tags) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22) \
+             body_enc, body_nonce, body_alg, body_aad, tags, template) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23) \
              ON CONFLICT(path) DO UPDATE SET \
              id = excluded.id, created = excluded.created, updated = excluded.updated, \
              source_url = excluded.source_url, source_title = excluded.source_title, \
@@ -52,7 +52,7 @@ impl Index {
              category_override = excluded.category_override, \
              body_enc = excluded.body_enc, body_nonce = excluded.body_nonce, \
              body_alg = excluded.body_alg, body_aad = excluded.body_aad, \
-             tags = excluded.tags",
+             tags = excluded.tags, template = excluded.template",
             params![
                 rel,
                 note.id,
@@ -75,7 +75,8 @@ impl Index {
                 row.body_nonce,
                 row.body_alg,
                 row.body_aad,
-                tags_json(&note.tags)
+                tags_json(&note.tags),
+                note.template
             ],
         )?;
         tx.commit()?;
@@ -109,7 +110,7 @@ impl Index {
         let changed = self.conn.execute(
             "UPDATE notes SET updated = ?2, source_app = ?3, color = ?4, \
              pinned = ?5, secret = ?6, category = ?7, excerpt = ?8, \
-             category_override = ?9, tags = ?10 \
+             category_override = ?9, tags = ?10, template = ?11 \
              WHERE path = ?1",
             params![
                 rel,
@@ -121,7 +122,8 @@ impl Index {
                 category,
                 note.excerpt,
                 note.category_override,
-                tags_json(&note.tags)
+                tags_json(&note.tags),
+                note.template
             ],
         )?;
         if changed == 1 {
@@ -198,8 +200,8 @@ impl Index {
             tx.execute(
                 "INSERT INTO notes(path, id, created, updated, source_url, source_title, \
                  source_app, color, pinned, secret, body, norm_body, content_hash, category, encrypted, excerpt, category_override, \
-                 body_enc, body_nonce, body_alg, body_aad, tags) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                 body_enc, body_nonce, body_alg, body_aad, tags, template) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                 params![
                     rel,
                     note.id,
@@ -222,7 +224,8 @@ impl Index {
                     row.body_nonce,
                     row.body_alg,
                     row.body_aad,
-                    tags_json(&note.tags)
+                    tags_json(&note.tags),
+                    note.template
                 ],
             )?;
         }

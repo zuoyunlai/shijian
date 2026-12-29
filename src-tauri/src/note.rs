@@ -8,7 +8,7 @@ const VALID_COLORS: [&str; 7] = [
 
 /// Front-matter keys 拾笺 writes itself. Every other key belongs to the user and
 /// is preserved verbatim (see [`RawField`]).
-const MANAGED_KEYS: [&str; 16] = [
+const MANAGED_KEYS: [&str; 17] = [
     "id",
     "created",
     "updated",
@@ -25,7 +25,13 @@ const MANAGED_KEYS: [&str; 16] = [
     "encrypted",
     "crypto",
     "importKey",
+    "template",
 ];
+
+/// Built-in credential templates a note may be filed under. The field layout
+/// lives in the frontend (`src/lib/templates.ts`); the backend only stores the
+/// id so cards, filters and the editor agree on what kind of note this is.
+pub const VALID_TEMPLATES: [&str; 4] = ["login", "apikey", "bank", "id"];
 
 /// How many tags one note may carry. The chips and the card footer both render
 /// the list, so an unbounded one would become a layout problem, not a feature.
@@ -96,6 +102,16 @@ pub struct Note {
     /// AEAD parameters for an encrypted body; absent on plain notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crypto: Option<NoteCrypto>,
+    /// Which built-in credential template this note was created from
+    /// (`login`, `apikey`, `bank`, `id`). The structured fields live in the
+    /// body; the id lets the card render them by label and mask the sensitive
+    /// ones. Absent on ordinary notes.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_template",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub template: Option<String>,
     /// A stable identity for notes that came from an import.
     ///
     /// The key is derived from the source's own timestamp and content, so a
@@ -190,6 +206,20 @@ where
         .and_then(serde_norway::Value::as_str)
         .map(str::to_owned)
         .filter(|color| VALID_COLORS.contains(&color.as_str())))
+}
+
+/// Accepts only the built-in template ids; any other value degrades to `None`
+/// so a hand-edited or future template never makes the note unparsable.
+fn deserialize_template<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<serde_norway::Value>::deserialize(deserializer)?;
+    Ok(value
+        .as_ref()
+        .and_then(serde_norway::Value::as_str)
+        .map(str::to_owned)
+        .filter(|template| VALID_TEMPLATES.contains(&template.as_str())))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -452,6 +482,20 @@ mod tests {
         assert!(!raw.contains("encrypted"));
         assert!(!raw.contains("crypto"));
         assert!(!raw.contains("excerpt"));
+    }
+
+    #[test]
+    fn template_roundtrips_and_unknown_values_degrade() {
+        let n = Note {
+            template: Some("login".into()),
+            body: "site: https://example.com".into(),
+            ..Default::default()
+        };
+        let back = parse(&serialize(&n)).unwrap();
+        assert_eq!(back, n);
+        assert!(serialize(&n).contains("template: login"));
+        let raw = "---\nid: 01J\ncreated: t\nupdated: t\ntemplate: mysterious\n---\n\nb\n";
+        assert_eq!(parse(raw).unwrap().template, None);
     }
 
     #[test]

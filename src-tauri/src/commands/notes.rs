@@ -123,6 +123,23 @@ pub async fn create_encrypted_note(
     .await
 }
 
+/// Creates a note from one of the built-in credential templates (login, API
+/// key, bank card, ID document). Encrypted before the first write whenever the
+/// vault is unlocked; otherwise stored as a masked plaintext secret.
+#[tauri::command]
+pub async fn create_template_note(
+    app: tauri::AppHandle,
+    template: String,
+    body: String,
+) -> Result<NoteRecord, String> {
+    run_blocking(app, move |state| {
+        crate::lock(&state.core)
+            .create_template(&body, &template)
+            .map_err(to_message)
+    })
+    .await
+}
+
 /// Atomically duplicates one note (preserving encryption without ever writing
 /// a plaintext copy to disk).
 #[tauri::command]

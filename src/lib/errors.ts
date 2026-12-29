@@ -46,6 +46,7 @@ const PATTERNS: Array<[string, TranslationKey]> = [
   // 剪贴板插件（arboard）在剪贴板为空或只有图片/文件时抛出的原始英文错误。
   ["clipboard contents were not available", "error.clipboardEmpty"],
   ["未知的分类", "error.badCategory"],
+  ["未知的模板", "error.badTemplate"],
   ["不支持的加密算法", "error.badAlgorithm"],
   ["不支持的加密版本", "error.badAlgorithm"],
   ["加密便签标识无效", "error.badNoteId"],

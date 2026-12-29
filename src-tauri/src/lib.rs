@@ -983,6 +983,7 @@ pub fn run() {
             work::open_note_from_lookup,
             commands::create_note,
             commands::create_encrypted_note,
+            commands::create_template_note,
             commands::duplicate_note,
             commands::save_note,
             commands::discard_empty_note,

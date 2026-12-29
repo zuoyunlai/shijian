@@ -3194,3 +3194,44 @@ fn alias_secrets_need_an_unlocked_vault() {
         .to_string();
     assert!(err.contains("保险箱已锁定"), "{err}");
 }
+
+#[test]
+fn template_notes_are_secret_and_encrypted_when_the_vault_is_unlocked() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    // No vault: a plaintext secret note whose preview stays masked in the list.
+    let plain = c
+        .create_template(
+            "site: https://example.com\nusername: me\n{{PASSWORD_hy6tangoh}}: hunter2",
+            "login",
+        )
+        .unwrap();
+    assert_eq!(plain.note.template.as_deref(), Some("login"));
+    assert!(plain.note.secret && !plain.encrypted);
+    let summary = c.summary_of(&plain);
+    assert!(summary.secret_masked);
+    assert_eq!(summary.preview, "");
+    assert_eq!(summary.note.template.as_deref(), Some("login"));
+
+    // Unlocked vault: encrypted before the first write.
+    c.vault.configure("pw").unwrap();
+    c.unlock("pw").unwrap();
+    let sealed = c
+        .create_template("baseUrl: https://api.example.com\nkey: sk-123", "apikey")
+        .unwrap();
+    let raw = std::fs::read_to_string(d.path().join(&sealed.rel_path)).unwrap();
+    assert!(!raw.contains("sk-123"), "{raw}");
+    assert!(raw.contains("template: apikey"), "{raw}");
+    let listed = c.list();
+    let found = listed
+        .iter()
+        .find(|record| record.rel_path == sealed.rel_path)
+        .unwrap();
+    assert_eq!(found.note.template.as_deref(), Some("apikey"));
+    assert!(found.encrypted && found.note.secret);
+
+    let dup = c.duplicate(&plain.rel_path).unwrap();
+    assert_eq!(dup.note.template.as_deref(), Some("login"));
+
+    assert!(c.create_template("x", "nope").is_err());
+}
