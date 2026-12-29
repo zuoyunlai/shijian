@@ -363,7 +363,7 @@ import { trapFocus } from "#lib/focus.ts";
     margin: 0;
     color: var(--muted-foreground);
     font-size: var(--text-sm);
-    line-height: 1.6;
+    line-height: var(--lh-body);
   }
 
   .hint.warn,
@@ -371,7 +371,7 @@ import { trapFocus } from "#lib/focus.ts";
     margin: 0;
     color: var(--destructive);
     font-size: var(--text-sm);
-    line-height: 1.6;
+    line-height: var(--lh-body);
   }
 
   .empty {
@@ -379,7 +379,7 @@ import { trapFocus } from "#lib/focus.ts";
     padding: var(--space-5) 0;
     color: var(--muted-foreground);
     font-size: var(--text-md);
-    line-height: 1.6;
+    line-height: var(--lh-body);
     text-align: center;
   }
 
@@ -496,7 +496,7 @@ import { trapFocus } from "#lib/focus.ts";
     color: var(--foreground);
     font-family: var(--font-mono, ui-monospace, monospace);
     font-size: var(--text-xs);
-    line-height: 1.6;
+    line-height: var(--lh-body);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }

@@ -179,45 +179,46 @@
 
 <div class={`card note-color-${color.key}`} class:locked bind:this={root}>
   <button type="button" class="open" onclick={() => open()}>
-    <span class="meta">
-      {#if source}
-        <span class="badge" aria-hidden="true">{initial}</span>
-        <span class="source" title={source}>{source}</span>
-      {/if}
-      {#if record.encrypted}
-        <span
-          class="lock"
-          title={locked ? t("vault.lockedHint") : t("vault.statusUnlocked")}
-          aria-label={locked ? t("vault.lockedHint") : t("vault.statusUnlocked")}
-        >
-          <svg
-            viewBox="0 0 24 24"
-            width="13"
-            height="13"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
+    {#if source || record.encrypted || record.note.excerpt || duplicate}
+      <span class="meta">
+        {#if source}
+          <span class="badge" aria-hidden="true">{initial}</span>
+          <span class="source" title={source}>{source}</span>
+        {/if}
+        {#if record.encrypted}
+          <span
+            class="lock"
+            title={locked ? t("vault.lockedHint") : t("vault.statusUnlocked")}
+            aria-label={locked ? t("vault.lockedHint") : t("vault.statusUnlocked")}
           >
-            <rect x="5" y="11" width="14" height="10" rx="2" />
-            {#if locked}
-              <path d="M8 11V7a4 4 0 0 1 8 0v4" />
-            {:else}
-              <path d="M8 11V7a4 4 0 0 1 7.6-2" />
-            {/if}
-          </svg>
-        </span>
-      {/if}
-      <time class="time" datetime={record.note.updated}>{time}</time>
-      {#if record.note.excerpt}
-        <span class="excerpt">{t("noteCard.excerpt")}</span>
-      {/if}
-      {#if duplicate}
-        <span class="dup" title={t("noteCard.duplicateTitle")}>{t("noteCard.duplicateBadge")}</span>
-      {/if}
-    </span>
+            <svg
+              viewBox="0 0 24 24"
+              width="13"
+              height="13"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="5" y="11" width="14" height="10" rx="2" />
+              {#if locked}
+                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+              {:else}
+                <path d="M8 11V7a4 4 0 0 1 7.6-2" />
+              {/if}
+            </svg>
+          </span>
+        {/if}
+        {#if record.note.excerpt}
+          <span class="excerpt">{t("noteCard.excerpt")}</span>
+        {/if}
+        {#if duplicate}
+          <span class="dup" title={t("noteCard.duplicateTitle")}>{t("noteCard.duplicateBadge")}</span>
+        {/if}
+      </span>
+    {/if}
     {#if locked}
       <span class="preview">{t("vault.masked")}</span>
     {:else if secretMasked && !revealedText}
@@ -257,6 +258,7 @@
   {/if}
 
   <div class="footer-row">
+    <time class="time footer-time" datetime={record.note.updated}>{time}</time>
     {#if !locked}
       <button
         type="button"
@@ -323,7 +325,7 @@
   .card {
     position: relative;
     z-index: 0;
-    margin-bottom: var(--space-4);
+    margin-bottom: var(--space-5);
     border-radius: var(--radius-md);
     /* Two edges and no blur: a hairline inset ring for the cut edge of the
        sheet, and a hard 1px under-edge that reads as paper thickness. */
@@ -456,19 +458,33 @@
     font-weight: 600;
   }
 
+  /* The first visual line is the card's title: heavier weight, same ink.
+     The rest stays body text and the whole preview is capped at three lines,
+     so a card reads as "title + snippet" instead of four equal lines. */
   .preview {
-    display: block;
+    display: -webkit-box;
     margin-top: var(--space-3);
     color: color-mix(in oklab, currentColor 90%, transparent);
     font-size: var(--text-md);
-    line-height: 1.55;
+    line-height: var(--lh-body);
     white-space: normal;
     word-break: break-word;
-    display: -webkit-box;
-    -webkit-line-clamp: 4;
-    line-clamp: 4;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+
+  .preview::first-line {
+    font-weight: 600;
+    color: currentColor;
+  }
+
+  /* Without a source row the preview is the first thing in the card, so it
+     should not pay the gap that separated it from the meta row. */
+  .open > .preview:first-child,
+  .open > .thumb:first-child {
+    margin-top: 0;
   }
 
   .thumb {
@@ -551,14 +567,15 @@
     align-items: center;
     gap: var(--space-2);
     min-width: 0;
-    padding: 2px var(--space-3);
+    min-height: 24px;
+    padding: var(--space-2) var(--space-3);
     border: 1px solid color-mix(in oklab, currentColor 26%, transparent);
     border-radius: var(--radius-xs);
     background: transparent;
     color: inherit;
     font: inherit;
     font-size: var(--text-xs);
-    line-height: 1;
+    line-height: var(--lh-tight);
     cursor: pointer;
   }
 
@@ -571,6 +588,15 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+
+  /* Time sits on the action row: for a plain captured note there is no
+     source line, and a row holding only a timestamp wasted 20px per card. */
+  .footer-time {
+    flex: none;
+    margin-left: 0;
+    margin-right: auto;
+    color: color-mix(in oklab, currentColor 80%, transparent);
   }
 
   .action:hover {

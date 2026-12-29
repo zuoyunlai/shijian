@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
+  import { tick } from "svelte";
   import type { NoteSummary } from "#lib/ipc.ts";
   import { colorFor } from "#lib/colors.ts";
   import {
@@ -39,25 +39,7 @@
   let root: HTMLDivElement | undefined = $state();
   let triggerEl: HTMLButtonElement | undefined = $state();
   let popoverEl: HTMLDivElement | undefined = $state();
-  /** Whether the menu is open only because the pointer is over it. */
-  let openedByHover = $state(false);
-  let hoverOpenTimer: ReturnType<typeof setTimeout> | null = null;
-  let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
   let popoverStyle = $state("");
-
-  function clearHoverTimers(): void {
-    if (hoverOpenTimer !== null) {
-      clearTimeout(hoverOpenTimer);
-      hoverOpenTimer = null;
-    }
-    if (hoverCloseTimer !== null) {
-      clearTimeout(hoverCloseTimer);
-      hoverCloseTimer = null;
-    }
-  }
-
-  // 菜单随卡片卸载时，排队中的 hover 开关会继续触发并写 $state；卸载时清掉（#8）。
-  onDestroy(clearHoverTimers);
 
   function updatePosition(): void {
     if (!triggerEl) return;
@@ -74,41 +56,10 @@
     }
   }
 
-  function enterMenu(): void {
-    clearHoverTimers();
-    if (open) return;
-    hoverOpenTimer = setTimeout(() => {
-      hoverOpenTimer = null;
-      updatePosition();
-      open = true;
-      openedByHover = true;
-    }, 100);
-  }
-
-  function leaveMenu(): void {
-    clearHoverTimers();
-    // Explicit click/keyboard menus stay open until dismissed or clicked away.
-    if (!openedByHover) return;
-    hoverCloseTimer = setTimeout(() => {
-      hoverCloseTimer = null;
-      open = false;
-      openedByHover = false;
-    }, 180);
-  }
-
-  /** A click while hovering must not close what the hover just opened. */
   function toggle(): void {
-    clearHoverTimers();
-    if (openedByHover) {
-      openedByHover = false;
-      return;
-    }
     if (!open) updatePosition();
     open = !open;
-    if (open) {
-      openedByHover = false;
-      void focusMenuItem(0);
-    }
+    if (open) void focusMenuItem(0);
   }
 
   /** Focusable controls in the popover, in DOM order (roving with arrows). */
@@ -134,7 +85,6 @@
 
   function closeAndReturnFocus(): void {
     open = false;
-    openedByHover = false;
     triggerEl?.focus();
   }
 
@@ -144,7 +94,6 @@
     if (!open) {
       updatePosition();
       open = true;
-      openedByHover = false;
     }
     // Wait a tick for the popover to render, then focus first/last control.
     void focusMenuItem(event.key === "ArrowUp" ? -1 : 0);
@@ -160,7 +109,6 @@
     if (event.key === "Tab") {
       // Leaving the menu moves focus on; close it like a native menu button.
       open = false;
-      openedByHover = false;
       return;
     }
     const items = menuItems();
@@ -188,7 +136,6 @@
     function onKeyDown(event: KeyboardEvent): void {
       if (event.key === "Escape") {
         open = false;
-        openedByHover = false;
         if (root?.contains(document.activeElement)) triggerEl?.focus();
       }
     }
@@ -314,8 +261,6 @@
   class="menu"
   role="none"
   bind:this={root}
-  onmouseenter={enterMenu}
-  onmouseleave={leaveMenu}
 >
   <button
     type="button"
@@ -346,6 +291,7 @@
           menu
           onpick={(color) => void pickColor(color)}
         />
+        <div class="sep" role="separator"></div>
       {/if}
       {#if !locked}
         <button
@@ -446,6 +392,7 @@
           </button>
         {/if}
       {/if}
+      <div class="sep" role="separator"></div>
       {#if unlocked}
         <button
           type="button"
@@ -485,8 +432,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 22px;
-    height: 22px;
+    width: 28px;
+    height: 28px;
     padding: 0;
     border: none;
     border-radius: var(--radius-sm);
@@ -600,6 +547,13 @@
 
   .item.danger {
     color: var(--destructive);
+  }
+
+  .sep {
+    flex: none;
+    height: 1px;
+    margin: var(--space-1) 0;
+    background: var(--border);
   }
 
   .item.danger:hover:not(:disabled) {

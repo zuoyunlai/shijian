@@ -32,9 +32,9 @@
      without replacing the view the user is working in. */
   .lan-notice {
     position: absolute;
-    left: 12px;
-    right: 12px;
-    bottom: 12px;
+    left: var(--space-5);
+    right: var(--space-5);
+    bottom: var(--space-5);
     z-index: 20;
     display: flex;
     align-items: center;

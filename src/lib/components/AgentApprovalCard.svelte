@@ -223,14 +223,14 @@
     margin: 0 0 var(--space-3);
     color: var(--muted-foreground);
     font-size: var(--text-xs);
-    line-height: 1.6;
+    line-height: var(--lh-body);
   }
 
   input {
     width: 100%;
     box-sizing: border-box;
     margin-bottom: var(--space-3);
-    padding: 6px 8px;
+    padding: var(--space-3) var(--space-4);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--background);
@@ -246,7 +246,7 @@
 
   .allow,
   .deny {
-    padding: 4px 10px;
+    padding: var(--space-2) var(--space-5);
     border-radius: var(--radius-pill);
     border: 1px solid var(--border);
     background: transparent;

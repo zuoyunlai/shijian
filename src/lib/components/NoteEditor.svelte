@@ -370,6 +370,7 @@
   }
 
   onMount(() => {
+    window.addEventListener("keydown", onWindowKeyDown);
     // Collapsing from the backend awaits this so the debounced save lands and
     // an abandoned blank note is discarded before the window shrinks.
     registerEditorFlush(flushForCaller);
@@ -392,6 +393,7 @@
   });
 
   onDestroy(() => {
+    window.removeEventListener("keydown", onWindowKeyDown);
     detachPaste?.();
     registerEditorFlush(null);
     if (!flushedOnExit) {
@@ -407,6 +409,20 @@
   }
 
   let historyOpen = $state(false);
+  /** The capture summary starts folded: the body is the point of this screen. */
+  let captureOpen = $state(false);
+
+  function onWindowKeyDown(event: KeyboardEvent): void {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    const target = event.target;
+    if (
+      target instanceof HTMLElement &&
+      target.closest("input, textarea, select, [contenteditable='true']")
+    ) {
+      return;
+    }
+    void goBack();
+  }
 </script>
 
 <div class="editor">
@@ -438,16 +454,25 @@
         title={t("noteEditor.editSource")}
         aria-label={t("noteEditor.editSource")}
         disabled={suspended}
-        onclick={beginEditSource}>✎</button
+        onclick={beginEditSource}
       >
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 20h4L20 8l-4-4L4 16v4z" />
+          <path d="M14 6l4 4" />
+        </svg>
+      </button>
       <button
         type="button"
         class="icon"
         title={t("noteEditor.clearSource")}
         aria-label={t("noteEditor.clearSource")}
         disabled={suspended}
-        onclick={clearSource}>✕</button
+        onclick={clearSource}
       >
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18" />
+        </svg>
+      </button>
     </div>
   {/if}
 
@@ -536,11 +561,22 @@
           <button
             type="button"
             class="ai-action"
+            aria-expanded={captureOpen}
+            onclick={() => (captureOpen = !captureOpen)}
+          >
+            {captureOpen
+              ? t("noteEditor.captureCollapse")
+              : t("noteEditor.captureExpand")}
+          </button>
+          <button
+            type="button"
+            class="ai-action"
             onclick={() => dismissCaptureBlurb()}
           >
             {t("noteEditor.ignore")}
           </button>
         </div>
+        {#if captureOpen}
         {#if capture.summary.length > 0}
           <ul class="capture-lines">
             {#each capture.summary as line (line)}
@@ -581,6 +617,7 @@
               </button>
             {/each}
           </div>
+        {/if}
         {/if}
       </div>
     {/if}
@@ -916,7 +953,12 @@
   }
 
   .icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex: none;
+    min-width: 28px;
+    min-height: 28px;
     padding: var(--space-2) var(--space-3);
     border: none;
     border-radius: var(--radius-sm);
@@ -956,10 +998,7 @@
     font-size: var(--text-sm);
   }
 
-  .source-input:focus {
-    border-color: var(--ring);
-    box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 30%, transparent);
-  }
+
 
   .source-actions {
     display: flex;
@@ -1016,7 +1055,7 @@
     min-width: 0;
     color: var(--foreground);
     font-size: var(--text-md);
-    line-height: 1.55;
+    line-height: var(--lh-body);
   }
 
   .ai-action {
@@ -1065,7 +1104,7 @@
     padding-left: var(--space-5);
     color: var(--foreground);
     font-size: var(--text-sm);
-    line-height: 1.6;
+    line-height: var(--lh-body);
   }
 
   .capture-row {
@@ -1128,7 +1167,7 @@
     min-width: 0;
     color: var(--foreground);
     font-size: var(--text-md);
-    line-height: 1.55;
+    line-height: var(--lh-body);
   }
 
   .translate-stale {
@@ -1147,7 +1186,7 @@
     background: var(--card);
     color: var(--foreground);
     font-size: var(--text-md);
-    line-height: 1.6;
+    line-height: var(--lh-body);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
@@ -1159,27 +1198,15 @@
     flex: 1;
     min-height: 260px;
     padding: var(--space-5);
-    border: 1px solid var(--input);
+    border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--card);
     color: var(--foreground);
     font: inherit;
     font-size: var(--text-md);
-    line-height: 1.7;
+    line-height: var(--lh-reading);
     outline: none;
     resize: none;
-  }
-
-  .body:focus {
-    border-color: var(--ring);
-    box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 30%, transparent);
-  }
-
-  /* The keyboard adds the standard ring on top of the halo, so the caret is
-     never lost in a narrow column. */
-  .body:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
   }
 
   .body.hidden {
@@ -1195,7 +1222,7 @@
   }
 
   .body.suspended:focus {
-    border-color: var(--input);
+    border-color: var(--border);
     box-shadow: none;
   }
 
@@ -1213,7 +1240,7 @@
     background: var(--card);
     color: var(--foreground);
     font-size: var(--text-md);
-    line-height: 1.7;
+    line-height: var(--lh-reading);
     overflow-y: auto;
     overflow-wrap: anywhere;
   }

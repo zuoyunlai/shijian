@@ -58,7 +58,7 @@
   .dots span {
     width: 3px;
     height: 10px;
-    border-radius: 1px;
+    border-radius: var(--radius-xs);
     background: var(--primary-foreground);
     opacity: 0.9;
   }

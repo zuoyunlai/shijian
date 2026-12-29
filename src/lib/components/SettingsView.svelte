@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import CleanupView from "./CleanupView.svelte";
   import TrashView from "./TrashView.svelte";
   import StickyImport from "./StickyImport.svelte";
@@ -32,6 +33,34 @@ import { describeBackendError } from "#lib/errors.ts";
   let initialized = $state(false);
   let saving = $state(false);
   let saved = $state(false);
+  /** Which task group of settings is on screen. */
+  let activeTab = $state<"common" | "ai" | "data" | "about">("common");
+  const TABS = [
+    { id: "common", labelKey: "settings.tabCommon" },
+    { id: "ai", labelKey: "settings.tabAi" },
+    { id: "data", labelKey: "settings.tabData" },
+    { id: "about", labelKey: "settings.tabAbout" },
+  ] as const;
+  let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearSaveTimer(): void {
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+  }
+
+  /** Every control saves on its own, like appearance and language always did. */
+  function scheduleSave(): void {
+    saved = false;
+    clearSaveTimer();
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      void save();
+    }, 400);
+  }
+
+  onDestroy(clearSaveTimer);
   /** The cleanup screen replaces the settings form until "返回" is pressed. */
   let showCleanup = $state(false);
   /** The trash screen likewise replaces the settings form. */
@@ -89,6 +118,9 @@ import { describeBackendError } from "#lib/errors.ts";
     normalizeHotkey(hotkey) !== normalizeHotkey(clipHotkey) &&
       normalizeHotkey(hotkey) !== normalizeHotkey(lookupHotkey) &&
       normalizeHotkey(clipHotkey) !== normalizeHotkey(lookupHotkey),
+  );
+  const hotkeysValidAll = $derived(
+    hotkeyValid && clipHotkeyValid && lookupHotkeyValid && hotkeysDistinct,
   );
 
   /** Fold macOS modifier names the way the backend does before comparing. */
@@ -202,6 +234,7 @@ import { describeBackendError } from "#lib/errors.ts";
    */
   async function leaveSettings(): Promise<void> {
     if (saving) return;
+    clearSaveTimer();
     if (dirty) {
       if (!hotkeyValid || !clipHotkeyValid || !lookupHotkeyValid || !hotkeysDistinct) return;
       await save();
@@ -241,341 +274,352 @@ import { describeBackendError } from "#lib/errors.ts";
 {:else}
 <div class="settings">
   <div class="bar">
-      <button type="button" class="back" onclick={() => void leaveSettings()}>
+    <button type="button" class="back" onclick={() => void leaveSettings()}>
       ‹ {t("settings.back")}
     </button>
     <h2>{t("settings.title")}</h2>
+    <span class="auto-state" class:error={!hotkeysValidAll}>
+      {hotkeysValidAll
+        ? saved
+          ? t("settings.saved")
+          : t("settings.autoSaveHint")
+        : t("settings.invalidHotkey")}
+    </span>
   </div>
 
-  <section class="field">
-    <span class="label">{t("settings.language")}</span>
-    <div class="segmented" role="group" aria-label={t("settings.language")}>
-      {#each ["zh", "en"] as lang}
-        <button
-          type="button"
-          class="segment"
-          class:active={locale.current === lang}
-          aria-pressed={locale.current === lang}
-          onclick={() => void changeLocale(lang as Locale)}
-        >
-          {t(lang === "zh" ? "locale.zh" : "locale.en")}
-        </button>
-      {/each}
-    </div>
-  </section>
-
-  <DataDirSettings />
-
-  <section class="field">
-    <label class="label" for="note-filename-template">
-      {t("settings.filenameTemplate")}
-    </label>
-    <input
-      id="note-filename-template"
-      class="input"
-      type="text"
-      bind:value={noteFilenameTemplate}
-      spellcheck="false"
-      autocomplete="off"
-      placeholder={"{id}"}
-    />
-    <span class="hint">{t("settings.filenameTemplateHint")}</span>
-  </section>
-
-  <section class="field">
-    <span class="label">{t("settings.appearance")}</span>
-    <div class="segmented" role="group" aria-label={t("settings.appearanceGroup")}>
-      {#each THEME_MODES as mode (mode.id)}
-        <button
-          type="button"
-          class="segment"
-          class:active={(store.settings?.theme ?? "system") === mode.id}
-          aria-pressed={(store.settings?.theme ?? "system") === mode.id}
-          onclick={() => void chooseTheme(mode.id)}
-        >
-          {themeModeLabel(mode)}
-        </button>
-      {/each}
-    </div>
-    <div class="palettes" role="group" aria-label={t("settings.paletteGroup")}>
-      {#each PALETTES as palette (palette.id)}
-        <button
-          type="button"
-          class="palette-option"
-          class:active={(store.settings?.palette ?? "ink") === palette.id}
-          aria-pressed={(store.settings?.palette ?? "ink") === palette.id}
-          onclick={() => void choosePalette(palette.id)}
-        >
-          <span
-            class="swatch-dot"
-            style:background={paletteAccent(palette.id)}
-            aria-hidden="true"
-          ></span>
-          {paletteLabel(palette)}
-        </button>
-      {/each}
-    </div>
-    <span class="hint">{t("settings.paletteHint")}</span>
-  </section>
-
-  <VaultSettings />
-
-  <AiSettings />
-
-  <section class="field">
-    <label class="label" for="hotkey-input">{t("settings.hotkey")}</label>
-    <input
-      id="hotkey-input"
-      class="input"
-      type="text"
-      bind:value={hotkey}
-      placeholder="Ctrl+Alt+N"
-      spellcheck="false"
-      autocomplete="off"
-      oninput={() => (saved = false)}
-    />
-    {#if hotkey.trim() && !hotkeyValid}
-      <span class="hint error">
-        {t("settings.hotkeyError")}
-      </span>
-    {:else}
-      <span class="hint">{t("settings.hotkeyHint")}</span>
-    {/if}
-  </section>
-
-  <section class="field">
-    <label class="label" for="clip-hotkey-input">{t("settings.clipHotkey")}</label>
-    <input
-      id="clip-hotkey-input"
-      class="input"
-      type="text"
-      bind:value={clipHotkey}
-      placeholder="Ctrl+Alt+C"
-      spellcheck="false"
-      autocomplete="off"
-      oninput={() => (saved = false)}
-    />
-    {#if clipHotkey.trim() && !clipHotkeyValid}
-      <span class="hint error">{t("settings.hotkeyError")}</span>
-    {:else if !hotkeysDistinct}
-      <span class="hint error">{t("settings.hotkeyConflict")}</span>
-    {:else}
-      <span class="hint">{t("settings.clipHotkeyHint")}</span>
-    {/if}
-  </section>
-
-  <section class="field">
-    <label class="label" for="lookup-hotkey-input">{t("settings.lookupHotkey")}</label>
-    <input
-      id="lookup-hotkey-input"
-      class="input"
-      type="text"
-      bind:value={lookupHotkey}
-      placeholder="Ctrl+Alt+K"
-      spellcheck="false"
-      autocomplete="off"
-      oninput={() => (saved = false)}
-    />
-    {#if lookupHotkey.trim() && !lookupHotkeyValid}
-      <span class="hint error">{t("settings.hotkeyError")}</span>
-    {:else if !hotkeysDistinct}
-      <span class="hint error">{t("settings.hotkeyConflict")}</span>
-    {:else}
-      <span class="hint">{t("settings.lookupHotkeyHint")}</span>
-    {/if}
-  </section>
-
-  <section class="field">
-    <label class="label" for="edge-select">{t("settings.edge")}</label>
-    <select
-      id="edge-select"
-      class="input"
-      bind:value={edge}
-      onchange={() => (saved = false)}
-    >
-      <option value="Right">{t("settings.edgeRight")}</option>
-      <option value="Left">{t("settings.edgeLeft")}</option>
-    </select>
-    <span class="hint">{t("settings.edgeHint")}</span>
-  </section>
-
-  <section class="field">
-    <label class="toggle">
-      <input
-        type="checkbox"
-        bind:checked={collapseOnBlur}
-        onchange={() => (saved = false)}
-      />
-      <span>{t("settings.collapseOnBlur")}</span>
-    </label>
-    <span class="hint">{t("settings.collapseOnBlurHint")}</span>
-  </section>
-
-  <section class="field">
-    <label class="toggle">
-      <input
-        type="checkbox"
-        bind:checked={alwaysOnTop}
-        onchange={() => (saved = false)}
-      />
-      <span>{t("settings.alwaysOnTop")}</span>
-    </label>
-    <span class="hint">{t("settings.alwaysOnTopHint")}</span>
-  </section>
-
-  <section class="field">
-    <label class="toggle">
-      <input
-        type="checkbox"
-        bind:checked={autostart}
-        onchange={() => (saved = false)}
-      />
-      <span>{t("settings.autostart")}</span>
-    </label>
-    <span class="hint">{t("settings.autostartHint")}</span>
-  </section>
-
-  <section class="field">
-    <label class="toggle">
-      <input
-        type="checkbox"
-        bind:checked={captureSource}
-        onchange={() => (saved = false)}
-      />
-      <span>{t("settings.captureSource")}</span>
-    </label>
-    <span class="hint">
-      {t("settings.captureSourceHint")}
-    </span>
-  </section>
-
-  <MobileCapture />
-
-  <AgentProxySettings />
-
-  <AuditLog />
-
-  <section class="field">
-    <span class="label">{t("settings.cleanup")}</span>
-    <button
-      type="button"
-      class="link"
-      onclick={() => (showCleanup = true)}
-    >
-      {t("settings.cleanupAction")}
-    </button>
-    <span class="hint">
-      {t("settings.cleanupHint")}
-    </span>
-  </section>
-
-  <!-- Empty notes are a different cleanup from duplicates: this one sweeps the
-       whole library, so it asks once before acting. -->
-  <section class="field">
-    <span class="label">{t("settings.emptyNotes")}</span>
-    {#if emptyNotesSwept !== null}
-      <span class="hint success">
-        {t("settings.emptyNotesDone", emptyNotesSwept)}
-      </span>
-    {:else if emptyNotesConfirm}
-      <span class="hint">{t("settings.emptyNotesConfirm")}</span>
-      <div class="row">
-        <button
-          type="button"
-          class="link"
-          onclick={() => void purgeEmpty()}
-          disabled={emptyNotesBusy}
-        >
-          {t("settings.emptyNotesYes")}
-        </button>
-        <button
-          type="button"
-          class="link"
-          onclick={() => (emptyNotesConfirm = false)}
-        >
-          {t("settings.cancel")}
-        </button>
-      </div>
-    {:else}
+  <div class="tabs seg-track" role="tablist" aria-label={t("settings.title")}>
+    {#each TABS as tab (tab.id)}
       <button
         type="button"
-        class="link"
-        onclick={() => (emptyNotesConfirm = true)}
+        role="tab"
+        class="tab seg-item"
+        class:active={activeTab === tab.id}
+        aria-selected={activeTab === tab.id}
+        onclick={() => (activeTab = tab.id)}
       >
-        {t("settings.emptyNotesAction")}
+        {t(tab.labelKey)}
       </button>
-      <span class="hint">{t("settings.emptyNotesHint")}</span>
-    {/if}
-  </section>
+    {/each}
+  </div>
 
-  <section class="field">
-    <span class="label">{t("trash.title")}</span>
-    <button
-      type="button"
-      class="link"
-      onclick={() => (showTrash = true)}
-    >
-      {t("settings.trashAction")}
-    </button>
-    <span class="hint">
-      {t("settings.trashHint")}
-    </span>
-    <!-- Opt-in retention: the trash is the safety net, so the default 0 means
-         nothing is ever deleted automatically. -->
-    <label class="label" for="trash-purge">{t("settings.trashPurgeLabel")}</label>
-    <select
-      id="trash-purge"
-      class="input"
-      value={String(trashPurgeDays)}
-      onchange={(event) => {
-        trashPurgeDays = Number(event.currentTarget.value);
-        trashPurgeDaysDirty = true;
-      }}
-    >
-      {#each [0, 7, 30, 90, 365] as days (days)}
-        <option value={String(days)}>
-          {days === 0
-            ? t("settings.trashPurgeOff")
-            : t("settings.trashPurgeDays", days)}
-        </option>
-      {/each}
-    </select>
-    <span class="hint">{t("settings.trashPurgeHint")}</span>
-  </section>
-
-  {#if onWindows}
-    <!-- Windows Sticky Notes live in a Windows-only database; on other
-         platforms this button led into an error the user could not resolve. -->
+  {#if activeTab === "common"}
     <section class="field">
-      <span class="label">{t("settings.importTitle")}</span>
-      <button
-        type="button"
-        class="link"
-        onclick={() => (showImport = true)}
-      >
-        {t("settings.importAction")}
-      </button>
+      <span class="label">{t("settings.language")}</span>
+      <div class="segmented seg-track" role="group" aria-label={t("settings.language")}>
+        {#each ["zh", "en"] as lang}
+          <button
+            type="button"
+            class="segment seg-item"
+            class:active={locale.current === lang}
+            aria-pressed={locale.current === lang}
+            onclick={() => void changeLocale(lang as Locale)}
+          >
+            {t(lang === "zh" ? "locale.zh" : "locale.en")}
+          </button>
+        {/each}
+      </div>
+    </section>
+
+    <section class="field">
+      <span class="label">{t("settings.appearance")}</span>
+      <div class="segmented seg-track" role="group" aria-label={t("settings.appearanceGroup")}>
+        {#each THEME_MODES as mode (mode.id)}
+          <button
+            type="button"
+            class="segment seg-item"
+            class:active={(store.settings?.theme ?? "system") === mode.id}
+            aria-pressed={(store.settings?.theme ?? "system") === mode.id}
+            onclick={() => void chooseTheme(mode.id)}
+          >
+            {themeModeLabel(mode)}
+          </button>
+        {/each}
+      </div>
+      <div class="palettes" role="group" aria-label={t("settings.paletteGroup")}>
+        {#each PALETTES as palette (palette.id)}
+          <button
+            type="button"
+            class="palette-option"
+            class:active={(store.settings?.palette ?? "ink") === palette.id}
+            aria-pressed={(store.settings?.palette ?? "ink") === palette.id}
+            onclick={() => void choosePalette(palette.id)}
+          >
+            <span
+              class="swatch-dot"
+              style:background={paletteAccent(palette.id)}
+              aria-hidden="true"
+            ></span>
+            {paletteLabel(palette)}
+          </button>
+        {/each}
+      </div>
+      <span class="hint">{t("settings.paletteHint")}</span>
+    </section>
+
+    <section class="field grouped">
+      <span class="label">{t("settings.hotkeys")}</span>
+      <div class="group-row">
+        <label class="sub-label" for="hotkey-input">{t("settings.hotkey")}</label>
+        <input
+          id="hotkey-input"
+          class="input"
+          type="text"
+          bind:value={hotkey}
+          placeholder="Ctrl+Alt+N"
+          spellcheck="false"
+          autocomplete="off"
+          oninput={scheduleSave}
+        />
+        {#if hotkey.trim() && !hotkeyValid}
+          <span class="hint error">
+            {t("settings.hotkeyError")}
+          </span>
+        {:else}
+          <span class="hint">{t("settings.hotkeyHint")}</span>
+        {/if}
+      </div>
+      <div class="group-row">
+        <label class="sub-label" for="clip-hotkey-input">{t("settings.clipHotkey")}</label>
+        <input
+          id="clip-hotkey-input"
+          class="input"
+          type="text"
+          bind:value={clipHotkey}
+          placeholder="Ctrl+Alt+C"
+          spellcheck="false"
+          autocomplete="off"
+          oninput={scheduleSave}
+        />
+        {#if clipHotkey.trim() && !clipHotkeyValid}
+          <span class="hint error">{t("settings.hotkeyError")}</span>
+        {:else if !hotkeysDistinct}
+          <span class="hint error">{t("settings.hotkeyConflict")}</span>
+        {:else}
+          <span class="hint">{t("settings.clipHotkeyHint")}</span>
+        {/if}
+      </div>
+      <div class="group-row">
+        <label class="sub-label" for="lookup-hotkey-input">{t("settings.lookupHotkey")}</label>
+        <input
+          id="lookup-hotkey-input"
+          class="input"
+          type="text"
+          bind:value={lookupHotkey}
+          placeholder="Ctrl+Alt+K"
+          spellcheck="false"
+          autocomplete="off"
+          oninput={scheduleSave}
+        />
+        {#if lookupHotkey.trim() && !lookupHotkeyValid}
+          <span class="hint error">{t("settings.hotkeyError")}</span>
+        {:else if !hotkeysDistinct}
+          <span class="hint error">{t("settings.hotkeyConflict")}</span>
+        {:else}
+          <span class="hint">{t("settings.lookupHotkeyHint")}</span>
+        {/if}
+      </div>
+    </section>
+
+    <section class="field grouped">
+      <span class="label">{t("settings.windowGroup")}</span>
+      <div class="group-row">
+        <label class="sub-label" for="edge-select">{t("settings.edge")}</label>
+        <select
+          id="edge-select"
+          class="input"
+          bind:value={edge}
+          onchange={scheduleSave}
+        >
+          <option value="Right">{t("settings.edgeRight")}</option>
+          <option value="Left">{t("settings.edgeLeft")}</option>
+        </select>
+        <span class="hint">{t("settings.edgeHint")}</span>
+      </div>
+      <div class="group-row">
+        <label class="toggle">
+          <input
+            type="checkbox"
+            bind:checked={collapseOnBlur}
+            onchange={scheduleSave}
+          />
+          <span>{t("settings.collapseOnBlur")}</span>
+        </label>
+        <span class="hint">{t("settings.collapseOnBlurHint")}</span>
+      </div>
+      <div class="group-row">
+        <label class="toggle">
+          <input
+            type="checkbox"
+            bind:checked={alwaysOnTop}
+            onchange={scheduleSave}
+          />
+          <span>{t("settings.alwaysOnTop")}</span>
+        </label>
+        <span class="hint">{t("settings.alwaysOnTopHint")}</span>
+      </div>
+      <div class="group-row">
+        <label class="toggle">
+          <input
+            type="checkbox"
+            bind:checked={autostart}
+            onchange={scheduleSave}
+          />
+          <span>{t("settings.autostart")}</span>
+        </label>
+        <span class="hint">{t("settings.autostartHint")}</span>
+      </div>
+    </section>
+  {:else if activeTab === "ai"}
+    <AiSettings />
+    <MobileCapture />
+    <AgentProxySettings />
+  {:else if activeTab === "data"}
+    <DataDirSettings />
+
+    <section class="field">
+      <label class="label" for="note-filename-template">
+        {t("settings.filenameTemplate")}
+      </label>
+      <input
+        id="note-filename-template"
+        class="input"
+        type="text"
+        bind:value={noteFilenameTemplate}
+        spellcheck="false"
+        autocomplete="off"
+        placeholder={"{id}"}
+        oninput={scheduleSave}
+      />
+      <span class="hint">{t("settings.filenameTemplateHint")}</span>
+    </section>
+
+    <section class="field">
+      <label class="toggle">
+        <input
+          type="checkbox"
+          bind:checked={captureSource}
+          onchange={scheduleSave}
+        />
+        <span>{t("settings.captureSource")}</span>
+      </label>
       <span class="hint">
-        {t("settings.importHint")}
+        {t("settings.captureSourceHint")}
       </span>
     </section>
-  {/if}
 
-  <div class="actions">
-    <button
-      type="button"
-      class="save"
-      onclick={() => void save()}
-      disabled={!hotkeyValid || !clipHotkeyValid || !lookupHotkeyValid || !hotkeysDistinct || saving || !store.settings}
-    >
-      {saving ? t("settings.saving") : t("settings.save")}
-    </button>
-    {#if saved}
-      <span class="hint success">{t("settings.saved")}</span>
+    <VaultSettings />
+
+    <section class="field">
+      <span class="label">{t("settings.cleanup")}</span>
+      <button
+        type="button"
+        class="link"
+        onclick={() => (showCleanup = true)}
+      >
+        {t("settings.cleanupAction")}
+      </button>
+      <span class="hint">
+        {t("settings.cleanupHint")}
+      </span>
+    </section>
+
+    <!-- Empty notes are a different cleanup from duplicates: this one sweeps
+         the whole library, so it asks once before acting. -->
+    <section class="field">
+      <span class="label">{t("settings.emptyNotes")}</span>
+      {#if emptyNotesSwept !== null}
+        <span class="hint success">
+          {t("settings.emptyNotesDone", emptyNotesSwept)}
+        </span>
+      {:else if emptyNotesConfirm}
+        <span class="hint">{t("settings.emptyNotesConfirm")}</span>
+        <div class="row">
+          <button
+            type="button"
+            class="link"
+            onclick={() => void purgeEmpty()}
+            disabled={emptyNotesBusy}
+          >
+            {t("settings.emptyNotesYes")}
+          </button>
+          <button
+            type="button"
+            class="link"
+            onclick={() => (emptyNotesConfirm = false)}
+          >
+            {t("settings.cancel")}
+          </button>
+        </div>
+      {:else}
+        <button
+          type="button"
+          class="link"
+          onclick={() => (emptyNotesConfirm = true)}
+        >
+          {t("settings.emptyNotesAction")}
+        </button>
+        <span class="hint">{t("settings.emptyNotesHint")}</span>
+      {/if}
+    </section>
+
+    <section class="field">
+      <span class="label">{t("trash.title")}</span>
+      <button
+        type="button"
+        class="link"
+        onclick={() => (showTrash = true)}
+      >
+        {t("settings.trashAction")}
+      </button>
+      <span class="hint">
+        {t("settings.trashHint")}
+      </span>
+      <!-- Opt-in retention: the trash is the safety net, so the default 0 means
+           nothing is ever deleted automatically. -->
+      <label class="label" for="trash-purge">{t("settings.trashPurgeLabel")}</label>
+      <select
+        id="trash-purge"
+        class="input"
+        value={String(trashPurgeDays)}
+        onchange={(event) => {
+          trashPurgeDays = Number(event.currentTarget.value);
+          trashPurgeDaysDirty = true;
+          scheduleSave();
+        }}
+      >
+        {#each [0, 7, 30, 90, 365] as days (days)}
+          <option value={String(days)}>
+            {days === 0
+              ? t("settings.trashPurgeOff")
+              : t("settings.trashPurgeDays", days)}
+          </option>
+        {/each}
+      </select>
+      <span class="hint">{t("settings.trashPurgeHint")}</span>
+    </section>
+
+    {#if onWindows}
+      <!-- Windows Sticky Notes live in a Windows-only database; on other
+           platforms this button led into an error the user could not resolve. -->
+      <section class="field">
+        <span class="label">{t("settings.importTitle")}</span>
+        <button
+          type="button"
+          class="link"
+          onclick={() => (showImport = true)}
+        >
+          {t("settings.importAction")}
+        </button>
+        <span class="hint">
+          {t("settings.importHint")}
+        </span>
+      </section>
     {/if}
-  </div>
 
-  <UpdateSettings />
+    <AuditLog />
+  {:else}
+    <UpdateSettings />
+  {/if}
 </div>
 {/if}
 
@@ -584,7 +628,7 @@ import { describeBackendError } from "#lib/errors.ts";
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: var(--space-5);
+    gap: var(--space-6);
     min-width: 0;
     min-height: 0;
     overflow-y: auto;
@@ -622,31 +666,40 @@ import { describeBackendError } from "#lib/errors.ts";
     color: var(--accent-foreground);
   }
 
-  /* A settings group: a slip cut from the sheet, one hairline edge, no blur. */
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-    min-width: 0;
-    padding: var(--space-5);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--card);
-    color: var(--card-foreground);
-  }
-
   .label {
     color: var(--muted-foreground);
     font-size: var(--text-sm);
     font-weight: 600;
   }
 
-  /* The group's own title: the one 15px line inside the card. */
-  /* A group title is a landmark, not a headline: at 15px twelve of them shouted
-     the screen down. It keeps the foreground colour and the 600 weight, which
-     is what separates it from the muted labels below it. */
+  /* The group's own title is a landmark, not a headline: it keeps the
+     foreground colour and the 600 weight, which is what separates it from
+     the muted labels below it. */
   .field > .label:first-child {
     color: var(--foreground);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  /* A grouped card: one title, then rows divided by hairlines instead of a
+     separate bordered card per control. Nine stacked cards read as one long
+     form; two grouped cards read as two settings. */
+  .field.grouped {
+    gap: 0;
+  }
+
+  .group-row {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    min-width: 0;
+    margin-top: var(--space-5);
+    padding-top: var(--space-5);
+    border-top: 1px solid var(--border);
+  }
+
+  .sub-label {
+    color: var(--muted-foreground);
     font-size: var(--text-sm);
     font-weight: 600;
   }
@@ -663,11 +716,7 @@ import { describeBackendError } from "#lib/errors.ts";
     font-size: var(--text-md);
   }
 
-  .input:focus {
-    border-color: var(--ring);
-    outline: 2px solid color-mix(in oklab, var(--ring) 30%, transparent);
-    outline-offset: 2px;
-  }
+
 
   .toggle {
     display: flex;
@@ -688,7 +737,7 @@ import { describeBackendError } from "#lib/errors.ts";
   .hint {
     color: var(--muted-foreground);
     font-size: var(--text-sm);
-    line-height: 1.5;
+    line-height: var(--lh-ui);
   }
 
   /* An inline pair of text actions inside one settings row (confirm / cancel). */
@@ -707,40 +756,25 @@ import { describeBackendError } from "#lib/errors.ts";
     color: var(--success);
   }
 
-  /* Appearance: a segmented mode switch and the accent swatches. The track
-     is a recessed rail, not a menu, so it takes the group radius — the same
-     shape the AI view's segmented switch already uses. */
-  .segmented {
-    display: flex;
-    gap: var(--space-1);
-    min-width: 0;
-    padding: var(--space-1);
-    border-radius: var(--radius-md);
-    background: var(--panel);
+  .tabs {
+    flex: none;
   }
 
-  .segment {
+  .tab {
     flex: 1;
-    min-width: 0;
-    padding: var(--space-3) var(--space-4);
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
+    padding: var(--space-2) var(--space-2);
+  }
+
+  /* Auto-save status sits at the end of the title row. */
+  .auto-state {
+    margin-left: auto;
     color: var(--muted-foreground);
-    font: inherit;
-    font-size: var(--text-sm);
+    font-size: var(--text-xs);
     white-space: nowrap;
-    cursor: pointer;
   }
 
-  .segment:hover {
-    color: var(--foreground);
-  }
-
-  .segment.active {
-    background: var(--primary-surface);
-    color: var(--primary);
-    font-weight: 600;
+  .auto-state.error {
+    color: var(--destructive);
   }
 
   .palettes {
@@ -802,42 +836,5 @@ import { describeBackendError } from "#lib/errors.ts";
 
   .link:hover {
     text-decoration: underline;
-  }
-
-  /* Two actions do not fit one 277px line in every state, so the row wraps
-     instead of clipping the last button. */
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-4);
-    padding: var(--space-2) 0 var(--space-5);
-  }
-
-  .save {
-    padding: var(--space-3) var(--space-6);
-    border: none;
-    border-radius: var(--radius-sm);
-    background: var(--primary);
-    color: var(--primary-foreground);
-    font: inherit;
-    font-size: var(--text-sm);
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  /* The one primary action on the settings screen, so it is the one place
-     the raised shadow is spent. */
-  .settings > .actions > .save {
-    box-shadow: var(--shadow-raised);
-  }
-
-  .save:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--primary) 88%, var(--foreground));
-  }
-
-  .save:disabled {
-    opacity: 0.5;
-    cursor: default;
   }
 </style>

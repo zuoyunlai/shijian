@@ -164,7 +164,7 @@
     background: var(--card);
     color: var(--foreground);
     font-size: var(--text-md);
-    line-height: 1.75;
+    line-height: var(--lh-reading);
   }
 
   .compare-bar {
@@ -217,7 +217,7 @@
     flex: 1 1 140px;
     min-width: 0;
     font-size: var(--text-md);
-    line-height: 1.55;
+    line-height: var(--lh-body);
   }
 
   .compare-text.error {

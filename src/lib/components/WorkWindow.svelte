@@ -183,11 +183,12 @@
     left: 50%;
     transform: translateX(-50%);
     max-width: 80%;
-    padding: 6px 12px;
-    border-radius: 8px;
-    background: var(--danger-bg, #7f1d1d);
-    color: var(--danger-fg, #fff);
-    font-size: 12px;
+    padding: var(--space-3) var(--space-5);
+    border: 1px solid var(--destructive);
+    border-radius: var(--radius-lg);
+    background: var(--destructive-soft);
+    color: var(--destructive);
+    font-size: var(--text-sm);
   }
   .shell {
     display: flex;
@@ -196,7 +197,7 @@
     width: 100%;
     height: 100vh;
     min-height: 0;
-    padding: 0 10px 0;
+    padding: 0 var(--space-5);
     border: 1px solid var(--border);
     background: var(--background);
     color: var(--foreground);
@@ -243,7 +244,7 @@
   }
 
   .notice {
-    margin: 24px 0;
+    margin: var(--space-6) 0;
     color: var(--muted-foreground);
     font-size: var(--text-md);
     text-align: center;

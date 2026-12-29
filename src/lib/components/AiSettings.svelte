@@ -1025,18 +1025,6 @@
 
 <style>
   /* A settings group: a slip cut from the sheet, one hairline edge, no blur. */
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-    min-width: 0;
-    padding: var(--space-5);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--card);
-    color: var(--card-foreground);
-  }
-
   .head {
     display: flex;
     align-items: center;
@@ -1120,11 +1108,7 @@
     font-size: var(--text-md);
   }
 
-  .input:focus {
-    border-color: var(--ring);
-    outline: 2px solid color-mix(in oklab, var(--ring) 30%, transparent);
-    outline-offset: 2px;
-  }
+
 
   .toggle {
     display: flex;
@@ -1170,7 +1154,7 @@
   .hint {
     color: var(--muted-foreground);
     font-size: var(--text-sm);
-    line-height: 1.5;
+    line-height: var(--lh-ui);
   }
 
   .hint.error {

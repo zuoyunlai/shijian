@@ -45,7 +45,7 @@
     min-width: 0;
     color: var(--foreground);
     font-size: var(--text-md);
-    line-height: 1.55;
+    line-height: var(--lh-body);
   }
 
   .ai-action {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "#lib/i18n.svelte.ts";
+  import Icon from "./Icon.svelte";
 
   let {
     saveFailed,
@@ -62,9 +63,9 @@
       <button type="button" class="retry-save" onclick={onRetry}>
         {t("noteEditor.saveFailed")} · {t("noteEditor.retrySave")}
       </button>
-    {:else}
+    {:else if saving}
       <span class="state">
-        {saving ? t("noteEditor.saving") : t("noteEditor.autoSave")}
+        {t("noteEditor.saving")}
       </span>
     {/if}
     <button
@@ -75,7 +76,7 @@
       disabled={suspended}
       onclick={onOpenWork}
     >
-      ⤢
+      <Icon name="expand" size={16} />
     </button>
     <button type="button" class="preview-toggle" onclick={() => void onTogglePreview()}>
       {previewing ? t("noteEditor.edit") : t("noteEditor.preview")}
@@ -89,7 +90,7 @@
         aria-expanded={moreOpen}
         onclick={() => (moreOpen = !moreOpen)}
       >
-        ···
+        <Icon name="more" size={16} />
       </button>
       {#if moreOpen}
         <div class="more-menu" role="menu">
@@ -134,6 +135,9 @@
   }
 
   .back {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
     padding: var(--space-2) var(--space-4);
     border: none;
     border-radius: var(--radius-sm);
@@ -173,6 +177,11 @@
   }
 
   .preview-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 32px;
+    min-height: 32px;
     padding: var(--space-2) var(--space-4);
     border: 1px solid var(--input);
     border-radius: var(--radius-sm);

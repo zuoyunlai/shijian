@@ -575,7 +575,7 @@ test("first run shows the onboarding wizard and finishes into the note list", as
   await expect(page.getByText("Summary preview 0")).toHaveCount(0);
 
   // Pick the recommended folder: scan it, see the count, then finish.
-  await page.getByRole("button", { name: "使用默认目录" }).click();
+  await page.getByRole("button", { name: "用推荐位置开始" }).click();
   await expect(page.locator(".onboarding .path")).toHaveText(defaultDir);
   await expect(page.locator(".onboarding")).toContainText("找到 2 条便签");
   await page.getByRole("button", { name: "完成", exact: true }).click();
@@ -688,6 +688,7 @@ test("settings shows the update card last with the running version", async ({ pa
   await expect(page.getByText("Summary preview 0")).toBeVisible();
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await expect(page.getByRole("heading", { name: "设置" })).toBeVisible();
+  await page.getByRole("tab", { name: "关于" }).click();
   await expect(page.getByText(`当前版本 ${APP_VERSION}`)).toBeVisible();
 
   const lastCard = page.locator(".settings > .field").last();
@@ -710,6 +711,7 @@ test("the vault field rejects a wrong password, unlocks, and locks again", async
 
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await expect(page.getByRole("heading", { name: "设置" })).toBeVisible();
+  await page.getByRole("tab", { name: "数据" }).click();
 
   const vaultField = page.locator(".settings > .field").filter({
     has: page.locator(".label", { hasText: /^保险箱$/ }),
@@ -763,6 +765,7 @@ test("the data directory card scans a picked folder and migrates to it", async (
 
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await expect(page.getByRole("heading", { name: "设置" })).toBeVisible();
+  await page.getByRole("tab", { name: "数据" }).click();
 
   const card = page.locator(".settings > .field").filter({
     has: page.locator(".label", { hasText: /^数据目录$/ }),
@@ -798,6 +801,7 @@ test("the update card reports up to date and installs an offered version", async
 
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await expect(page.getByRole("heading", { name: "设置" })).toBeVisible();
+  await page.getByRole("tab", { name: "关于" }).click();
 
   const card = page.locator(".settings > .field").filter({
     hasText: "检查更新",
@@ -838,6 +842,7 @@ test("the update card shows a failed check and recovers on retry", async ({
 
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await expect(page.getByRole("heading", { name: "设置" })).toBeVisible();
+  await page.getByRole("tab", { name: "关于" }).click();
 
   const card = page.locator(".settings > .field").filter({
     hasText: "检查更新",
@@ -1286,7 +1291,8 @@ test("ask my notes retrieves passages and links the source notes", async ({
   await boot(page, notes, "main", null, undefined, true);
 
   await page.getByRole("button", { name: "AI 助手" }).click();
-  await page.getByRole("button", { name: "问笔记" }).click();
+  await page.getByRole("button", { name: /范围/ }).click();
+  await page.getByRole("button", { name: "全部便签" }).click();
   await expect(
     page.getByText("从全部便签中检索相关片段作答"),
   ).toBeVisible();
@@ -1388,6 +1394,7 @@ test("an interrupted batch encrypt reports it and a retry finishes the run", asy
 
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await expect(page.getByRole("heading", { name: "设置" })).toBeVisible();
+  await page.getByRole("tab", { name: "数据" }).click();
 
   const batchButton = page.getByRole("button", { name: "加密密钥类便签" });
   const vaultField = page.locator(".settings > .field").filter({

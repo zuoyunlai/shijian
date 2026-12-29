@@ -281,7 +281,7 @@ const CATEGORY_CHIPS = [
       {/if}
       <svg
         class="chev"
-        class:up={collapsed}
+        class:up={!collapsed}
         viewBox="0 0 24 24"
         width="14"
         height="14"
@@ -616,7 +616,7 @@ const CATEGORY_CHIPS = [
     min-width: 0;
     overflow: hidden;
     font-size: var(--text-sm);
-    line-height: 1.5;
+    line-height: var(--lh-ui);
     -webkit-line-clamp: 2;
     line-clamp: 2;
     -webkit-box-orient: vertical;

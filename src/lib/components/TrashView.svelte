@@ -295,7 +295,7 @@ import { describeBackendError } from "#lib/errors.ts";
     margin: 0;
     color: var(--muted-foreground);
     font-size: var(--text-sm);
-    line-height: 1.6;
+    line-height: var(--lh-body);
   }
 
   /* The empty bin is a quiet line of body text, not a sign. */
@@ -304,7 +304,7 @@ import { describeBackendError } from "#lib/errors.ts";
     padding: var(--space-6) 0;
     color: var(--muted-foreground);
     font-size: var(--text-md);
-    line-height: 1.6;
+    line-height: var(--lh-body);
     text-align: center;
   }
 
@@ -315,7 +315,7 @@ import { describeBackendError } from "#lib/errors.ts";
     background: var(--destructive-soft);
     color: var(--destructive);
     font-size: var(--text-sm);
-    line-height: 1.5;
+    line-height: var(--lh-ui);
   }
 
   .notice {
@@ -367,7 +367,7 @@ import { describeBackendError } from "#lib/errors.ts";
     margin: 0;
     color: var(--foreground);
     font-size: var(--text-md);
-    line-height: 1.5;
+    line-height: var(--lh-ui);
     overflow-wrap: anywhere;
     white-space: pre-wrap;
   }

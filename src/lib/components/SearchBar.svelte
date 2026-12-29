@@ -1,10 +1,41 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { search, store } from "#lib/stores.svelte.ts";
   import { t } from "#lib/i18n.svelte.ts";
 
   const DEBOUNCE_MS = 300;
 
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let inputEl: HTMLInputElement | undefined = $state();
+
+  /** Ctrl+F / Cmd+F or "/" focuses the search box from anywhere that is not
+   *  already a text field. Typing a slash inside a note must stay a slash. */
+  function isEditable(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    return (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement ||
+      target.isContentEditable
+    );
+  }
+
+  function onWindowKeyDown(event: KeyboardEvent): void {
+    const key = event.key;
+    const mod = event.ctrlKey || event.metaKey;
+    const wantsSearch = (mod && key.toLowerCase() === "f") || (key === "/" && !mod);
+    if (!wantsSearch) return;
+    if (isEditable(event.target) && event.target !== inputEl) return;
+    if (key === "/" && (isEditable(event.target) || mod || event.altKey)) return;
+    event.preventDefault();
+    inputEl?.focus();
+    inputEl?.select();
+  }
+
+  onMount(() => {
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  });
 
   function clearTimer(): void {
     if (timer !== null) {
@@ -42,12 +73,25 @@
 </script>
 
 <input
+  bind:this={inputEl}
   class="search"
   type="search"
   placeholder={t("search.placeholder")}
   aria-label={t("search.ariaLabel")}
+  title={t("search.shortcutHint")}
   spellcheck="false"
   bind:value={store.query}
+  onkeydown={(event) => {
+    if (event.key === "Escape") {
+      if (store.query) {
+        event.preventDefault();
+        store.query = "";
+        void search("");
+      } else {
+        inputEl?.blur();
+      }
+    }
+  }}
 />
 
 <style>
@@ -55,7 +99,8 @@
     box-sizing: border-box;
     width: 100%;
     min-width: 0;
-    padding: var(--space-3) var(--space-5);
+    height: 36px;
+    padding: 0 var(--space-5);
     border: 1px solid var(--input);
     border-radius: var(--radius-sm);
     background: var(--card);
@@ -72,10 +117,5 @@
     color: var(--muted-foreground);
   }
 
-  /* The field's own focus state: a hue edge plus a soft halo, so the caret is
-     findable without a second outline ringing the whole panel. */
-  .search:focus {
-    border-color: var(--ring);
-    box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 30%, transparent);
-  }
+
 </style>

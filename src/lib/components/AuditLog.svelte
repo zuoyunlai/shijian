@@ -123,7 +123,7 @@
     display: flex;
     gap: var(--space-3);
     align-items: baseline;
-    padding: 3px 0;
+    padding: var(--space-1) 0;
     border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
   }
 

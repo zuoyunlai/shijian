@@ -13,7 +13,7 @@
   /* Approximate search hit: the tint comes from the theme hue so it reads on
      every card colour instead of a fixed yellow. */
   .hit {
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
     background: color-mix(in oklab, var(--ring) 24%, transparent);
     box-shadow: 0 0 0 1px color-mix(in oklab, var(--ring) 18%, transparent);
     font-weight: 600;
@@ -29,7 +29,7 @@
     background: color-mix(in oklab, currentColor 10%, transparent);
     font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
     font-size: 0.92em;
-    line-height: 1.45;
+    line-height: var(--lh-ui);
   }
 
   .code:first-child {

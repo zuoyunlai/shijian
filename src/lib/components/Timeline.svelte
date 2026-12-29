@@ -133,7 +133,7 @@
     height: 6px;
     box-sizing: border-box;
     border: 1px solid color-mix(in oklab, currentColor 20%, transparent);
-    border-radius: 1px;
+    border-radius: var(--radius-xs);
   }
 
   .row {

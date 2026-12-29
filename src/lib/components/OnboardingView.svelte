@@ -130,16 +130,20 @@ import { describeBackendError } from "#lib/errors.ts";
         {t("onboarding.recommend", defaultPath ?? t("onboarding.defaultDir"))}
       </p>
       <div class="row">
-        <button type="button" class="primary" onclick={() => void chooseFolder()}>
-          {t("onboarding.chooseFolder")}
-        </button>
         {#if defaultPath}
           <button
             type="button"
-            class="secondary"
+            class="primary"
             onclick={() => void useDefault()}
           >
             {t("onboarding.useDefault")}
+          </button>
+          <button type="button" class="secondary" onclick={() => void chooseFolder()}>
+            {t("onboarding.chooseFolder")}
+          </button>
+        {:else}
+          <button type="button" class="primary" onclick={() => void chooseFolder()}>
+            {t("onboarding.chooseFolder")}
           </button>
         {/if}
       </div>
@@ -264,7 +268,7 @@ import { describeBackendError } from "#lib/errors.ts";
     margin: 0;
     color: var(--muted-foreground);
     font-size: var(--text-md);
-    line-height: 1.6;
+    line-height: var(--lh-body);
   }
 
   /* A flat card: one hairline edge, no drop shadow. */
@@ -312,7 +316,7 @@ import { describeBackendError } from "#lib/errors.ts";
     margin: 0;
     color: var(--muted-foreground);
     font-size: var(--text-sm);
-    line-height: 1.5;
+    line-height: var(--lh-ui);
   }
 
   .hint.error {
@@ -327,7 +331,7 @@ import { describeBackendError } from "#lib/errors.ts";
     background: var(--accent);
     color: var(--accent-foreground);
     font-size: var(--text-sm);
-    line-height: 1.6;
+    line-height: var(--lh-body);
   }
 
   .migrate-ask {
@@ -365,6 +369,8 @@ import { describeBackendError } from "#lib/errors.ts";
     border: none;
     background: var(--primary);
     color: var(--primary-foreground);
+    font-weight: 600;
+    box-shadow: var(--shadow-raised);
   }
 
   .primary:hover:not(:disabled) {

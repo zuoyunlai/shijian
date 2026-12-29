@@ -506,7 +506,7 @@
     width: 100%;
     height: 100vh;
     min-height: 0;
-    padding: 0 10px 10px;
+    padding: 0 var(--space-5) var(--space-5);
     border: 1px solid var(--border);
     background: var(--background);
     color: var(--foreground);
@@ -620,7 +620,7 @@
     flex: 1 1 200px;
     min-width: 0;
     font-size: var(--text-md);
-    line-height: 1.55;
+    line-height: var(--lh-body);
   }
 
   .conflict button {
@@ -675,20 +675,17 @@
     width: 100%;
     min-height: 0;
     padding: var(--space-5);
-    border: 1px solid var(--input);
+    border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--card);
     color: var(--foreground);
     font-size: var(--text-md);
-    line-height: 1.75;
+    line-height: var(--lh-reading);
     outline: none;
     resize: none;
   }
 
-  .body:focus {
-    border-color: var(--ring);
-    box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 30%, transparent);
-  }
+
 
   .split {
     display: flex;
@@ -732,7 +729,7 @@
     background: var(--card);
     color: var(--foreground);
     font-size: var(--text-md);
-    line-height: 1.75;
+    line-height: var(--lh-reading);
     /* Long URLs and code lines must not widen the pane. */
     overflow: auto;
     overflow-wrap: anywhere;

@@ -153,6 +153,22 @@
   }
 
   onMount(() => {
+    // Ctrl+N / Cmd+N: new note, except while typing in a field or from a
+    // settings/assistant screen where "new" would be out of context.
+    function onGlobalKeyDown(event: KeyboardEvent): void {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== "n") return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        target.closest("input, textarea, select, [contenteditable='true']")
+      ) {
+        return;
+      }
+      if (!store.expanded || store.screen !== "notes") return;
+      event.preventDefault();
+      void createNote();
+    }
     // The work window has its own bootstrap (and its own store); none of the
     // panel's window plumbing belongs to it. The lookup window is the same:
     // it is a finder, not a second panel — it must not load the note list or
@@ -163,6 +179,7 @@
       applyAppearance("system", "ink");
       return;
     }
+    window.addEventListener("keydown", onGlobalKeyDown);
 
     // Paint the default appearance immediately so a dark system does not flash
     // the light palette before settings arrive.
@@ -293,6 +310,7 @@
 
     return () => {
       disposed = true;
+      window.removeEventListener("keydown", onGlobalKeyDown);
       stopDueReminders();
       unlisteners.forEach((unlisten) => unlisten());
       unlisteners.length = 0;
@@ -384,18 +402,19 @@
   }
 
   .error {
-    margin: 8px 0 0;
-    padding: 7px 10px;
-    border-radius: 8px;
+    margin: var(--space-4) 0 0;
+    padding: var(--space-3) var(--space-5);
+    border-radius: var(--radius-lg);
     background: color-mix(in oklab, var(--destructive) 12%, transparent);
     color: var(--destructive);
-    font-size: 12px;
+    font-size: var(--text-xs);
+    line-height: var(--lh-ui);
   }
 
   .loading {
-    margin: 24px 0;
+    margin: var(--space-8) 0;
     color: var(--muted-foreground);
-    font-size: 13px;
+    font-size: var(--text-sm);
     text-align: center;
   }
 </style>

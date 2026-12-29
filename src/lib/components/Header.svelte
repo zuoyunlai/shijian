@@ -31,7 +31,7 @@
   <div class="row">
     <button
       type="button"
-      class="new"
+      class="new btn btn-primary"
       title={t("header.newNote")}
       onclick={() => void createNote()}
     >
@@ -50,10 +50,9 @@
       </svg>
       {t("header.new")}
     </button>
-    <span class="spacer"></span>
     <button
       type="button"
-      class="ai"
+      class="ai icon-btn"
       class:off={!aiEnabled}
       title={aiEnabled ? t("ai.open") : t("ai.dormant")}
       aria-label={aiEnabled ? t("ai.open") : t("ai.dormant")}
@@ -82,7 +81,7 @@
     {#if store.vaultStatus?.configured}
       <button
         type="button"
-        class="lock"
+        class="lock icon-btn"
         class:open={store.vaultStatus.unlocked}
         title={store.vaultStatus.unlocked
           ? t("vault.lockAction")
@@ -116,7 +115,7 @@
     {/if}
     <button
       type="button"
-      class="collapse"
+      class="collapse icon-btn"
       title={t("header.collapse")}
       aria-label={t("header.collapseAria")}
       onclick={() => void collapsePanel()}
@@ -137,7 +136,7 @@
     </button>
     <button
       type="button"
-      class="gear"
+      class="gear icon-btn"
       title={t("header.settings")}
       aria-label={t("header.settings")}
       onclick={() => void openSettings()}
@@ -160,7 +159,9 @@
       </svg>
     </button>
   </div>
-  <SearchBar />
+  <div class="search-wrap">
+    <SearchBar />
+  </div>
 </header>
 
 <style>
@@ -174,34 +175,27 @@
   .row {
     display: flex;
     align-items: center;
-    gap: var(--space-4);
+    justify-content: space-between;
+    gap: var(--space-3);
+    min-width: 0;
   }
 
-  .spacer {
-    flex: 1;
+  .search-wrap {
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* The new button stays at the leading edge; the chrome cluster follows it. */
+  .row .new {
+    margin-right: auto;
   }
 
   /* The one raised thing in the header: the primary action is a solid slab
      that sits above the rails. */
   .new {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
     flex: none;
-    padding: 5px var(--space-5);
-    border: none;
-    border-radius: var(--radius-sm);
-    background: var(--primary);
-    color: var(--primary-foreground);
-    font: inherit;
-    font-size: var(--text-sm);
-    font-weight: 600;
-    box-shadow: var(--shadow-raised);
-    cursor: pointer;
-  }
-
-  .new:hover {
-    background: color-mix(in oklab, var(--primary) 88%, var(--foreground));
+    padding: 0 var(--space-5);
+    white-space: nowrap;
   }
 
   /* A drawn cross, not the "+" glyph: a text plus sits on the font's math
@@ -210,33 +204,6 @@
   .plus {
     display: block;
     flex: none;
-  }
-
-  /* Everything else in the row is a quiet square of chrome. */
-  .collapse,
-  .lock,
-  .ai,
-  .gear {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--muted-foreground);
-    cursor: pointer;
-  }
-
-  .collapse:hover,
-  .lock:hover,
-  .ai:hover,
-  .gear:hover {
-    background: var(--accent);
-    color: var(--accent-foreground);
   }
 
   .lock.open {

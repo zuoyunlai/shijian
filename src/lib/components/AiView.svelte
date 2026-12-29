@@ -63,6 +63,17 @@
   let appended = $state(false);
 
   const messages = $derived(store.ai.messages);
+  /** Scope/options stay folded: the conversation is the screen. */
+  let scopeOpen = $state(false);
+  const contextLabel = $derived(
+    store.ai.context.kind === "note"
+      ? t("ai.contextNote")
+      : store.ai.context.kind === "notes"
+        ? t("ai.contextNotes")
+        : store.ai.context.kind === "search"
+          ? t("ai.contextSearch")
+          : t("ai.contextNone"),
+  );
   /**
    * Web tools are a per-provider capability. The answer comes from the backend
    * table rather than a second `provider === "deepseek"` check here, so the
@@ -406,79 +417,109 @@
     </button>
   </div>
 
-  <div class="context" role="group" aria-label={t("ai.context")}>
+  <div class="scope-row">
     <button
       type="button"
-      class="segment"
-      class:active={store.ai.context.kind === "note"}
-      aria-pressed={store.ai.context.kind === "note"}
-      disabled={!hasNoteTarget}
-      onclick={() => chooseContext("note")}
+      class="scope-chip"
+      aria-expanded={scopeOpen}
+      title={t("ai.scopeOptions")}
+      onclick={() => (scopeOpen = !scopeOpen)}
     >
-      {t("ai.contextNote")}
+      <span class="scope-key">{t("ai.scope")}</span>
+      <span>{contextLabel}</span>
+      <span class="scope-caret" class:open={scopeOpen} aria-hidden="true">▾</span>
     </button>
     <button
       type="button"
-      class="segment"
-      class:active={store.ai.context.kind === "notes"}
-      aria-pressed={store.ai.context.kind === "notes"}
-      onclick={() => chooseContext("notes")}
-    >
-      {t("ai.contextNotes")}
-    </button>
-    <button
-      type="button"
-      class="segment"
-      class:active={store.ai.context.kind === "search"}
-      aria-pressed={store.ai.context.kind === "search"}
-      onclick={() => chooseContext("search")}
-    >
-      {t("ai.contextSearch")}
-    </button>
-    <button
-      type="button"
-      class="segment"
-      class:active={store.ai.context.kind === "none"}
-      aria-pressed={store.ai.context.kind === "none"}
-      onclick={() => chooseContext("none")}
-    >
-      {t("ai.contextNone")}
-    </button>
-  </div>
-
-  {#if store.ai.context.kind !== "none"}
-    <label class="extend">
-      <input
-        type="checkbox"
-        checked={store.ai.extend}
-        onchange={(event) => setAiExtend(event.currentTarget.checked)}
-      />
-      <span>{t("ai.extend")}</span>
-      <span class="hint">{t("ai.extendHint")}</span>
-    </label>
-  {/if}
-
-  <!-- Shown even when the provider cannot search: a switch that silently
-       disappears reads as a bug, a disabled switch with a reason reads as a
-       limit. The reason comes from the backend's capability table so the two
-       sides cannot disagree. -->
-  <label class="extend" class:disabled={!webSupported}>
-    <input
-      type="checkbox"
-      checked={store.ai.web}
+      class="scope-chip"
+      class:on={store.ai.web && webSupported}
       disabled={!webSupported}
-      onchange={(event) => setAiWeb(event.currentTarget.checked)}
-    />
-    <span>{t("ai.web")}</span>
-    <span class="hint">
-      {webSupported
+      aria-pressed={store.ai.web && webSupported}
+      title={webSupported
         ? t("ai.webHint")
         : t(webUnsupportedReason || "ai.webUnsupportedProvider")}
-    </span>
-    {#if webSupported}
-      <span class="hint">{t("ai.readUrlHint")}</span>
+      onclick={() => setAiWeb(!store.ai.web)}
+    >
+      {store.ai.web && webSupported ? t("ai.webOn") : t("ai.webOff")}
+    </button>
+    {#if store.ai.extend && store.ai.context.kind !== "none"}
+      <span class="scope-tag">{t("ai.extend")}</span>
     {/if}
-  </label>
+  </div>
+
+  {#if scopeOpen}
+    <div class="scope-panel">
+      <div class="context seg-track" role="group" aria-label={t("ai.context")}>
+        <button
+          type="button"
+          class="segment seg-item"
+          class:active={store.ai.context.kind === "note"}
+          aria-pressed={store.ai.context.kind === "note"}
+          disabled={!hasNoteTarget}
+          onclick={() => chooseContext("note")}
+        >
+          {t("ai.contextNote")}
+        </button>
+        <button
+          type="button"
+          class="segment seg-item"
+          class:active={store.ai.context.kind === "notes"}
+          aria-pressed={store.ai.context.kind === "notes"}
+          onclick={() => chooseContext("notes")}
+        >
+          {t("ai.contextNotes")}
+        </button>
+        <button
+          type="button"
+          class="segment seg-item"
+          class:active={store.ai.context.kind === "search"}
+          aria-pressed={store.ai.context.kind === "search"}
+          onclick={() => chooseContext("search")}
+        >
+          {t("ai.contextSearch")}
+        </button>
+        <button
+          type="button"
+          class="segment seg-item"
+          class:active={store.ai.context.kind === "none"}
+          aria-pressed={store.ai.context.kind === "none"}
+          onclick={() => chooseContext("none")}
+        >
+          {t("ai.contextNone")}
+        </button>
+      </div>
+
+      {#if store.ai.context.kind !== "none"}
+        <label class="extend">
+          <input
+            type="checkbox"
+            checked={store.ai.extend}
+            onchange={(event) => setAiExtend(event.currentTarget.checked)}
+          />
+          <span>{t("ai.extend")}</span>
+          <span class="hint">{t("ai.extendHint")}</span>
+        </label>
+      {/if}
+
+      <label class="extend" class:disabled={!webSupported}>
+        <input
+          type="checkbox"
+          checked={store.ai.web}
+          disabled={!webSupported}
+          onchange={(event) => setAiWeb(event.currentTarget.checked)}
+        />
+        <span>{t("ai.web")}</span>
+        <span class="hint">
+          {webSupported
+            ? t("ai.webHint")
+            : t(webUnsupportedReason || "ai.webUnsupportedProvider")}
+        </span>
+        {#if webSupported}
+          <span class="hint">{t("ai.readUrlHint")}</span>
+        {/if}
+      </label>
+    </div>
+  {/if}
 
   {#if store.ai.context.kind === "notes"}
     <div class="context-meta">
@@ -865,40 +906,80 @@
     color: var(--accent-foreground);
   }
 
-  /* Context: a compact segmented switch, matching the settings pattern. The
-     track is the recessed rail; the active segment sits up on the card
-     plane, so the choice reads as lifted without a shadow. */
-  .context {
+  /* Scope and web stay one line above the transcript; the full options
+     unfold only on demand. */
+  .scope-row {
     display: flex;
-    gap: var(--space-1);
-    min-width: 0;
-    padding: var(--space-1);
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .scope-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 28px;
+    padding: 0 var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--card);
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: var(--text-xs);
+    line-height: var(--lh-tight);
+    cursor: pointer;
+  }
+
+  .scope-chip:hover:not(:disabled) {
+    background: var(--accent);
+    color: var(--foreground);
+  }
+
+  .scope-chip.on {
+    border-color: var(--primary);
+    color: var(--primary);
+    font-weight: 600;
+  }
+
+  .scope-chip:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .scope-key {
+    color: var(--muted-foreground);
+    font-weight: 400;
+  }
+
+  .scope-caret {
+    transition: transform 0.16s ease;
+  }
+
+  .scope-caret.open {
+    transform: rotate(180deg);
+  }
+
+  .scope-tag {
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+  }
+
+  .scope-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding: var(--space-4) var(--space-5);
+    border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--panel);
   }
 
-  .segment {
-    flex: 1;
-    min-width: 0;
-    padding: var(--space-3);
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--muted-foreground);
-    font: inherit;
-    font-size: var(--text-sm);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .segment:hover {
-    color: var(--foreground);
-  }
-
-  .segment.active {
-    background: var(--card);
-    color: var(--foreground);
-    font-weight: 600;
+  /* Four long labels do not fit one 336px rail: two columns per row, every
+     option readable, nothing clipped at the right edge. */
+  .context {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .context-meta {
@@ -957,7 +1038,7 @@
     padding: var(--space-3) var(--space-5);
     border-radius: var(--radius-md);
     font-size: var(--text-md);
-    line-height: 1.5;
+    line-height: var(--lh-ui);
     overflow-wrap: anywhere;
   }
 
@@ -1098,7 +1179,7 @@
   .result-text {
     margin: 0;
     font-size: var(--text-md);
-    line-height: 1.5;
+    line-height: var(--lh-ui);
     white-space: pre-wrap;
   }
 
@@ -1120,7 +1201,7 @@
     margin: 0;
     padding-left: var(--space-6);
     font-size: var(--text-sm);
-    line-height: 1.5;
+    line-height: var(--lh-ui);
   }
 
   .raw {
@@ -1263,7 +1344,7 @@
     margin: 0;
     color: var(--muted-foreground);
     font-size: var(--text-sm);
-    line-height: 1.45;
+    line-height: var(--lh-ui);
   }
 
   .composer {
@@ -1286,15 +1367,11 @@
     color: var(--foreground);
     font: inherit;
     font-size: var(--text-md);
-    line-height: 1.45;
+    line-height: var(--lh-ui);
     resize: none;
   }
 
-  .composer textarea:focus {
-    border-color: var(--ring);
-    outline: 2px solid color-mix(in oklab, var(--ring) 30%, transparent);
-    outline-offset: 2px;
-  }
+
 
   .composer textarea:disabled {
     opacity: 0.6;

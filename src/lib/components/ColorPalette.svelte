@@ -50,7 +50,7 @@
     border: 1px solid color-mix(in oklab, currentColor 22%, transparent);
     border-radius: var(--radius-xs);
     font: inherit;
-    font-size: 10px;
+    font-size: var(--text-xs);
     line-height: 1;
     cursor: pointer;
     transition: transform 0.12s ease;

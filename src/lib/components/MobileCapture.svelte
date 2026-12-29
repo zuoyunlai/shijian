@@ -186,18 +186,6 @@
 </section>
 
 <style>
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-    min-width: 0;
-    padding: var(--space-5);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--card);
-    color: var(--card-foreground);
-  }
-
   .head {
     display: flex;
     align-items: center;
@@ -251,7 +239,7 @@
   .hint {
     color: var(--muted-foreground);
     font-size: var(--text-sm);
-    line-height: 1.5;
+    line-height: var(--lh-ui);
   }
 
   .hint.error {
@@ -268,7 +256,7 @@
     background: var(--panel);
     color: var(--muted-foreground);
     font-size: var(--text-sm);
-    line-height: 1.55;
+    line-height: var(--lh-body);
   }
 
   .warn strong {

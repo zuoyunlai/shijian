@@ -29,6 +29,10 @@
   } = $props();
 
   const todos = $derived(collectOpenTodos(notes));
+  /** The AI scan is an optional extra: only offered once AI is actually usable. */
+  const aiReady = $derived(
+    store.settings?.ai?.enabled === true && store.ai.status?.ready === true,
+  );
   const candidates = $derived(store.ai.todoCandidates);
   const scan = $derived(store.ai.todoScan);
   const now = new Date();
@@ -60,6 +64,7 @@
   }
 </script>
 
+{#if aiReady}
 <div class="scan">
   <button
     type="button"
@@ -95,6 +100,9 @@
     </div>
   {/if}
 </div>
+{:else}
+  <p class="scan-intro">{t("todo.scanIntro")}</p>
+{/if}
 
 {#if candidates.length}
   <section class="candidates">
@@ -248,7 +256,7 @@
   }
 
   .hint {
-    margin: 36px 0;
+    margin: var(--space-8) 0;
     color: var(--muted-foreground);
     font-size: var(--text-md);
     text-align: center;
@@ -259,6 +267,14 @@
     flex-direction: column;
     gap: var(--space-2);
     padding: var(--space-3) var(--space-4) 0;
+  }
+
+  .scan-intro {
+    margin: var(--space-2) 0 0;
+    padding: 0 var(--space-4);
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+    line-height: var(--lh-ui);
   }
 
   .scan-btn {
@@ -288,7 +304,7 @@
     margin: 0;
     color: var(--muted-foreground);
     font-size: var(--text-xs);
-    line-height: 1.5;
+    line-height: var(--lh-ui);
   }
 
   .scan-notice {
@@ -310,7 +326,7 @@
     margin: 0;
     color: var(--muted-foreground);
     font-size: var(--text-xs);
-    line-height: 1.5;
+    line-height: var(--lh-ui);
   }
 
   .scan-notice-actions {

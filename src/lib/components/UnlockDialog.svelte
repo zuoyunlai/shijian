@@ -160,11 +160,7 @@
     font-size: var(--text-md);
   }
 
-  .input:focus {
-    border-color: var(--ring);
-    outline: 2px solid color-mix(in oklab, var(--ring) 30%, transparent);
-    outline-offset: 2px;
-  }
+
 
   .error {
     margin: 0;

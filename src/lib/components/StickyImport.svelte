@@ -304,7 +304,7 @@ import { describeBackendError } from "#lib/errors.ts";
     margin: 0;
     color: var(--muted-foreground);
     font-size: var(--text-sm);
-    line-height: 1.6;
+    line-height: var(--lh-body);
   }
 
   .hint.error,
@@ -318,7 +318,7 @@ import { describeBackendError } from "#lib/errors.ts";
     border-radius: var(--radius-sm);
     background: var(--destructive-soft);
     font-size: var(--text-sm);
-    line-height: 1.5;
+    line-height: var(--lh-ui);
   }
 
   .result {

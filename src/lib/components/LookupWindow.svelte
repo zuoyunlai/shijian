@@ -8,8 +8,9 @@
   // on top, matches below. A secret note shows a mask here too — the same
   // rule as the card list applies to every surface that shows note text.
 
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { writeText } from "@tauri-apps/plugin-clipboard-manager";
   import {
     closeLookup,
     copySensitive,
@@ -22,12 +23,19 @@
   import { describeBackendError } from "#lib/errors.ts";
   import { t } from "#lib/i18n.svelte.ts";
 
+  /** Keystrokes settle for a moment before a query is sent. */
+  const SEARCH_DEBOUNCE_MS = 80;
+
   let query = $state("");
   let recent = $state<NoteSummary[]>([]);
   let matches = $state<NoteSummary[]>([]);
   let selected = $state(0);
   let status = $state<string | null>(null);
   let inputEl: HTMLInputElement | undefined = $state();
+  let listEl: HTMLDivElement | undefined = $state();
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Monotonic query id: a slow answer for an old query never replaces newer rows. */
+  let searchSeq = 0;
 
   /** The rows shown right now: recent first, then the matches. */
   const rows = $derived<NoteSummary[]>([
@@ -40,6 +48,18 @@
     inputEl?.focus();
   });
 
+  onDestroy(() => {
+    if (searchTimer !== null) clearTimeout(searchTimer);
+  });
+
+  // Arrow keys move the selection; keep the selected row inside the viewport
+  // so a long result list stays navigable without the mouse.
+  $effect(() => {
+    selected;
+    rows.length;
+    listEl?.querySelector(".row.selected")?.scrollIntoView({ block: "nearest" });
+  });
+
   async function loadRecent(): Promise<void> {
     try {
       recent = await recentNotes();
@@ -48,18 +68,40 @@
     }
   }
 
+  /** Debounced input handler: clear instantly, otherwise ask after a beat. */
+  function onQueryInput(): void {
+    if (searchTimer !== null) clearTimeout(searchTimer);
+    searchTimer = null;
+    if (!query.trim()) {
+      // An emptied box falls straight back to the recent list and cancels any
+      // search still in flight.
+      searchSeq++;
+      matches = [];
+      selected = 0;
+      return;
+    }
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
+      void search();
+    }, SEARCH_DEBOUNCE_MS);
+  }
+
   /** Run the search; an empty query falls back to the recent list. */
   async function search(): Promise<void> {
     const q = query.trim();
+    const seq = ++searchSeq;
     if (!q) {
       matches = [];
       selected = 0;
       return;
     }
     try {
-      matches = await searchNotes(q);
+      const found = await searchNotes(q);
+      if (seq !== searchSeq) return;
+      matches = found;
       selected = 0;
     } catch (err) {
+      if (seq !== searchSeq) return;
       status = describeBackendError(err instanceof Error ? err.message : String(err));
     }
   }
@@ -79,7 +121,7 @@
         await copySensitive(full.body);
         status = t("lookup.copiedSecret");
       } else {
-        await copySensitive(full.body);
+        await writeText(full.body);
         status = t("lookup.copied");
       }
       setTimeout(() => (status = null), 1500);
@@ -138,7 +180,7 @@
   <input
     bind:this={inputEl}
     bind:value={query}
-    oninput={() => void search()}
+    oninput={onQueryInput}
     type="search"
     autocomplete="off"
     spellcheck="false"
@@ -146,7 +188,7 @@
     aria-label={t("lookup.placeholder")}
   />
 
-  <div class="results">
+  <div class="results" bind:this={listEl}>
     {#if rows.length === 0}
       <p class="empty">
         {query.trim() ? t("lookup.noMatch") : t("lookup.empty")}
@@ -199,7 +241,7 @@
     width: 100%;
     height: 100vh;
     min-height: 0;
-    padding: 10px 12px 8px;
+    padding: var(--space-4) var(--space-5);
     background: var(--background);
     color: var(--foreground);
   }
@@ -207,7 +249,7 @@
   input {
     box-sizing: border-box;
     width: 100%;
-    padding: 7px 10px;
+    padding: var(--space-3) var(--space-5);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--card);
@@ -216,10 +258,7 @@
     font-size: var(--text-md);
   }
 
-  input:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 1px;
-  }
+
 
   .results {
     flex: 1;

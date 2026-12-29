@@ -5,6 +5,7 @@
   import Timeline from "./Timeline.svelte";
   import TodoView from "./TodoView.svelte";
   import {
+    createNote,
     ensureAllSummaries,
     ensureTodoNotes,
     invalidateReview,
@@ -33,15 +34,58 @@
    */
   const VIRTUAL_THRESHOLD = 40;
 
-const CHIPS = [
+  /** Always-visible category tabs: the four a reader picks between daily. */
+  const CHIPS = [
     { key: "all", labelKey: "noteList.all" },
-    { key: "secret", labelKey: "noteList.secret" },
-    { key: "link", labelKey: "noteList.link" },
     { key: "note", labelKey: "noteList.note" },
+    { key: "secret", labelKey: "noteList.secret" },
     { key: "excerpt", labelKey: "noteList.excerpt" },
+  ] as const;
+
+  /** Less-used filters live behind the one "筛选" button. */
+  const MORE_CHIPS = [
+    { key: "link", labelKey: "noteList.link" },
     { key: "pinned", labelKey: "noteList.pinned" },
     { key: "sourced", labelKey: "noteList.sourced" },
-] as const;
+  ] as const;
+
+  let filterMenuOpen = $state(false);
+  let filterRoot: HTMLDivElement | undefined = $state();
+  const activeMore = $derived(
+    MORE_CHIPS.find((chip) => chip.key === store.filter) ?? null,
+  );
+
+  $effect(() => {
+    if (!filterMenuOpen) return;
+    function onPointerDown(event: PointerEvent): void {
+      if (
+        filterRoot &&
+        event.target instanceof Node &&
+        !filterRoot.contains(event.target)
+      ) {
+        filterMenuOpen = false;
+      }
+    }
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.key === "Escape") filterMenuOpen = false;
+    }
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  });
+
+  /** One-tap recovery from an empty list/search result. */
+  function newFirstNote(): void {
+    void createNote();
+  }
+
+  function clearSearch(): void {
+    store.query = "";
+    void search("");
+  }
 
   const visible = $derived(visibleNotes());
   /** The tag chip currently narrowing the list; `null` when a fixed chip is on. */
@@ -274,6 +318,17 @@ const CHIPS = [
           {t(chip.labelKey)}
         </button>
       {/each}
+      {#if activeMore}
+        <button
+          type="button"
+          class="chip active"
+          aria-pressed="true"
+          title={t("noteList.clearFilter")}
+          onclick={() => (store.filter = "all")}
+        >
+          {t(activeMore.labelKey)}
+        </button>
+      {/if}
       {#if activeTag}
         <!-- The tag filter has no fixed chip of its own, so without this it
              would be invisible: the list would just look mysteriously short. -->
@@ -288,33 +343,101 @@ const CHIPS = [
         </button>
       {/if}
     </div>
-    <div class="views" role="group" aria-label={t("noteList.viewToggle")}>
+    <div class="filter-more" bind:this={filterRoot}>
+        <button
+          type="button"
+          class="filter-btn"
+          title={t("noteList.filterMoreAria")}
+          aria-label={t("noteList.filterMoreAria")}
+          aria-expanded={filterMenuOpen}
+          onclick={() => (filterMenuOpen = !filterMenuOpen)}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M4 6h16M7 12h10M10 18h4" />
+          </svg>
+          {t("noteList.filterMore")}
+        </button>
+        {#if filterMenuOpen}
+          <div
+            class="filter-menu"
+            role="group"
+            aria-label={t("noteList.filterMoreAria")}
+          >
+            {#each MORE_CHIPS as chip (chip.key)}
+              <button
+                type="button"
+                class="filter-item"
+                class:active={store.filter === chip.key}
+                aria-pressed={store.filter === chip.key}
+                onclick={() => {
+                  store.filter = chip.key;
+                  filterMenuOpen = false;
+                }}
+              >
+                {t(chip.labelKey)}
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    <div
+      class="views seg-track"
+      role="group"
+      aria-label={t("noteList.viewToggle")}
+    >
       <button
         type="button"
-        class="view"
+        class="view seg-item"
         class:active={store.view === "list"}
         aria-pressed={store.view === "list"}
+        title={t("noteList.cardFlow")}
+        aria-label={t("noteList.cardFlow")}
         onclick={() => (store.view = "list")}
       >
-        {t("noteList.cardFlow")}
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3.5" y="4.5" width="17" height="6" rx="1" />
+          <rect x="3.5" y="13.5" width="17" height="6" rx="1" />
+        </svg>
       </button>
       <button
         type="button"
-        class="view"
+        class="view seg-item"
         class:active={store.view === "timeline"}
         aria-pressed={store.view === "timeline"}
+        title={t("noteList.timeline")}
+        aria-label={t("noteList.timeline")}
         onclick={() => (store.view = "timeline")}
       >
-        {t("noteList.timeline")}
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M12 7.5V12l3 2" />
+        </svg>
       </button>
       <button
         type="button"
-        class="view"
+        class="view seg-item"
         class:active={store.view === "todo"}
         aria-pressed={store.view === "todo"}
+        title={t("noteList.todo")}
+        aria-label={t("noteList.todo")}
         onclick={() => (store.view = "todo")}
       >
-        {t("noteList.todo")}
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 6.5l2 2 4-4" />
+          <path d="M13 7.5h7" />
+          <path d="M4 16l2 2 4-4" />
+          <path d="M13 17h7" />
+        </svg>
       </button>
     </div>
   </div>
@@ -393,13 +516,20 @@ const CHIPS = [
       </div>
     {/if}
     {#if store.notes.length === 0}
-      <p class="hint">
-        {#if unreadable > 0}
-          {t("noteList.emptyButUnreadable", unreadable)}
-        {:else}
-          {store.loading ? t("noteList.loading") : t("noteList.emptyHint")}
+      <div class="empty-state">
+        <p class="hint">
+          {#if unreadable > 0}
+            {t("noteList.emptyButUnreadable", unreadable)}
+          {:else}
+            {store.loading ? t("noteList.loading") : t("noteList.emptyHint")}
+          {/if}
+        </p>
+        {#if !store.loading && unreadable === 0}
+          <button type="button" class="btn btn-primary" onclick={newFirstNote}>
+            {t("header.new")}
+          </button>
         {/if}
-      </p>
+      </div>
     {:else if visible.length === 0}
       {#if lockedHidden}
         <p class="hint">
@@ -409,9 +539,24 @@ const CHIPS = [
           </button>
         </p>
       {:else}
-        <p class="hint">
-          {searching ? t("noteList.noMatch") : t("noteList.emptyCategory")}
-        </p>
+        <div class="empty-state">
+          <p class="hint">
+            {searching ? t("noteList.noMatch") : t("noteList.emptyCategory")}
+          </p>
+          {#if searching}
+            <button type="button" class="btn" onclick={clearSearch}>
+              {t("search.clear")}
+            </button>
+          {:else if store.filter !== "all"}
+            <button
+              type="button"
+              class="btn"
+              onclick={() => (store.filter = "all")}
+            >
+              {t("noteList.clearFilter")}
+            </button>
+          {/if}
+        </div>
       {/if}
     {:else if store.view === "timeline"}
       <Timeline notes={visible} onopen={openNote} query={store.query} />
@@ -475,42 +620,43 @@ const CHIPS = [
   .health {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    margin-bottom: 10px;
-    padding: 10px;
+    gap: var(--space-3);
+    margin-bottom: var(--space-5);
+    padding: var(--space-5);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius-lg);
     background: var(--card);
   }
 
   .health-title {
     margin: 0;
     color: var(--foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 600;
   }
 
   .health-body {
     margin: 0;
     color: var(--muted-foreground);
-    font-size: 12px;
-    line-height: 1.6;
+    font-size: var(--text-sm);
+    line-height: var(--lh-body);
   }
 
   .health-actions {
     display: flex;
-    gap: 6px;
+    gap: var(--space-3);
     flex-wrap: wrap;
   }
 
   .health-btn {
-    padding: 3px 10px;
+    min-height: 28px;
+    padding: var(--space-2) var(--space-5);
     border: 1px solid var(--input);
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: var(--card);
     color: var(--foreground);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     cursor: pointer;
   }
 
@@ -535,23 +681,25 @@ const CHIPS = [
     padding: var(--space-4) 0 var(--space-5);
   }
 
-  /* Two rows, one hairline: the category tabs, the view switch, and a rule
-     that separates the rails from the card stream below. */
+  /* One row, one hairline: the category tabs, the "filter" menu and the
+     icon-only view switch share a single rail so the card stream starts as
+     high as possible in a 360px panel. */
   .toolbar {
+    position: relative;
     display: flex;
     flex: none;
-    flex-direction: column;
-    align-items: stretch;
+    align-items: center;
     gap: var(--space-3);
-    padding-bottom: var(--space-4);
+    padding-bottom: var(--space-3);
     margin-bottom: var(--space-4);
     border-bottom: 1px solid var(--border);
   }
 
-  /* The category filters are flat tabs, not pills: the pill container and every
-     chip's fill are gone, so the row reads as a set of labels on a rail. */
+  /* The category filters are flat tabs, not pills: the row reads as a set of
+     labels on a rail. Only four daily tabs stay visible. */
   .chips {
     display: flex;
+    flex: 1;
     flex-wrap: nowrap;
     align-items: center;
     gap: var(--space-1);
@@ -564,12 +712,10 @@ const CHIPS = [
     display: none;
   }
 
-  /* The brief's 3px 6px would need 276px for seven CJK labels and overflow
-     the 252px content box, so the padding is tightened to 3px 4px: 248px for
-     the whole row, one line, no horizontal scroll. */
   .chip {
     flex: none;
-    padding: 3px var(--space-2);
+    min-height: 28px;
+    padding: 0 var(--space-2);
     border: none;
     border-radius: var(--radius-xs);
     background: transparent;
@@ -592,42 +738,90 @@ const CHIPS = [
     box-shadow: inset 0 -2px 0 var(--p-hue);
   }
 
-  /* The view switch is a different kind of control from the tabs above it:
-     tabs pick which notes to show, this picks how to show them. It stays a
-     full-width segmented track - three equal segments recessed on the rail,
-     the active one raised on the card. */
-  .views {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 2px;
-    box-sizing: border-box;
-    padding: 2px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--panel);
+  .filter-more {
+    position: relative;
+    flex: none;
+    margin-left: auto;
   }
 
-  .view {
-    padding: 4px 2px;
+  .filter-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 28px;
+    padding: 0 var(--space-3);
     border: none;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: transparent;
     color: var(--muted-foreground);
     font: inherit;
-    font-size: var(--text-sm);
-    text-align: center;
+    font-size: var(--text-xs);
+    white-space: nowrap;
     cursor: pointer;
   }
 
-  .view:hover {
+  .filter-btn:hover,
+  .filter-btn[aria-expanded="true"] {
+    background: var(--accent);
     color: var(--foreground);
   }
 
-  .view.active {
-    background: var(--card);
-    color: var(--foreground);
+  .filter-menu {
+    position: absolute;
+    top: calc(100% + var(--space-2));
+    inset-inline-end: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 132px;
+    padding: var(--space-2);
+    border: 1px solid var(--popover-border);
+    border-radius: var(--radius-lg);
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow: var(--shadow-popover);
+  }
+
+  .filter-item {
+    display: block;
+    width: 100%;
+    min-height: 28px;
+    padding: var(--space-2) var(--space-4);
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: var(--text-sm);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .filter-item:hover {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .filter-item.active {
+    color: var(--primary);
     font-weight: 600;
-    box-shadow: inset 0 0 0 1px var(--border);
+  }
+
+  /* Compact icon-only view switch: same track language, three 28px targets. */
+  .views {
+    flex: none;
+    align-items: center;
+  }
+
+  .view {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 26px;
+    padding: 0;
   }
 
   .list {
@@ -642,16 +836,26 @@ const CHIPS = [
   }
 
   .hint {
-    margin: 36px 0;
+    margin: 0;
     color: var(--muted-foreground);
-    font-size: 13px;
+    font-size: var(--text-md);
+    line-height: var(--lh-body);
+    text-align: center;
+  }
+
+  .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-4);
+    margin: var(--space-8) 0;
     text-align: center;
   }
 
   .semantic-hint {
-    margin: 0 0 8px;
+    margin: 0 0 var(--space-4);
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   /* A broken semantic search is worth noticing, but it is not an error state
@@ -667,7 +871,7 @@ const CHIPS = [
     background: transparent;
     color: var(--primary);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-sm);
     text-decoration: underline;
     cursor: pointer;
   }

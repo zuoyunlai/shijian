@@ -64,7 +64,19 @@
     </span>
   {/each}
   <label class="tag-add">
-    <span class="tag-plus" aria-hidden="true">＋</span>
+    <svg
+      class="tag-plus"
+      viewBox="0 0 24 24"
+      width="12"
+      height="12"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      aria-hidden="true"
+    >
+      <path d="M12 5v14M5 12h14" />
+    </svg>
     <input
       class="tag-input"
       type="text"
@@ -145,8 +157,6 @@
 
   .tag-plus {
     flex: none;
-    font-size: var(--text-xs);
-    line-height: 1;
     opacity: 0.8;
   }
 

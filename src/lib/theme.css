@@ -27,19 +27,27 @@
   --p-ink-soft: #5e5d59;
 
   /* --- type scale ---------------------------------------------------- */
-  --text-xs: 11px; /* timestamps, badges, counters */
-  --text-sm: 12px; /* labels, tabs, menu items, buttons */
-  --text-md: 13px; /* body: previews, note text, inputs */
-  --text-lg: 15px; /* section headings */
+  --text-xs: 12px; /* timestamps, badges, counters, card actions */
+  --text-sm: 13px; /* labels, tabs, menu items, buttons */
+  --text-md: 14px; /* body: previews, note text, inputs */
+  --text-lg: 16px; /* section headings */
   --text-xl: 18px; /* the onboarding title */
 
-  /* --- spacing rhythm (4px base) ------------------------------------- */
+  /* --- leading (four steps; components pick one, never a bare ratio) --- */
+  --lh-tight: 1.2; /* single-line controls */
+  --lh-ui: 1.5; /* labels, hints, lists */
+  --lh-body: 1.55; /* cards, dialogs, assistant replies */
+  --lh-reading: 1.7; /* editor and rendered previews */
+
+  /* --- spacing rhythm (2px steps, 8px body) -------------------------- */
   --space-1: 2px;
   --space-2: 4px;
   --space-3: 6px;
   --space-4: 8px;
   --space-5: 12px;
   --space-6: 16px;
+  --space-7: 20px;
+  --space-8: 24px;
 
   /* --- radius: crisp low in the stack, softer as it lifts ------------- */
   --radius-xs: 2px; /* hairlines, swatches, stamps */
@@ -273,7 +281,7 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-size: var(--text-md);
-  line-height: 1.45;
+  line-height: var(--lh-ui);
   font-family:
     "Segoe UI Variable Text",
     "Segoe UI",
@@ -305,6 +313,173 @@ textarea {
 :focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
+}
+
+/* ---- Shared controls ---------------------------------------------------- */
+/*
+ * One segmented control, one set of buttons. Components used to grow their
+ * own variant of each (three different active states for the same control),
+ * which read as three different products in adjacent screens. These classes
+ * are the single source; scoped component styles only add layout (flex:1,
+ * icon-only widths) on top.
+ */
+
+/* A settings group: a slip cut from the sheet, one hairline edge, no blur.
+   Shared so every settings screen draws the same card. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--card-foreground);
+}
+
+/* Text-entry surfaces. Every field is its own box, so on focus the edge
+   takes the palette hue and a soft halo rings it; the element-level
+   focus-visible outline is suppressed here so the field never wears two
+   boxes at once. */
+.input:focus,
+.source-input:focus,
+.search:focus,
+.body:focus,
+.due:focus,
+.lookup input:focus,
+.composer textarea:focus,
+select:focus {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 20%, transparent);
+}
+
+/* The tag field shows focus on its dashed pill (via :focus-within), so the
+   input inside stays bare. */
+.tag-input:focus-visible {
+  outline: none;
+}
+
+.seg-track {
+  display: flex;
+  gap: var(--space-1);
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+}
+
+.seg-item {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding: var(--space-2) var(--space-4);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--lh-tight);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.seg-item:hover:not(:disabled) {
+  color: var(--foreground);
+}
+
+.seg-item.active {
+  background: var(--card);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.seg-item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 0 var(--space-5);
+  border: 1px solid var(--input);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--lh-tight);
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.btn-primary {
+  border: none;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 600;
+  box-shadow: var(--shadow-raised);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--primary) 88%, var(--foreground));
+  color: var(--primary-foreground);
+}
+
+.btn-ghost {
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+  text-decoration: none;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.icon-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.icon-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 ::selection {
