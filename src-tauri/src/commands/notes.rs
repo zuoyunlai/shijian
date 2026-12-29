@@ -37,12 +37,23 @@ pub async fn reveal_secret_preview(
     app: tauri::AppHandle,
     rel_path: String,
 ) -> Result<String, String> {
-    run_blocking(app, move |state| {
+    // 便签 id 先算出来：审计要用它，而 `rel_path` 会被移进工作线程。
+    let note_id = rel_path
+        .rsplit('/')
+        .next()
+        .map(|name| name.trim_end_matches(".md").to_owned());
+    let preview = run_blocking(app, move |state| {
         crate::lock(&state.core)
             .reveal_secret_preview(&rel_path)
             .map_err(to_message)
     })
-    .await
+    .await;
+    if preview.is_ok() {
+        // 只记「哪条便签被揭示了」，用便签 id 而不是路径或标题：路径会
+        // 泄出文件夹结构，标题是内容。
+        crate::audit::record("secret.reveal", note_id.as_deref());
+    }
+    preview
 }
 
 /// Foreground source for a brand-new note, when capture is enabled.

@@ -97,7 +97,7 @@ pub async fn vault_unlock(
         let state = app.state::<AppState>();
         crate::lock(&state.root).clone()
     };
-    run_blocking(app, move |state| {
+    let result = run_blocking(app, move |state| {
         let password = zeroize::Zeroizing::new(password);
         let mut scratch = crate::vault::Vault::new(root);
         scratch.unlock(password.as_str()).map_err(vault_message)?;
@@ -107,7 +107,12 @@ pub async fn vault_unlock(
         crate::touch_activity(state);
         Ok(())
     })
-    .await
+    .await;
+    if result.is_ok() {
+        // 审计只记「保险箱被打开了」，不记密码，也不记它解开了哪些便签。
+        crate::audit::record("vault.unlock", None);
+    }
+    result
 }
 
 #[tauri::command]
@@ -121,6 +126,7 @@ pub async fn vault_lock(app: tauri::AppHandle) {
     *crate::lock(&state.last_activity) = None;
     // The work window shows the same decrypted body; close it with the lock.
     crate::work::close(&app);
+    crate::audit::record("vault.lock", None);
 }
 
 /// 修改主密码并**轮换 VMK**：新 VMK 需要重加密所有密文（便签、历史、

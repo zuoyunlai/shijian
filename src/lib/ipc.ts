@@ -9,6 +9,7 @@ export { Channel } from "@tauri-apps/api/core";
 export * from "./ipc/types";
 export * from "./ipc/notes";
 export * from "./ipc/agent";
+export * from "./ipc/audit";
 export * from "./ipc/review";
 export * from "./ipc/vault";
 export * from "./ipc/settings";

@@ -157,7 +157,16 @@ pub fn agent_decide(
     let Some(runtime) = guard.as_ref() else {
         return Err("代理没有在运行 / the agent proxy is not running".into());
     };
-    runtime.gate.decide(&approval_id, approved);
+    let alias = runtime.gate.decide(&approval_id, approved);
+    // 审计记「哪条密钥被批准/拒绝取用」，不记密钥本身。
+    crate::audit::record(
+        if approved {
+            "agent.approve"
+        } else {
+            "agent.deny"
+        },
+        alias.as_deref(),
+    );
     Ok(())
 }
 

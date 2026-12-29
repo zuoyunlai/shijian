@@ -1,5 +1,6 @@
 pub mod agent;
 mod ai;
+mod audit;
 #[cfg(test)]
 mod bench;
 mod capture;
@@ -948,6 +949,8 @@ pub fn run() {
             commands::agent_pending_requests,
             commands::agent_fulfill_request,
             commands::agent_reject_request,
+            commands::audit_list,
+            commands::audit_clear,
             commands::create_note,
             commands::create_encrypted_note,
             commands::duplicate_note,

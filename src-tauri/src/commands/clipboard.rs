@@ -66,6 +66,8 @@ pub fn copy_sensitive(
 ) -> Result<(), String> {
     require_main(&window)?;
     write_clipboard(&app, &text)?;
+    // 审计记「复制过一次敏感内容」，不记内容本身。
+    crate::audit::record("note.copy", None);
 
     let clear_enabled = crate::lock(&state.settings).clipboard_clear;
     if !clear_enabled || text.is_empty() {

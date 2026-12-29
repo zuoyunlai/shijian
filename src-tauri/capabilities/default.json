@@ -35,6 +35,8 @@
     "allow-ai-test-embedding",
     "allow-ai-translate",
     "allow-attachment-data-url",
+    "allow-audit-clear",
+    "allow-audit-list",
     "allow-batch-decrypt",
     "allow-batch-encrypt",
     "allow-cancel-quit",

@@ -381,6 +381,24 @@ const dict = {
   handle: {
     expand: { zh: "展开拾笺", en: "Expand Shijian" },
   },
+  audit: {
+    title: { zh: "操作记录", en: "Activity log" },
+    hint: {
+      zh: "只记录时间、动作与对象，不记正文、标题或密钥。",
+      en: "Records the time, the action and what was touched — never note text, titles or secrets.",
+    },
+    loading: { zh: "读取中…", en: "Loading…" },
+    empty: { zh: "还没有记录。", en: "Nothing recorded yet." },
+    clear: { zh: "清空记录", en: "Clear the log" },
+    clearConfirm: { zh: "确认清空", en: "Clear it" },
+    vaultUnlock: { zh: "解锁保险箱", en: "Vault unlocked" },
+    vaultLock: { zh: "锁定保险箱", en: "Vault locked" },
+    secretReveal: { zh: "显示了密钥便签的原文", en: "Secret note revealed" },
+    noteCopy: { zh: "复制了内容", en: "Content copied" },
+    aiChat: { zh: "调用了 AI", en: "AI request" },
+    agentApprove: { zh: "批准了密钥取用", en: "Secret use approved" },
+    agentDeny: { zh: "拒绝了密钥取用", en: "Secret use denied" },
+  },
   agent: {
     enable: { zh: "Agent 凭据代理", en: "Agent credential proxy" },
     enableHint: {

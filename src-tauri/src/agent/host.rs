@@ -72,6 +72,15 @@ impl SecretSource for CoreSecretSource {
     }
 }
 
+/// 一条等待中的审批：别名与回话的发送端。
+///
+/// 别名留在等待表里是给审计台账用的：审批 id 只是流水号，「哪条密钥被取用」
+/// 才是有用的那半。
+type PendingApproval = (String, std::sync::mpsc::Sender<bool>);
+
+/// 等待界面裁决的通道。
+type PendingMap = std::sync::Mutex<std::collections::HashMap<String, PendingApproval>>;
+
 /// 人工审批闸门：每次取用密钥都要界面上点一次头。
 ///
 /// 代理是**逐次**审批的：一次点头只管一次取用，下次还要再点。这不是繁琐，
@@ -82,9 +91,8 @@ impl SecretSource for CoreSecretSource {
 pub struct UiApprovalGate {
     /// 送出审批请求的回调（发 Tauri 事件）。
     notify: Box<dyn Fn(String, String, String) + Send + Sync>,
-    /// 等待界面裁决的通道。
-    pending:
-        Arc<std::sync::Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<bool>>>>,
+    /// 等待界面裁决的通道。值是别名与发送端：别名要留给审计台账。
+    pending: Arc<PendingMap>,
     /// 下一次审批请求的序号，用来配对界面回来的裁决。
     seq: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -100,11 +108,14 @@ impl UiApprovalGate {
     }
 
     /// 界面的裁决回来了：`true` 允许，`false` 拒绝。
-    pub fn decide(&self, approval_id: &str, approved: bool) {
-        let sender = crate::lock(&self.pending).remove(approval_id);
-        if let Some(sender) = sender {
-            let _ = sender.send(approved);
-        }
+    ///
+    /// 返回这次审批对应的别名（如果还在等待表里）：审计台账要记「哪条
+    /// 密钥被取用了」，审批 id 只是流水号，别名才是有用的那半。
+    pub fn decide(&self, approval_id: &str, approved: bool) -> Option<String> {
+        let entry = crate::lock(&self.pending).remove(approval_id);
+        let (alias, sender) = entry?;
+        let _ = sender.send(approved);
+        Some(alias)
     }
 
     /// 有多少条审批在等人点头。
@@ -121,7 +132,7 @@ impl ApprovalGate for UiApprovalGate {
         let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let approval_id = format!("approval-{seq}");
         let (tx, rx) = std::sync::mpsc::channel::<bool>();
-        crate::lock(&self.pending).insert(approval_id.clone(), tx);
+        crate::lock(&self.pending).insert(approval_id.clone(), (alias.to_owned(), tx));
         (self.notify)(approval_id.clone(), alias.to_owned(), env_name.to_owned());
 
         let outcome = rx.recv_timeout(APPROVAL_TIMEOUT);

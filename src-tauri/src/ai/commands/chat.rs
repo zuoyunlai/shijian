@@ -63,6 +63,17 @@ pub async fn ai_chat(
     };
     let kind = crate::ai::capability::search_kind(&cfg.provider, &cfg.base_url, &cfg.model);
     let want_search = web.unwrap_or(false) && kind != crate::ai::capability::SearchKind::None;
+    // 审计记「谁在什么时候把哪些便签发给了哪个模型」：服务商、模型名、
+    // 附带的便签条数、是否联网、是否检索全库。**不记**用户的问题与
+    // 模型的回答——那两句是内容，不是元信息。
+    let audit_target = format!(
+        "{}|{}|notes={}|web={}|rag={}",
+        cfg.provider,
+        cfg.model,
+        bundle.notes.len(),
+        want_search,
+        rag_active
+    );
 
     // 自建搜索（Kimi）：搜到就拼进上下文，搜不到就退回不联网，并把失败告诉用户。
     let mut injected = Vec::new();
@@ -171,6 +182,7 @@ pub async fn ai_chat(
         }
     }
     let reply = reply?;
+    crate::audit::record("ai.chat", Some(&audit_target));
     // 自己搜来的来源优先；服务商自己报的（DeepSeek）在没有时才用。
     let citations = if reply.citations.is_empty() {
         web_citations
