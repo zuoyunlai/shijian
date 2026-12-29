@@ -215,6 +215,57 @@ pub fn agent_reject_request(
     runtime.requests.reject(&request_id, &reason)
 }
 
+/// 列出所有密钥别名（只含元信息，不含密钥值）。
+///
+/// 别名就是带 `agent:<别名>` 标签的加密便签；这里不要求代理正在运行——
+/// 用户可以先在设置页建好别名，再去打开代理。
+#[tauri::command]
+pub fn agent_list_aliases(state: State<'_, AppState>) -> Vec<crate::agent::AliasInfo> {
+    crate::lock(&state.core).alias_infos()
+}
+
+/// 在设置页保存一条密钥别名。
+///
+/// 值存成加密便签并打上 `agent:<别名>` 标签；同名别名已存在时覆盖原便签
+/// 的正文，不再新建一条。保险箱锁定时拒绝。
+#[tauri::command]
+pub fn agent_add_alias(
+    state: State<'_, AppState>,
+    alias: String,
+    value: String,
+) -> Result<(), String> {
+    let alias = alias.trim().to_owned();
+    if !crate::agent::protocol::is_valid_alias(&alias) {
+        return Err(
+            "别名不能为空，也不能含空格、/、\\ 或 = / the alias is empty or contains invalid characters"
+                .into(),
+        );
+    }
+    if value.is_empty() {
+        return Err("密钥不能为空 / the secret is empty".into());
+    }
+    let value = zeroize::Zeroizing::new(value);
+    crate::lock(&state.core)
+        .store_secret_for_alias(&alias, value.as_str())
+        .map_err(|err| format!("{err:#}"))?;
+    // 审计只记「新增/更新了哪个别名」，不记密钥。
+    crate::audit::record("agent.alias.add", Some(&alias));
+    Ok(())
+}
+
+/// 移除一个别名：只去掉便签上的 `agent:<别名>` 标签，便签本身保留。
+#[tauri::command]
+pub fn agent_remove_alias(state: State<'_, AppState>, alias: String) -> Result<(), String> {
+    let removed = crate::lock(&state.core)
+        .remove_alias(&alias)
+        .map_err(|err| format!("{err:#}"))?;
+    if !removed {
+        return Err("没有这个别名 / no such alias".into());
+    }
+    crate::audit::record("agent.alias.remove", Some(&alias));
+    Ok(())
+}
+
 /// 代理运行时需要挂在应用状态上的东西。
 pub struct AgentRuntime {
     /// 监听本身：析构即停，端口跟着进程消失。

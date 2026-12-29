@@ -60,6 +60,10 @@
         return t("audit.agentApprove");
       case "agent.deny":
         return t("audit.agentDeny");
+      case "agent.alias.add":
+        return t("audit.agentAliasAdd");
+      case "agent.alias.remove":
+        return t("audit.agentAliasRemove");
       default:
         return action;
     }

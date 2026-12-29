@@ -14,6 +14,29 @@ export interface AgentStatus {
   pendingApprovals: number;
 }
 
+/** One secret alias: the name a tool asks for. Metadata only — never the value. */
+export interface AliasInfo {
+  alias: string;
+  noteId: string;
+  updated: string;
+  tags: string[];
+}
+
+/** List every alias (metadata only). */
+export function agentListAliases(): Promise<AliasInfo[]> {
+  return invoke<AliasInfo[]>("agent_list_aliases");
+}
+
+/** Save a secret under an alias (creates or updates its encrypted note). */
+export function agentAddAlias(alias: string, value: string): Promise<void> {
+  return invoke<void>("agent_add_alias", { alias, value });
+}
+
+/** Remove an alias: drops its `agent:<alias>` tag, keeping the note. */
+export function agentRemoveAlias(alias: string): Promise<void> {
+  return invoke<void>("agent_remove_alias", { alias });
+}
+
 /** Start the proxy: it binds a loopback port and writes the token file. */
 export function startAgent(): Promise<AgentStatus> {
   return invoke<AgentStatus>("agent_start");

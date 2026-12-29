@@ -3140,3 +3140,57 @@ fn interrupted_rotation_resumes_on_unlock() {
     let mut old = crate::vault::Vault::new(d.path().to_path_buf());
     assert!(old.unlock("old-pw").is_err());
 }
+
+/// 别名 = 带 `agent:<别名>` 标签的加密便签：存进去后能按别名取回明文，
+/// 只对外暴露元信息；同名再存是覆盖原便签而不是新建一条。
+#[test]
+fn alias_secret_round_trip_updates_in_place_and_lists_metadata_only() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("pw").unwrap();
+    c.unlock("pw").unwrap();
+
+    c.store_secret_for_alias("github", "first-secret-value")
+        .unwrap();
+    let infos = c.alias_infos();
+    assert_eq!(infos.len(), 1);
+    assert_eq!(infos[0].alias, "github");
+    assert!(infos[0].tags.iter().any(|tag| tag == "agent:github"));
+    let (rel, body) = c.secret_body_for_alias("github").unwrap();
+    assert_eq!(body.as_str(), "first-secret-value");
+    // 明文不落盘：文件里只有密文。
+    let raw = std::fs::read_to_string(d.path().join(&rel)).unwrap();
+    assert!(!raw.contains("first-secret-value"));
+
+    // 同名再存：覆盖原便签的正文，别名仍只有一个。
+    c.store_secret_for_alias("github", "second-secret-value")
+        .unwrap();
+    let infos = c.alias_infos();
+    assert_eq!(infos.len(), 1);
+    let (_, body) = c.secret_body_for_alias("github").unwrap();
+    assert_eq!(body.as_str(), "second-secret-value");
+
+    // 移除别名只摘标签，便签本身还在。
+    assert!(c.remove_alias("github").unwrap());
+    assert!(c.alias_infos().is_empty());
+    assert!(c.secret_body_for_alias("github").is_none());
+    assert_eq!(c.list().len(), 1);
+    assert!(!c.remove_alias("github").unwrap());
+}
+
+/// 保险箱锁定时不能存别名，也取不到明文。
+#[test]
+fn alias_secrets_need_an_unlocked_vault() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = core(d.path());
+    c.vault.configure("pw").unwrap();
+    c.unlock("pw").unwrap();
+    c.store_secret_for_alias("github", "locked-secret").unwrap();
+    c.lock();
+    assert!(c.secret_body_for_alias("github").is_none());
+    let err = c
+        .store_secret_for_alias("github", "nope")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("保险箱已锁定"), "{err}");
+}

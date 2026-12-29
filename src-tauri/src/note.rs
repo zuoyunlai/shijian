@@ -268,8 +268,14 @@ fn is_managed_key(key: &str) -> bool {
 /// only has to find where one block ends. A key line starts at column 0, is not
 /// a comment, and ends its key at the first `:`. Quoted keys are unquoted so
 /// that `"id": x` is recognised as 拾笺's own key and never duplicated.
+///
+/// A YAML list item (`- value`) is never a top-level key, even when the value
+/// contains a colon: serde_norway writes list items at column 0 under their
+/// key (`tags:\n- agent:github`), and treating `- agent:github` as the key
+/// `- agent` made `unmanaged_blocks` copy it as an extra field, which
+/// duplicated it on the next save and corrupted the front matter.
 fn top_level_key(line: &str) -> Option<String> {
-    if line.starts_with([' ', '\t', '#']) {
+    if line.starts_with([' ', '\t', '#']) || line == "-" || line.starts_with("- ") {
         return None;
     }
     let (key, _) = line.split_once(':')?;
@@ -594,6 +600,28 @@ mod tests {
     fn an_empty_tag_list_writes_no_key() {
         let n = Note::default();
         assert!(!serialize(&n).contains("tags:"));
+    }
+
+    /// A tag with a colon (`agent:github`) must round-trip like any other tag.
+    ///
+    /// serde_norway writes list items at column 0; treating `- agent:github`
+    /// as a top-level key made `unmanaged_blocks` keep it as an extra field,
+    /// duplicating it on the next save and corrupting the front matter.
+    #[test]
+    fn tags_with_colons_roundtrip_without_duplication() {
+        let n = Note {
+            tags: vec!["agent:github".into(), "工作".into()],
+            ..Default::default()
+        };
+        let text = serialize(&n);
+        assert_eq!(text.matches("agent:github").count(), 1, "{text}");
+        let back = parse(&text).unwrap();
+        assert_eq!(back.tags, n.tags);
+        assert!(back.extra.is_empty(), "extra: {:?}", back.extra);
+        // 再存一次（第二次 serialize）也不会多出来。
+        let again = serialize(&back);
+        assert_eq!(again.matches("agent:github").count(), 1, "{again}");
+        assert_eq!(parse(&again).unwrap().tags, n.tags);
     }
 
     /// Hand-written front matter is not always a clean list; a note must never

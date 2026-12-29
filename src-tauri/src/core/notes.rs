@@ -316,7 +316,8 @@ impl Core {
         infos
     }
 
-    /// Stores a secret the user typed into the Agent proxy's request card.
+    /// Stores a secret the user typed into the Agent proxy's request card, or
+    /// entered in the settings' alias form.
     ///
     /// The value becomes an encrypted note tagged `agent:<alias>`, so it is
     /// immediately available as an alias. It never touches the disk in the
@@ -325,9 +326,34 @@ impl Core {
     ///
     /// The alias is taken from the request that is being fulfilled, not from
     /// the value: the value is a secret and must not be parsed for structure.
+    ///
+    /// If an alias with this name already exists, its note's body is updated
+    /// in place instead of creating a second note: two notes with the same
+    /// alias would make `list` show the alias twice and `resolve` pick an
+    /// arbitrary one of them.
     pub fn store_secret_for_alias(&mut self, alias: &str, value: &str) -> Result<()> {
         if !self.vault.is_unlocked() {
             anyhow::bail!("保险箱已锁定，无法录入密钥 / the vault is locked");
+        }
+        let existing = self
+            .index
+            .list_all()
+            .into_iter()
+            .find(|row| {
+                row.note.encrypted
+                    && crate::agent::host::alias_of(&row.note.tags).as_deref() == Some(alias)
+            })
+            .map(|row| row.rel_path);
+        if let Some(rel_path) = existing {
+            // The note is encrypted, so `save` re-encrypts the new body.
+            self.save(
+                &rel_path,
+                NotePatch {
+                    body: Some(value.to_owned()),
+                    ..Default::default()
+                },
+            )?;
+            return Ok(());
         }
         let record = self.create_encrypted(Some(value.to_owned()), None)?;
         // The tag is what makes the note an alias. It is written through the
@@ -343,6 +369,48 @@ impl Core {
             },
         )?;
         Ok(())
+    }
+
+    /// Removes the `agent:<alias>` tag from the note behind an alias.
+    ///
+    /// The note itself is kept: the secret is still the user's note, it is
+    /// only no longer exposed to the Agent proxy. Returns whether an alias
+    /// note was found.
+    pub fn remove_alias(&mut self, alias: &str) -> Result<bool> {
+        let Some(rel_path) = self
+            .index
+            .list_all()
+            .into_iter()
+            .find(|row| {
+                row.note.encrypted
+                    && crate::agent::host::alias_of(&row.note.tags).as_deref() == Some(alias)
+            })
+            .map(|row| row.rel_path)
+        else {
+            return Ok(false);
+        };
+        let note = self
+            .store
+            .load(&rel_path)
+            .with_context(|| format!("load note {rel_path}"))?;
+        let remaining: Vec<String> = note
+            .tags
+            .iter()
+            .filter(|tag| {
+                tag.strip_prefix(crate::agent::host::ALIAS_TAG_PREFIX)
+                    .map(str::trim)
+                    != Some(alias)
+            })
+            .cloned()
+            .collect();
+        self.save(
+            &rel_path,
+            NotePatch {
+                tags: Some(remaining),
+                ..Default::default()
+            },
+        )?;
+        Ok(true)
     }
 
     /// 全库标签频率词表（带索引内缓存），供采集理解复用已有标签写法。
