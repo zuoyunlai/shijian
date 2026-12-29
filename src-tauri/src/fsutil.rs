@@ -42,6 +42,35 @@ fn is_transient(err: &io::Error) -> bool {
     }
 }
 
+/// True for Windows `ERROR_NOT_SAME_DEVICE` (17): `MoveFileEx` refuses to
+/// replace a file that the filesystem treats as living on another volume —
+/// which is also what happens to an AppData file redirected into an MSIX
+/// package's virtual store (the "same directory" temp file is not considered
+/// the same volume as the redirected target).
+fn is_cross_device(err: &io::Error) -> bool {
+    cfg!(windows) && err.raw_os_error() == Some(17)
+}
+
+/// Cross-device fallback for a file rename: copy over the target in place
+/// (which keeps the target's existing attributes, encryption and hard links)
+/// and then remove the source.
+fn copy_replace(from: &Path, to: &Path) -> io::Result<()> {
+    if !std::fs::metadata(from)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cross-device move only supports files",
+        ));
+    }
+    std::fs::copy(from, to)?;
+    // Opened for writing: FlushFileBuffers needs write access.
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(to) {
+        file.sync_all()?;
+    }
+    std::fs::remove_file(from)?;
+    sync_parent(to);
+    Ok(())
+}
+
 /// Renames `from` onto `to`, retrying briefly while Windows reports that a
 /// sync client or scanner still holds the target open.
 pub fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
@@ -50,6 +79,9 @@ pub fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
         match std::fs::rename(from, to) {
             Ok(()) => return Ok(()),
             Err(err) => {
+                if is_cross_device(&err) {
+                    return copy_replace(from, to);
+                }
                 if !is_transient(&err) {
                     return Err(err);
                 }
