@@ -206,6 +206,25 @@ jobs:
             echo '{"bundle":{"createUpdaterArtifacts":false}}' > updater-off.json
             echo "args=--config updater-off.json" >> "$GITHUB_OUTPUT"
           fi
+      - name: Build the CLI for the universal target
+        # The crate ships two binaries (the app and the `shijian-agent` CLI),
+        # and the bundler copies both into the package. Tauri's universal build
+        # only produces the app binary, so the CLI has to be built for both
+        # architectures and merged into the same universal target directory —
+        # otherwise the macOS bundle step fails with a missing shijian-agent.
+        if: matrix.name == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --manifest-path src-tauri/Cargo.toml \
+              --bin shijian-agent --target "$arch"
+          done
+          mkdir -p src-tauri/target/universal-apple-darwin/release
+          lipo -create \
+            -output src-tauri/target/universal-apple-darwin/release/shijian-agent \
+            src-tauri/target/aarch64-apple-darwin/release/shijian-agent \
+            src-tauri/target/x86_64-apple-darwin/release/shijian-agent
       - name: Build bundles
         env:
           # LTO + single codegen unit is great for a local release build but
